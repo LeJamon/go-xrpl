@@ -1263,6 +1263,11 @@ func DirForEach(view ReadOnlyLedgerView, dirKey keylet.Keylet, fn func(itemKey [
 	if err != nil {
 		return err
 	}
+	return DirForEachFrom(view, dirKey, rootData, fn)
+}
+
+// DirForEachFrom walks a directory whose root page was already read.
+func DirForEachFrom(view ReadOnlyLedgerView, dirKey keylet.Keylet, rootData []byte, fn func(itemKey [32]byte) error) error {
 	if rootData == nil {
 		return nil
 	}
