@@ -56,6 +56,23 @@ func TestBoundIteratorVisitsEachBackedNodeOnce(t *testing.T) {
 	require.Zero(t, loadedChildCount(sm.tree.root))
 }
 
+func TestBoundIteratorCollapsedPath(t *testing.T) {
+	sm := New(TypeState)
+	first := [32]byte{0x10, 31: 1}
+	second := [32]byte{0x10, 31: 2}
+	require.Empty(t, ibDrain(t, sm.UpperBound([32]byte{})))
+	require.Empty(t, ibDrain(t, sm.LowerBound(second)))
+	require.NoError(t, sm.Put(first, first[:]))
+	require.NoError(t, sm.Put(second, second[:]))
+	require.NoError(t, sm.Delete(second))
+	require.NoError(t, sm.SetImmutable())
+
+	require.Equal(t, [][32]byte{first}, ibDrain(t, sm.UpperBound([32]byte{0x10})))
+	require.Equal(t, [][32]byte{first}, ibDrain(t, sm.LowerBound(second)))
+	require.Empty(t, ibDrain(t, sm.LowerBound(first)))
+	require.Empty(t, ibDrain(t, sm.UpperBound(first)))
+}
+
 func TestBoundIteratorResumesAfterMutation(t *testing.T) {
 	sm, keys := ibTree(t)
 	it := sm.UpperBound(keys[0])
