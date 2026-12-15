@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"strconv"
 	"strings"
@@ -97,7 +96,9 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		return nil, rpcerrors.RpcErrorInvalidParams("Do not mix delegate and non-delegate pagination markers in account_tx; repeat the same `delegate` object when using a delegate marker.")
 	}
 
-	ledgerIndexMin, ledgerIndexMax, ledgerErr := resolveAccountTxLedgerSelection(ctx, ledgerSelection)
+	ledgerService := ctx.Services.Ledger()
+	serverInfo := ledgerService.GetServerInfo()
+	ledgerIndexMin, ledgerIndexMax, ledgerErr := resolveAccountTxLedgerSelection(ctx, ledgerSelection, serverInfo.CompleteLedgers)
 	if ledgerErr != nil {
 		return nil, ledgerErr
 	}
@@ -105,7 +106,6 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	setLoadMedium(ctx)
 	var result *types.AccountTxResult
 	var err error
-	ledgerService := ctx.Services.Ledger()
 	if delegate == nil {
 		result, err = ledgerService.GetAccountTransactions(
 			ctx.Context,
@@ -139,138 +139,11 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		return nil, mapAccountQueryErr(err, "account_tx: transaction query failed")
 	}
 
-	// Cache for ledger lookups by sequence, to avoid repeated lookups
-	// for transactions in the same ledger.
-	type ledgerCacheEntry struct {
-		hash         [32]byte
-		closeTimeSec int64
-		found        bool
-	}
-	ledgerCache := make(map[uint32]*ledgerCacheEntry)
-
-	lookupLedger := func(seq uint32) *ledgerCacheEntry {
-		if entry, ok := ledgerCache[seq]; ok {
-			return entry
-		}
-		entry := &ledgerCacheEntry{}
-		if source, ok := ctx.Services.Ledger().(types.LedgerContextReader); ok {
-			ledgerContext, lookupErr := source.GetLedgerContext(ctx.Context, seq)
-			if lookupErr == nil && ledgerContext != nil {
-				entry.hash = ledgerContext.Hash
-				entry.closeTimeSec = ledgerContext.CloseTime
-				entry.found = true
-				ledgerCache[seq] = entry
-				return entry
-			}
-		}
-		ledger, lookupErr := ctx.Services.Ledger().GetLedgerBySequence(seq)
-		if lookupErr == nil && ledger != nil {
-			entry.hash = ledger.Hash()
-			entry.closeTimeSec = ledger.CloseTime()
-			entry.found = true
-		}
-		ledgerCache[seq] = entry
-		return entry
-	}
-
-	serverInfo := ctx.Services.Ledger().GetServerInfo()
-	networkID := serverInfo.NetworkID
-
-	isV2 := ctx.ApiVersion > 1
-
-	// Build transactions array
-	transactions := make([]map[string]any, 0, len(result.Transactions))
-	for _, txn := range result.Transactions {
-		txEntry := map[string]any{
-			"validated": true,
-		}
-
-		txHashHex := protocol.UpperHex(txn.Hash[:])
-
-		if binary {
-			// Binary mode
-			txEntry["tx_blob"] = protocol.UpperHex(txn.TxBlob)
-			if isV2 {
-				// API v2: meta_blob
-				txEntry["meta_blob"] = protocol.UpperHex(txn.Meta)
-			} else {
-				// API v1: meta
-				txEntry["meta"] = protocol.UpperHex(txn.Meta)
-			}
-			txEntry["ledger_index"] = txn.LedgerIndex
-		} else {
-			// JSON mode: decode tx_blob and meta into JSON objects
-			var sourceTxJSON map[string]any
-			ledgerInfo := lookupLedger(txn.LedgerIndex)
-
-			// Determine the tx JSON key based on API version
-			txKey := "tx"
-			if isV2 {
-				txKey = "tx_json"
-			}
-
-			// Decode tx_blob into JSON
-			txJSON, decErr := decodeTransactionBinaryObject(txn.TxBlob)
-			if decErr != nil {
-				continue
-			} else {
-				sourceTxJSON = maps.Clone(txJSON)
-				ctidNetworkID := networkID
-				if override, ok := jsonUint32(sourceTxJSON["NetworkID"]); ok {
-					ctidNetworkID = override
-				}
-				// Add date inside the tx JSON (both v1 and v2)
-				if ledgerInfo.found && ledgerInfo.closeTimeSec > 0 {
-					txJSON["date"] = ledgerInfo.closeTimeSec
-				}
-
-				// Inject DeliverMax for Payment transactions
-				txprojection.InjectDeliverMax(txJSON, ctx.ApiVersion)
-
-				if !isV2 {
-					txJSON["hash"] = txHashHex
-				}
-				if txn.LedgerIndex > 0 {
-					txJSON["ledger_index"] = txn.LedgerIndex
-					if !isV2 {
-						txJSON["inLedger"] = txn.LedgerIndex
-					}
-					if ctid, ok := EncodeCTID(txn.LedgerIndex, txn.TxnSeq, ctidNetworkID); ok {
-						txJSON["ctid"] = ctid
-					}
-				}
-
-				txEntry[txKey] = txJSON
-			}
-
-			// Decode metadata
-			metaJSON, metaErr := decodeBinaryObject(txn.Meta)
-			if metaErr != nil {
-				txEntry["meta"] = protocol.UpperHex(txn.Meta)
-			} else {
-				if sourceTxJSON != nil {
-					InjectSyntheticFields(sourceTxJSON, metaJSON, SyntheticMetadataContext{
-						LedgerSequence: txn.LedgerIndex,
-						CloseTime:      ledgerInfo.closeTimeSec,
-					})
-				}
-				txEntry["meta"] = metaJSON
-			}
-
-			if isV2 {
-				txEntry["hash"] = txHashHex
-				txEntry["ledger_index"] = txn.LedgerIndex
-				// API v2: add per-entry ledger_hash and close_time_iso
-				if ledgerInfo.found {
-					txEntry["ledger_hash"] = protocol.UpperHex(ledgerInfo.hash[:])
-					if ledgerInfo.closeTimeSec > 0 {
-						txEntry["close_time_iso"] = protocol.FormatCloseTimeISO(protocol.FromRippleTime(uint32(ledgerInfo.closeTimeSec)))
-					}
-				}
-			}
-		}
-
-		transactions = append(transactions, txEntry)
+	var transactions any
+	if binary {
+		transactions = binaryAccountTransactions(result.Transactions, ctx.ApiVersion)
+	} else {
+		transactions = accountTransactionsJSON(ctx, result.Transactions, serverInfo.NetworkID)
 	}
 
 	response := map[string]any{
@@ -294,6 +167,114 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	}
 
 	return response, nil
+}
+
+type binaryAccountTx struct {
+	LedgerIndex uint32  `json:"ledger_index"`
+	Meta        *string `json:"meta,omitempty"`
+	MetaBlob    *string `json:"meta_blob,omitempty"`
+	TxBlob      string  `json:"tx_blob"`
+	Validated   bool    `json:"validated"`
+}
+
+func binaryAccountTransactions(rows []types.AccountTransaction, apiVersion int) []binaryAccountTx {
+	entries := make([]binaryAccountTx, len(rows))
+	for i, txn := range rows {
+		entry := &entries[i]
+		entry.LedgerIndex = txn.LedgerIndex
+		entry.TxBlob = protocol.UpperHex(txn.TxBlob)
+		entry.Validated = true
+		meta := protocol.UpperHex(txn.Meta)
+		if apiVersion > 1 {
+			entry.MetaBlob = &meta
+		} else {
+			entry.Meta = &meta
+		}
+	}
+	return entries
+}
+
+func accountTransactionsJSON(ctx *types.RpcContext, rows []types.AccountTransaction, networkID uint32) []map[string]any {
+	ledgerService := ctx.Services.Ledger()
+	source, _ := ledgerService.(types.LedgerContextReader)
+	ledgerCache := make(map[uint32]*types.LedgerContext)
+	lookupLedger := func(seq uint32) *types.LedgerContext {
+		if entry, ok := ledgerCache[seq]; ok {
+			return entry
+		}
+		if source != nil {
+			if info, err := source.GetLedgerContext(ctx.Context, seq); err == nil && info != nil {
+				ledgerCache[seq] = info
+				return info
+			}
+		}
+		var entry *types.LedgerContext
+		if ledger, err := ledgerService.GetLedgerBySequence(seq); err == nil && ledger != nil {
+			entry = &types.LedgerContext{Hash: ledger.Hash(), CloseTime: ledger.CloseTime()}
+		}
+		ledgerCache[seq] = entry
+		return entry
+	}
+
+	isV2 := ctx.ApiVersion > 1
+	txKey := "tx"
+	if isV2 {
+		txKey = "tx_json"
+	}
+	transactions := make([]map[string]any, 0, len(rows))
+	for _, txn := range rows {
+		txJSON, err := decodeTransactionBinaryObject(txn.TxBlob)
+		if err != nil {
+			continue
+		}
+		ledgerInfo := lookupLedger(txn.LedgerIndex)
+		var closeTime int64
+		if ledgerInfo != nil {
+			closeTime = ledgerInfo.CloseTime
+		}
+
+		entry := map[string]any{"validated": true, txKey: txJSON}
+		meta, err := decodeBinaryObject(txn.Meta)
+		if err != nil {
+			entry["meta"] = protocol.UpperHex(txn.Meta)
+		} else {
+			// Delivered amount needs the original Amount before API v2 replaces it with DeliverMax.
+			InjectSyntheticFields(txJSON, meta, SyntheticMetadataContext{
+				LedgerSequence: txn.LedgerIndex,
+				CloseTime:      closeTime,
+			})
+			entry["meta"] = meta
+		}
+
+		txprojection.InjectDeliverMax(txJSON, ctx.ApiVersion)
+		if closeTime > 0 {
+			txJSON["date"] = closeTime
+		}
+		if txn.LedgerIndex > 0 {
+			txJSON["ledger_index"] = txn.LedgerIndex
+			if !isV2 {
+				txJSON["inLedger"] = txn.LedgerIndex
+			}
+			ctidNetworkID := transactionNetworkID(txJSON, networkID)
+			if ctid, ok := EncodeCTID(txn.LedgerIndex, txn.TxnSeq, ctidNetworkID); ok {
+				txJSON["ctid"] = ctid
+			}
+		}
+		if isV2 {
+			entry["hash"] = protocol.UpperHex(txn.Hash[:])
+			entry["ledger_index"] = txn.LedgerIndex
+			if ledgerInfo != nil {
+				entry["ledger_hash"] = protocol.UpperHex(ledgerInfo.Hash[:])
+				if closeTime > 0 {
+					entry["close_time_iso"] = protocol.FormatCloseTimeISO(protocol.FromRippleTime(uint32(closeTime)))
+				}
+			}
+		} else {
+			txJSON["hash"] = protocol.UpperHex(txn.Hash[:])
+		}
+		transactions = append(transactions, entry)
+	}
+	return transactions
 }
 
 func decodeAccountTxValue(raw json.RawMessage) (any, error) {
@@ -372,8 +353,8 @@ func parseAccountTxLedgerSelection(ctx *types.RpcContext, fields map[string]json
 	}
 }
 
-func resolveAccountTxLedgerSelection(ctx *types.RpcContext, selection accountTxLedgerSelection) (int64, int64, *rpcerrors.RpcError) {
-	validatedMin, validatedMax, ok := accountTxValidatedRange(ctx.Services.Ledger().GetServerInfo().CompleteLedgers)
+func resolveAccountTxLedgerSelection(ctx *types.RpcContext, selection accountTxLedgerSelection, completeLedgers string) (int64, int64, *rpcerrors.RpcError) {
+	validatedMin, validatedMax, ok := accountTxValidatedRange(completeLedgers)
 	if !ok {
 		if ctx.ApiVersion == types.ApiVersion1 {
 			return 0, 0, rpcerrors.NewRpcError(rpcerrors.RpcLGR_IDXS_INVALID, "lgrIdxsInvalid", "lgrIdxsInvalid", "Ledger indexes invalid.")
