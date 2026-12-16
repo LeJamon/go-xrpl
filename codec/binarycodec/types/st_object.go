@@ -147,7 +147,7 @@ func (t *STObject) ToJSON(p *serdes.BinaryParser, opts ...int) (any, error) {
 	if len(opts) > 0 {
 		depth = opts[0]
 	}
-	m, _, err := t.toJSON(p, depth)
+	m, _, err := t.toJSON(p, depth, "")
 	return m, err
 }
 
@@ -166,7 +166,7 @@ func (t *STObject) ToJSONStrictWithTemplate(p *serdes.BinaryParser, templateName
 }
 
 func (t *STObject) toJSONStrict(p *serdes.BinaryParser, templateName string) (map[string]any, error) {
-	m, fieldOrder, err := t.toJSON(p, 0)
+	m, fieldOrder, err := t.toJSON(p, 0, templateName)
 	if err != nil {
 		return nil, err
 	}
@@ -178,9 +178,10 @@ func (t *STObject) toJSONStrict(p *serdes.BinaryParser, templateName string) (ma
 	return m, nil
 }
 
-func (t *STObject) toJSON(p *serdes.BinaryParser, depth int) (map[string]any, []string, error) {
+func (t *STObject) toJSON(p *serdes.BinaryParser, depth int, templateName string) (map[string]any, []string, error) {
 	m := make(map[string]any)
-	fieldOrder := make([]string, 0)
+	_, trackOrder := objectTemplates[templateName]
+	var fieldOrder []string
 
 	for p.HasMore() {
 		fi, err := p.ReadField()
@@ -233,7 +234,7 @@ func (t *STObject) toJSON(p *serdes.BinaryParser, depth int) (map[string]any, []
 			switch fi.Type {
 			case "STObject":
 				var childOrder []string
-				res, childOrder, err = st.(*STObject).toJSON(p, childDepth)
+				res, childOrder, err = st.(*STObject).toJSON(p, childDepth, fi.FieldName)
 				if err == nil {
 					err = validateObjectTemplate(fi.FieldName, res.(map[string]any), childOrder)
 				}
@@ -254,7 +255,9 @@ func (t *STObject) toJSON(p *serdes.BinaryParser, depth int) (map[string]any, []
 		res = coerceUInt64BaseTen(fi.Type, fi.FieldName, res)
 
 		m[fi.FieldName] = res
-		fieldOrder = append(fieldOrder, fi.FieldName)
+		if trackOrder {
+			fieldOrder = append(fieldOrder, fi.FieldName)
+		}
 	}
 	if depth > 0 {
 		return nil, nil, errMissingObjectEndMarker

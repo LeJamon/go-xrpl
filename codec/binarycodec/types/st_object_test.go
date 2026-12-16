@@ -146,6 +146,28 @@ func TestStObject_ToJson(t *testing.T) {
 	}
 }
 
+func TestSTObjectToJSONTracksFieldOrderOnlyForRegisteredTemplates(t *testing.T) {
+	input := map[string]any{
+		"PublicKey":       "",
+		"MasterSignature": "",
+		"Sequence":        uint32(1),
+	}
+	serializer := serdes.NewBinarySerializer(serdes.NewFieldIDCodec(definitions.Get()))
+	wire, err := NewSTObject(serializer).FromJSON(input)
+	require.NoError(t, err)
+
+	decode := func(templateName string) []string {
+		parser := serdes.NewBinaryParser(wire, definitions.Get())
+		stObject := NewSTObject(serdes.NewBinarySerializer(serdes.NewFieldIDCodec(definitions.Get())))
+		_, fieldOrder, err := stObject.toJSON(parser, 0, templateName)
+		require.NoError(t, err)
+		return fieldOrder
+	}
+
+	require.Nil(t, decode(""))
+	require.Equal(t, []string{"Sequence", "PublicKey", "MasterSignature"}, decode("Manifest"))
+}
+
 func TestGetSortedKeys(t *testing.T) {
 	tt := []struct {
 		name   string
