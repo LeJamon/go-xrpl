@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -1462,43 +1461,12 @@ func (s *Service) PrewarmSignaturesContext(ctx context.Context, blobs [][]byte) 
 		return
 	}
 
-	workers := min(runtime.GOMAXPROCS(0), len(blobs))
-	work := make(chan []byte, workers)
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case blob, ok := <-work:
-					if !ok {
-						return
-					}
-					if ptx, err := openledger.ParsePendingTx(blob); err == nil {
-						txengine.PrewarmSignatureWithRules(ptx.Parsed, cfg.Rules)
-					}
-				}
-			}
-		}()
+	err := parseTransactionSet(ctx, blobs, func(_ int, ptx openledger.PendingTx) {
+		prewarmPendingSignature(ptx, cfg.Rules)
+	})
+	if err != nil && ctx.Err() == nil {
+		s.logger.Warn("failed to prewarm transaction signatures", "err", err)
 	}
-feed:
-	for _, blob := range blobs {
-		select {
-		case <-ctx.Done():
-			break feed
-		case work <- blob:
-		}
-	}
-	close(work)
-	wg.Wait()
 }
 
 // OpenLedgerTxs returns the raw tx blobs in the persistent open view (nil
