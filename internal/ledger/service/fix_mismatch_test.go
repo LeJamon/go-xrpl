@@ -16,7 +16,7 @@ import (
 // triple, backed by an empty state and tx map. The hash does not need to
 // match the canonical computed hash for this test — we exercise the
 // parent-hash chain check, which consumes the *stored* header values.
-func makeStubLedger(t *testing.T, seq uint32, hash, parentHash [32]byte) *ledger.Ledger {
+func makeStubLedger(t testing.TB, seq uint32, hash, parentHash [32]byte) *ledger.Ledger {
 	t.Helper()
 	stateMap, stateRoot := makeStubStateMap(t, seq)
 	txMap := shamap.New(shamap.TypeTransaction)
@@ -38,7 +38,7 @@ func makeStubLedger(t *testing.T, seq uint32, hash, parentHash [32]byte) *ledger
 	return l
 }
 
-func makeStubStateMap(t *testing.T, seq uint32) (*shamap.SHAMap, [32]byte) {
+func makeStubStateMap(t testing.TB, seq uint32) (*shamap.SHAMap, [32]byte) {
 	t.Helper()
 	stateMap := shamap.New(shamap.TypeState)
 	key := [32]byte{0x53, byte(seq), byte(seq >> 8), byte(seq >> 16), byte(seq >> 24)}
