@@ -104,7 +104,6 @@ func (s *Service) acceptConsensusResult(
 	parseStarted := time.Now()
 
 	// Build only the agreed set; speculative ingress must not affect the closed hash.
-	pending := make([]openledger.PendingTx, 0, len(txBlobs))
 	agreedSet := shamap.New(shamap.TypeTransaction)
 	for _, blob := range txBlobs {
 		if err := ctx.Err(); err != nil {
@@ -115,15 +114,14 @@ func (s *Service) acceptConsensusResult(
 		if err := agreedSet.PutWithNodeType(hash, blob, shamap.NodeTypeTransactionNoMeta); err != nil {
 			return 0, fmt.Errorf("insert agreed transaction %x: %w", hash, err)
 		}
-		ptx, err := openledger.ParsePendingTx(blob)
-		if err != nil {
-			continue
-		}
-		pending = append(pending, ptx)
 	}
 	salt, err := agreedSet.Hash()
 	if err != nil {
 		return 0, fmt.Errorf("hash agreed transaction set: %w", err)
+	}
+	pending, err := prepareAgreedTransactions(ctx, txBlobs, expectedClosed.Rules(), replay != nil)
+	if err != nil {
+		return 0, err
 	}
 	disputed := make([]openledger.PendingTx, 0, len(disputedBlobs))
 	for _, blob := range disputedBlobs {
