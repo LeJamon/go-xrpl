@@ -1746,28 +1746,35 @@ func (s *Service) GetLedgerBySequenceContext(ctx context.Context, seq uint32) (*
 	return s.getLedgerBySequence(ctx, seq)
 }
 
-func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.Ledger, error) {
+func (s *Service) lookupLedgerBySequenceContext(ctx context.Context, seq uint32) (history, open *ledger.Ledger, hash [32]byte, complete bool, err error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, [32]byte{}, false, err
 	}
 	s.mu.RLock()
 	s.historyComponent.mu.RLock()
-	history := s.ledgerHistory[seq]
-	var open *ledger.Ledger
+	history = s.ledgerHistory[seq]
 	if current := s.currentOpenLedgerLocked(); current != nil && current.Sequence() == seq {
 		open = current
 	}
 	s.historyComponent.mu.RUnlock()
 	s.mu.RUnlock()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, [32]byte{}, false, err
 	}
 
 	s.completeMu.RLock()
-	hash, complete := s.completeLedgerHashes[seq]
+	hash, complete = s.completeLedgerHashes[seq]
 	complete = complete && s.completedLedgers != nil && s.completedLedgers.contains(seq)
 	s.completeMu.RUnlock()
 	if err := ctx.Err(); err != nil {
+		return nil, nil, [32]byte{}, false, err
+	}
+	return history, open, hash, complete, nil
+}
+
+func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.Ledger, error) {
+	history, open, hash, complete, err := s.lookupLedgerBySequenceContext(ctx, seq)
+	if err != nil {
 		return nil, err
 	}
 	if history != nil && (!complete || history.Hash() == hash) {

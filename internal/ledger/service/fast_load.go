@@ -179,28 +179,9 @@ func (s *Service) loadStoredLedgerByHash(ctx context.Context, hash [32]byte) (*l
 	if s.nodeStore == nil || s.shamapFamily == nil {
 		return nil, nil
 	}
-	stored, err := s.nodeStore.database().Fetch(ctx, nodestore.Hash256(hash))
-	if err != nil {
+	h, err := s.loadStoredLedgerHeaderByHash(ctx, hash)
+	if err != nil || h == nil {
 		return nil, err
-	}
-	if stored == nil {
-		return nil, nil
-	}
-	if stored.Type != nodestore.NodeLedger {
-		return nil, fmt.Errorf("%w: stored object has type %d, not a ledger header", errStoredLedgerUnavailable, stored.Type)
-	}
-	h, err := header.DeserializeHeader(stored.Data, true)
-	if err != nil {
-		return nil, fmt.Errorf("%w: deserialize ledger header: %v", errStoredLedgerUnavailable, err)
-	}
-	if err := h.ValidateCloseTimeResolution(); err != nil {
-		return nil, fmt.Errorf("%w: %w", errStoredLedgerUnavailable, err)
-	}
-	if h.Hash != hash || header.CalculateHash(*h) != hash {
-		return nil, fmt.Errorf("%w: stored ledger header does not match requested hash", errStoredLedgerUnavailable)
-	}
-	if stored.LedgerSeq != 0 && stored.LedgerSeq < h.LedgerIndex {
-		return nil, fmt.Errorf("%w: stored ledger sequence %d precedes header %d", errStoredLedgerUnavailable, stored.LedgerSeq, h.LedgerIndex)
 	}
 
 	stateMap, err := shamap.NewFromRootHashContext(ctx, shamap.TypeState, h.AccountHash, s.shamapFamily)
@@ -251,6 +232,42 @@ func (s *Service) loadStoredLedgerByHash(ctx context.Context, hash [32]byte) (*l
 		return nil, fmt.Errorf("%w: ledger state: %w", errStoredLedgerUnavailable, err)
 	}
 	return loaded, err
+}
+
+func (s *Service) loadStoredLedgerHeaderByHash(ctx context.Context, hash [32]byte) (*header.LedgerHeader, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.nodeStore == nil {
+		return nil, nil
+	}
+	stored, err := s.nodeStore.database().Fetch(ctx, nodestore.Hash256(hash))
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	if stored == nil {
+		return nil, nil
+	}
+	if stored.Type != nodestore.NodeLedger {
+		return nil, fmt.Errorf("%w: stored object has type %d, not a ledger header", errStoredLedgerUnavailable, stored.Type)
+	}
+	h, err := header.DeserializeHeader(stored.Data, true)
+	if err != nil {
+		return nil, fmt.Errorf("%w: deserialize ledger header: %v", errStoredLedgerUnavailable, err)
+	}
+	if err := h.ValidateCloseTimeResolution(); err != nil {
+		return nil, fmt.Errorf("%w: %w", errStoredLedgerUnavailable, err)
+	}
+	if h.Hash != hash || header.CalculateHash(*h) != hash {
+		return nil, fmt.Errorf("%w: stored ledger header does not match requested hash", errStoredLedgerUnavailable)
+	}
+	if stored.LedgerSeq != 0 && stored.LedgerSeq < h.LedgerIndex {
+		return nil, fmt.Errorf("%w: stored ledger sequence %d precedes header %d", errStoredLedgerUnavailable, stored.LedgerSeq, h.LedgerIndex)
+	}
+	return h, nil
 }
 
 func storedHeaderMatchesInfo(h header.LedgerHeader, info *relationaldb.LedgerInfo) bool {

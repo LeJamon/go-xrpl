@@ -15,6 +15,7 @@ import (
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/localtxs"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
@@ -690,27 +691,122 @@ func (s *Service) getHistoricalTransaction(txHash [32]byte) (*query.TransactionR
 }
 
 func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*query.LedgerContext, error) {
-	if l, err := s.GetLedgerBySequence(sequence); err == nil && l != nil {
-		return &query.LedgerContext{Hash: l.Hash(), CloseTime: protocol.RippleSeconds(l.CloseTime())}, nil
+	// Keep the published in-memory view authoritative. In particular, do not
+	// replace a same-sequence fork with a stale relational row while completion
+	// state still identifies another hash.
+	history, open, expectedHash, complete, err := s.lookupLedgerBySequenceContext(ctx, sequence)
+	if err != nil {
+		return nil, err
+	}
+	if history != nil {
+		if context, ok := ledgerContextFromLedger(history, sequence, complete, expectedHash); ok {
+			return context, nil
+		}
+	}
+	if open != nil {
+		if context, ok := ledgerContextFromLedger(open, sequence, complete, expectedHash); ok {
+			return context, nil
+		}
+	}
+
+	if complete {
+		s.historyComponent.mu.RLock()
+		cached := s.persistedLedgers[expectedHash]
+		s.historyComponent.mu.RUnlock()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if cached != nil {
+			if context, ok := ledgerContextFromLedger(cached, sequence, true, expectedHash); ok {
+				return context, nil
+			}
+		}
 	}
 
 	s.mu.RLock()
 	db := s.relationalDB
+	nodeStore := s.nodeStore
 	s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// NodeStore writes precede relational publication. When completion state
+	// supplies the exact canonical hash, a header-only fetch closes that lag
+	// without constructing either SHAMap root.
+	if complete && nodeStore != nil {
+		stored, err := s.loadStoredLedgerHeaderByHash(ctx, expectedHash)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err == nil && stored != nil && stored.LedgerIndex == sequence && stored.Hash == expectedHash {
+			stillCurrent, err := s.ledgerContextCompletionCurrent(ctx, sequence, complete, stored.Hash)
+			if err != nil {
+				return nil, err
+			}
+			if stillCurrent {
+				return ledgerContextFromHeader(*stored), nil
+			}
+		}
+	}
+
 	if db == nil {
 		return nil, svcerr.ErrLedgerNotFound
 	}
-	info, err := db.Ledger().GetLedgerInfoBySeq(ctx, relationaldb.LedgerIndex(sequence))
+	ledgerRepo := db.Ledger()
+	if ledgerRepo == nil {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	info, err := ledgerRepo.GetLedgerInfoBySeq(ctx, relationaldb.LedgerIndex(sequence))
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
 		return nil, err
 	}
-	if info == nil {
+	if info == nil || uint32(info.Sequence) != sequence {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	stillCurrent, err := s.ledgerContextCompletionCurrent(ctx, sequence, complete, [32]byte(info.Hash))
+	if err != nil {
+		return nil, err
+	}
+	if !stillCurrent {
 		return nil, svcerr.ErrLedgerNotFound
 	}
 	return &query.LedgerContext{
 		Hash:      [32]byte(info.Hash),
 		CloseTime: protocol.RippleSeconds(info.CloseTime),
 	}, nil
+}
+
+func ledgerContextFromHeader(h header.LedgerHeader) *query.LedgerContext {
+	return &query.LedgerContext{Hash: h.Hash, CloseTime: protocol.RippleSeconds(h.CloseTime)}
+}
+
+func ledgerContextFromLedger(l *ledger.Ledger, sequence uint32, complete bool, expectedHash [32]byte) (*query.LedgerContext, bool) {
+	h := l.Header()
+	if h.LedgerIndex != sequence || (complete && h.Hash != expectedHash) {
+		return nil, false
+	}
+	return ledgerContextFromHeader(h), true
+}
+
+func (s *Service) ledgerContextCompletionCurrent(ctx context.Context, sequence uint32, wasComplete bool, hash [32]byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.completeMu.RLock()
+	currentHash, currentComplete := s.completeLedgerHashes[sequence]
+	currentComplete = currentComplete && s.completedLedgers != nil && s.completedLedgers.contains(sequence)
+	s.completeMu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if wasComplete && !currentComplete {
+		return false, nil
+	}
+	return !currentComplete || currentHash == hash, nil
 }
 
 // GetTransactionWithRange returns an unvalidated in-memory transaction before
