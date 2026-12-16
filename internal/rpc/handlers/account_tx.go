@@ -198,19 +198,19 @@ func binaryAccountTransactions(rows []types.AccountTransaction, apiVersion int) 
 }
 
 type accountTxV1 struct {
-	Meta      any            `json:"meta"`
-	Tx        map[string]any `json:"tx"`
-	Validated bool           `json:"validated"`
+	Meta      any  `json:"meta"`
+	Tx        any  `json:"tx"`
+	Validated bool `json:"validated"`
 }
 
 type accountTxV2 struct {
-	CloseTimeISO string         `json:"close_time_iso,omitempty"`
-	Hash         string         `json:"hash"`
-	LedgerHash   string         `json:"ledger_hash,omitempty"`
-	LedgerIndex  uint32         `json:"ledger_index"`
-	Meta         any            `json:"meta"`
-	TxJSON       map[string]any `json:"tx_json"`
-	Validated    bool           `json:"validated"`
+	CloseTimeISO string `json:"close_time_iso,omitempty"`
+	Hash         string `json:"hash"`
+	LedgerHash   string `json:"ledger_hash,omitempty"`
+	LedgerIndex  uint32 `json:"ledger_index"`
+	Meta         any    `json:"meta"`
+	TxJSON       any    `json:"tx_json"`
+	Validated    bool   `json:"validated"`
 }
 
 type accountTxMetadata struct {
