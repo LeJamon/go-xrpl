@@ -2,6 +2,7 @@ package serdes
 
 import (
 	"encoding/hex"
+	"slices"
 	"strings"
 	"testing"
 
@@ -212,5 +213,5 @@ func TestBinarySerializerPreservesEarlierFields(t *testing.T) {
 	require.NoError(t, err)
 	value := make([]byte, 193)
 	require.NoError(t, s.WriteFieldAndValue(*key, value))
-	require.Equal(t, append(append(prefix, 0x71, 0xc1, 0), value...), s.Bytes())
+	require.Equal(t, slices.Concat(prefix, []byte{0x71, 0xc1, 0}, value), s.Bytes())
 }
