@@ -241,6 +241,74 @@ func TestPersistValidatedLedgerRetryPublishesExactlyOnce(t *testing.T) {
 	}
 }
 
+func TestPersistValidatedLedgerRebindsIndexesAfterRollback(t *testing.T) {
+	ctx := publicationContext(t)
+	_, writer, observer := openPublicationManagers(t)
+	original := publicationValue(70, 0x11, 0x21, publicationAccount(1, 1))
+	if err := writer.PersistValidatedLedger(ctx, original); err != nil {
+		t.Fatal(err)
+	}
+
+	next := publicationValue(71, 0x12, 0x22, publicationAccount(2, 2))
+	moved := publicationValue(71, 0x12, 0x21, publicationAccount(3, 3), publicationAccount(4, 4)).Transactions[0]
+	moved.Transaction.TxnSeq = 1
+	next.Transactions = append(next.Transactions, moved)
+
+	if _, err := writer.txDB.ExecContext(ctx, `CREATE TRIGGER fail_second_account BEFORE INSERT ON account_transactions
+		WHEN NEW.txn_seq = 1 BEGIN SELECT RAISE(ABORT, 'account index failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	err := writer.PersistValidatedLedger(ctx, next)
+	var dbErr *relationaldb.DatabaseError
+	if !errors.As(err, &dbErr) || dbErr.Operation != "save_account_transaction" {
+		t.Fatalf("expected second transaction's account write to fail, got %v", err)
+	}
+	if err := assertPublishedPublication(ctx, observer, original); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := writer.txDB.ExecContext(ctx, "DROP TRIGGER fail_second_account"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.PersistValidatedLedger(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := assertPublishedPublicationTarget(ctx, observer, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := assertPublicationAccountRowCount(ctx, observer, next); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPersistValidatedLedgerCancelBetweenAccountWrites(t *testing.T) {
+	ctx := publicationContext(t)
+	_, writer, observer := openPublicationManagers(t)
+	value := publicationValue(71, 0x11, 0x21, publicationAccount(1, 1), publicationAccount(2, 2))
+	writeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	writer.persistHook = func(stage string, index int) error {
+		if stage == "index" && index == 2 {
+			cancel()
+		}
+		return nil
+	}
+	err := writer.PersistValidatedLedger(writeCtx, value)
+	writer.persistHook = nil
+	if err == nil || writeCtx.Err() != context.Canceled {
+		t.Fatalf("expected canceled account write, got %v", err)
+	}
+	if err := assertNoPublicationRows(ctx, observer, value); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.PersistValidatedLedger(ctx, value); err != nil {
+		t.Fatal(err)
+	}
+	if err := assertPublishedPublication(ctx, observer, value); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPersistValidatedLedgerHeaderConstraintFailureRollsBack(t *testing.T) {
 	ctx := publicationContext(t)
 	_, writer, observer := openPublicationManagers(t)
