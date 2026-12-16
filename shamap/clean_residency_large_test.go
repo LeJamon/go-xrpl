@@ -83,7 +83,7 @@ func TestCleanResidencyLargeConcurrentReads(t *testing.T) {
 	cache := NewCleanResidency(budget.limit, budget)
 	body := cleanResidencyLargeLeafBody(cleanResidencyCopyOutsideLockThreshold)
 	hash := [32]byte{1}
-	cache.insert(hash, body)
+	cache.insertForPolicy(cache.beginRead(), hash, body, ReadPeer)
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
@@ -109,7 +109,8 @@ func TestCleanResidencyLargeConcurrentReads(t *testing.T) {
 	for range 16 {
 		finish := cache.BeginMutation()
 		finish()
-		cache.insert(hash, body)
+		cache.insertForPolicy(cache.beginRead(), hash, body, ReadPeer)
+		cache.lookupForPolicy(hash, ReadForeground)
 	}
 	cache.Close()
 	wg.Wait()
@@ -186,6 +187,9 @@ func TestCleanResidencyLargePromotionSharesPayload(t *testing.T) {
 	hash := [32]byte{4}
 	cache.insertForPolicy(cache.beginRead(), hash, cleanResidencyLargeLeafBody(payloadSize), ReadPeer)
 	peer := cleanResidencyEntryForTest(t, cache, hash, ReadPeer)
+	cache.mu.Lock()
+	cache.borrowLocked(peer)
+	cache.mu.Unlock()
 
 	node, hit := cache.lookupForPolicy(hash, ReadForeground)
 	require.True(t, hit)
@@ -194,7 +198,15 @@ func TestCleanResidencyLargePromotionSharesPayload(t *testing.T) {
 	foreground := cleanResidencyEntryForTest(t, cache, hash, ReadForeground)
 	require.Same(t, &peer.body.payload[0], &foreground.body.payload[0])
 	require.Zero(t, cache.Stats().Peer.Nodes)
+	require.Equal(t, uint64(payloadSize), cache.Stats().Peer.UsedBytes)
 	require.Equal(t, uint64(1), cache.Stats().Foreground.Nodes)
+	cache.mu.Lock()
+	cache.releaseBorrowLocked(peer)
+	cache.mu.Unlock()
+	require.Zero(t, cache.Stats().Peer.UsedBytes)
+	item, hit := cache.lookupStateItem(hash, peer.body.key)
+	require.True(t, hit)
+	require.Equal(t, peer.body.payload, item.data)
 }
 
 func BenchmarkCleanResidencyLargeLeafHit(b *testing.B) {
