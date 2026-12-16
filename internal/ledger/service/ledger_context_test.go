@@ -87,6 +87,60 @@ func TestServiceGetLedgerContextLoadsColdHeaderWithoutSHAMapRoots(t *testing.T) 
 	require.Equal(t, protocol.RippleSeconds(h.CloseTime), got.CloseTime)
 }
 
+type ledgerHeaderReadHook struct {
+	nodestore.Database
+	afterRead func()
+}
+
+func (db ledgerHeaderReadHook) Fetch(ctx context.Context, hash nodestore.Hash256) (*nodestore.Node, error) {
+	node, err := db.Database.Fetch(ctx, hash)
+	db.afterRead()
+	return node, err
+}
+
+func TestServiceGetLedgerContextRechecksAfterHeaderFetch(t *testing.T) {
+	db := newTestNodeStore(t, 0)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	const seq = 81
+	h := ledgerContextTestHeader(seq)
+	require.NoError(t, db.Store(t.Context(), &nodestore.Node{
+		Type: nodestore.NodeLedger, Hash: nodestore.Hash256(h.Hash),
+		Data: header.AddRaw(h, true), LedgerSeq: seq,
+	}))
+
+	for _, name := range []string{"cancel", "replace"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var svc *Service
+			store := ledgerHeaderReadHook{Database: db, afterRead: func() {
+				if name == "cancel" {
+					cancel()
+					return
+				}
+				svc.completeMu.Lock()
+				svc.completeLedgerHashes[seq] = [32]byte{0xff}
+				svc.completeMu.Unlock()
+			}}
+			var err error
+			svc, err = New(Config{NodeStore: store})
+			require.NoError(t, err)
+			svc.completeMu.Lock()
+			svc.completedLedgers.add(seq)
+			svc.completeLedgerHashes[seq] = h.Hash
+			svc.completeMu.Unlock()
+
+			got, err := svc.GetLedgerContext(ctx, seq)
+			require.Nil(t, got)
+			if name == "cancel" {
+				require.ErrorIs(t, err, context.Canceled)
+			} else {
+				require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
+			}
+		})
+	}
+}
+
 func TestServiceGetLedgerContextRejectsStaleInMemoryHash(t *testing.T) {
 	db := newTestNodeStore(t, 0)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
