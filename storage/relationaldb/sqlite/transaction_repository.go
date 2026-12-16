@@ -144,6 +144,10 @@ func (r *transactionRepository) DeleteTransactionsByLedgerSeq(ctx context.Contex
 	if _, err := r.getExecutor().ExecContext(ctx, "DELETE FROM account_transactions WHERE ledger_seq = ?", ledgerSeq); err != nil {
 		return relationaldb.NewQueryError("delete_transactions_by_ledger_seq", "failed to delete account transactions", err)
 	}
+	return r.deleteTransactionRows(ctx, ledgerSeq)
+}
+
+func (r *transactionRepository) deleteTransactionRows(ctx context.Context, ledgerSeq relationaldb.LedgerIndex) error {
 	if _, err := r.getExecutor().ExecContext(ctx, "DELETE FROM transactions WHERE ledger_seq = ?", ledgerSeq); err != nil {
 		return relationaldb.NewQueryError("delete_transactions_by_ledger_seq", "failed to delete transactions", err)
 	}

@@ -307,22 +307,23 @@ func (rm *RepositoryManager) WithTransaction(ctx context.Context, fn func(relati
 		return err
 	}
 	defer end()
-	return rm.withTransaction(ctx, fn)
+	return rm.withTransaction(ctx, func(tx *sqlutil.Tx) error {
+		return fn(newTransactionRepositories(tx))
+	})
 }
 
-func (rm *RepositoryManager) withTransaction(ctx context.Context, fn func(relationaldb.TransactionRepositories) error) (err error) {
+func (rm *RepositoryManager) withTransaction(ctx context.Context, fn func(*sqlutil.Tx) error) (err error) {
 	tx, err := rm.txDB.BeginTx(ctx, nil)
 	if err != nil {
 		return relationaldb.NewTransactionError("begin", "begin transaction", err)
 	}
-	scoped := newTransactionRepositories(tx)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			_ = tx.Rollback()
 			panic(recovered)
 		}
 	}()
-	if err := fn(scoped); err != nil {
+	if err := fn(tx); err != nil {
 		return errors.Join(err, tx.Rollback())
 	}
 	if err := tx.Commit(); err != nil {
@@ -344,20 +345,22 @@ func (rm *RepositoryManager) PersistValidatedLedger(ctx context.Context, value r
 	rm.persistMu.Lock()
 	defer rm.persistMu.Unlock()
 
-	return rm.withTransaction(ctx, func(repos relationaldb.TransactionRepositories) error {
-		scoped := repos.(*transactionRepositories)
-		if err := scoped.accountTransaction.deleteByLedgerSequence(ctx, value.Ledger.Sequence); err != nil {
+	return rm.withTransaction(ctx, func(tx *sqlutil.Tx) error {
+		if err := newAccountTransactionRepository(tx).deleteByLedgerSequence(ctx, value.Ledger.Sequence); err != nil {
 			return err
 		}
-		if err := repos.Transaction().DeleteTransactionsByLedgerSeq(ctx, value.Ledger.Sequence); err != nil {
+		if err := newTransactionRepository(tx).deleteTransactionRows(ctx, value.Ledger.Sequence); err != nil {
 			return err
 		}
+		writer := &ledgerIndexWriter{Tx: tx, statements: make(map[string]*sql.Stmt)}
+		accounts := newAccountTransactionRepository(writer)
+		transactions := newTransactionRepository(writer)
 		index := 0
 		for _, indexed := range value.Transactions {
-			if err := scoped.accountTransaction.deleteByTransactionID(ctx, indexed.Transaction.Hash); err != nil {
+			if err := accounts.deleteByTransactionID(ctx, indexed.Transaction.Hash); err != nil {
 				return err
 			}
-			if err := repos.Transaction().SaveTransaction(ctx, indexed.Transaction); err != nil {
+			if err := transactions.SaveTransaction(ctx, indexed.Transaction); err != nil {
 				return err
 			}
 			index++
@@ -367,7 +370,7 @@ func (rm *RepositoryManager) PersistValidatedLedger(ctx context.Context, value r
 				}
 			}
 			for _, account := range indexed.Accounts {
-				if err := repos.AccountTransaction().SaveAccountTransaction(ctx, account, indexed.Transaction); err != nil {
+				if err := accounts.SaveAccountTransaction(ctx, account, indexed.Transaction); err != nil {
 					return err
 				}
 				index++
@@ -383,7 +386,7 @@ func (rm *RepositoryManager) PersistValidatedLedger(ctx context.Context, value r
 				return err
 			}
 		}
-		if err := newLedgerRepository(scoped.transaction.executor).SaveValidatedLedger(ctx, value.Ledger); err != nil {
+		if err := newLedgerRepository(tx).SaveValidatedLedger(ctx, value.Ledger); err != nil {
 			return err
 		}
 		if rm.persistHook != nil {
