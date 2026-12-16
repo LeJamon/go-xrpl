@@ -159,6 +159,9 @@ func validVault(tx Transaction, result Result, fee uint64, entries []InvariantEn
 	if result != TesSUCCESS {
 		return nil
 	}
+	if !visit && !hasPrivilege(tx.TxType(), mustModifyVault) {
+		return nil
+	}
 
 	numberContext := txcore.NumberContextForRules(rules)
 	if len(numberContexts) > 0 {
