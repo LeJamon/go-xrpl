@@ -2,6 +2,7 @@ package shamap
 
 import (
 	"bytes"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -46,6 +47,72 @@ func TestCleanResidencyLargeBorrowDefersPayloadCharge(t *testing.T) {
 	cache.mu.Lock()
 	cache.releaseBorrowLocked(entry)
 	cache.mu.Unlock()
+	require.Zero(t, cache.Stats().UsedBytes)
+	require.Zero(t, budget.used)
+}
+
+func TestCleanResidencyPinnedAdmissionPreservesOtherRecords(t *testing.T) {
+	const size = cleanResidencyCopyOutsideLockThreshold
+	cache := NewCleanResidency(2*size, nil)
+	t.Cleanup(cache.Close)
+	small, large, other := [32]byte{1}, [32]byte{2}, [32]byte{3}
+	cache.insert(small, cleanResidencyLargeLeafBody(256))
+	cache.insert(large, cleanResidencyLargeLeafBody(size))
+	entry := cleanResidencyEntryForTest(t, cache, large, ReadForeground)
+	cache.mu.Lock()
+	cache.borrowLocked(entry)
+	cache.borrowLocked(entry)
+	cache.releaseBorrowLocked(entry)
+	cache.mu.Unlock()
+
+	cache.insert(other, cleanResidencyLargeLeafBody(size))
+	stats := cache.Stats()
+	require.Equal(t, uint64(1), stats.AdmissionDenials)
+	require.Zero(t, stats.Evictions)
+	require.Equal(t, uint64(2), stats.Nodes)
+	cache.mu.Lock()
+	cache.releaseBorrowLocked(entry)
+	cache.mu.Unlock()
+	cache.insert(other, cleanResidencyLargeLeafBody(size))
+	_, ok := cache.lookupStateItem(other, entry.body.key)
+	require.True(t, ok)
+}
+
+func TestCleanResidencyLargeConcurrentReads(t *testing.T) {
+	budget := &cacheTestBudget{limit: 2 << 20}
+	cache := NewCleanResidency(budget.limit, budget)
+	body := cleanResidencyLargeLeafBody(cleanResidencyCopyOutsideLockThreshold)
+	hash := [32]byte{1}
+	cache.insert(hash, body)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 64 {
+				if item, hit := cache.lookupStateItem(hash, body.key); hit {
+					if item == nil || !bytes.Equal(item.data, body.payload) {
+						t.Error("resident state changed during copy")
+						return
+					}
+					item.data[0]++
+				}
+				if node, hit := cache.lookupForPolicy(hash, ReadPeer); hit {
+					item := node.(*leafNode).Item()
+					if !bytes.Equal(item.data, body.payload) {
+						t.Error("peer state changed during copy")
+						return
+					}
+					item.data[0]++
+				}
+			}
+		})
+	}
+	for range 16 {
+		finish := cache.BeginMutation()
+		finish()
+		cache.insert(hash, body)
+	}
+	cache.Close()
+	wg.Wait()
 	require.Zero(t, cache.Stats().UsedBytes)
 	require.Zero(t, budget.used)
 }

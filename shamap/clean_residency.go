@@ -263,41 +263,22 @@ func (c *CleanResidency) lookupForPolicyBounded(hash [32]byte, policy ReadPolicy
 				return nil, false, true
 			}
 		}
-		if cleanResidencyLargeLeaf(entry.body) {
+		large := cleanResidencyLargeLeaf(entry.body)
+		if large {
 			c.borrowLocked(entry)
-			body := entry.body
-			cachedHash := entry.hash
 			c.mu.Unlock()
-
-			// Validate the wire size before reaching this point. The borrowed
-			// record keeps its payload charged and alive while this copy runs.
-			node, err := materializePrefixNodeWithHash(body, &cachedHash)
-			if err != nil {
-				c.mu.Lock()
-				c.releaseBorrowLocked(entry)
-				return nil, false, false
-			}
-
-			c.mu.Lock()
-			if current, exists := segment.items[hash]; exists && current.Value.(*cleanResidencyEntry) == entry {
-				if class == policy {
-					segment.order.MoveToFront(current)
-				} else if policy == ReadForeground {
-					if c.insertLocked(&c.segments[ReadForeground], hash, entry.body, false) {
-						c.removeLocked(segment, current, false)
-					}
-				}
-			}
-			stats.hits++
-			c.releaseBorrowLocked(entry)
-			return node, true, false
 		}
-
-		// Small records are copied while holding the mutex; this avoids a
-		// per-hit lifetime token on the common path.
 		node, err := entry.materialize()
+		if large {
+			c.mu.Lock()
+			c.releaseBorrowLocked(entry)
+		}
 		if err != nil {
 			return nil, false, false
+		}
+		stats.hits++
+		if large && segment.items[hash] != element {
+			return node, true, false
 		}
 		if class == policy {
 			segment.order.MoveToFront(element)
@@ -306,7 +287,6 @@ func (c *CleanResidency) lookupForPolicyBounded(hash [32]byte, policy ReadPolicy
 				c.removeLocked(segment, element, false)
 			}
 		}
-		stats.hits++
 		return node, true, false
 	}
 	return nil, false, false
@@ -351,6 +331,11 @@ func (c *CleanResidency) insertLocked(segment *cleanResidencySegment, hash [32]b
 	payload, ok := cleanResidencyPayloadBytes(body)
 	if !ok || segment.limit == 0 || payload > segment.limit || cleanResidencyFixedBytes > segment.limit-payload {
 		segment.counters.bypasses++
+		return false
+	}
+	// Evicting other records cannot reclaim a payload still in use.
+	if segment.pinnedBytes > segment.limit-payload-cleanResidencyFixedBytes {
+		segment.counters.admissionDenials++
 		return false
 	}
 	for {
@@ -482,7 +467,8 @@ func (c *CleanResidency) Stats() CleanResidencyStats {
 	return stats
 }
 
-// Close returns all cache-owned charges without invalidating operation-owned nodes.
+// Close retires all records. A copy in progress releases its payload charge
+// when the last reader finishes.
 func (c *CleanResidency) Close() {
 	if c == nil {
 		return
