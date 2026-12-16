@@ -19,7 +19,10 @@ import (
 
 // AccountTxMethod handles account_tx: it pages through the transactions that
 // affected the account over a validated-ledger range, oldest- or newest-first.
-type AccountTxMethod struct{ baseHandler }
+type AccountTxMethod struct {
+	baseHandler
+	cache accountTxCache
+}
 
 func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
 	if err := requireTxTables(ctx.Services); err != nil {
@@ -143,7 +146,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	if binary {
 		transactions = binaryAccountTransactions(result.Transactions, ctx.ApiVersion)
 	} else {
-		transactions = accountTransactionsJSON(ctx, result.Transactions, serverInfo.NetworkID)
+		transactions = m.accountTransactionsJSON(ctx, result, serverInfo.NetworkID)
 	}
 
 	response := map[string]any{
@@ -194,7 +197,41 @@ func binaryAccountTransactions(rows []types.AccountTransaction, apiVersion int) 
 	return entries
 }
 
-func accountTransactionsJSON(ctx *types.RpcContext, rows []types.AccountTransaction, networkID uint32) []map[string]any {
+type accountTxV1 struct {
+	Meta      any  `json:"meta"`
+	Tx        any  `json:"tx"`
+	Validated bool `json:"validated"`
+}
+
+type accountTxV2 struct {
+	CloseTimeISO string `json:"close_time_iso,omitempty"`
+	Hash         string `json:"hash"`
+	LedgerHash   string `json:"ledger_hash,omitempty"`
+	LedgerIndex  uint32 `json:"ledger_index"`
+	Meta         any    `json:"meta"`
+	TxJSON       any    `json:"tx_json"`
+	Validated    bool   `json:"validated"`
+}
+
+type accountTxMetadata struct {
+	AffectedNodes     []any  `json:"AffectedNodes"`
+	TransactionIndex  uint32 `json:"TransactionIndex"`
+	TransactionResult string `json:"TransactionResult"`
+}
+
+func accountTxMetaJSON(meta map[string]any) any {
+	if len(meta) == 3 {
+		nodes, hasNodes := meta["AffectedNodes"].([]any)
+		index, hasIndex := meta["TransactionIndex"].(uint32)
+		result, hasResult := meta["TransactionResult"].(string)
+		if hasNodes && hasIndex && hasResult {
+			return accountTxMetadata{AffectedNodes: nodes, TransactionIndex: index, TransactionResult: result}
+		}
+	}
+	return meta
+}
+
+func (m *AccountTxMethod) accountTransactionsJSON(ctx *types.RpcContext, result *types.AccountTxResult, networkID uint32) []any {
 	ledgerService := ctx.Services.Ledger()
 	source, _ := ledgerService.(types.LedgerContextReader)
 	ledgerCache := make(map[uint32]*types.LedgerContext)
@@ -216,65 +253,83 @@ func accountTransactionsJSON(ctx *types.RpcContext, rows []types.AccountTransact
 		return entry
 	}
 
-	isV2 := ctx.ApiVersion > 1
-	txKey := "tx"
-	if isV2 {
-		txKey = "tx_json"
-	}
-	transactions := make([]map[string]any, 0, len(rows))
-	for _, txn := range rows {
+	transactions := make([]any, 0, len(result.Transactions))
+	for _, txn := range result.Transactions {
+		var pending *accountTxCacheEntry
+		if result.Validated {
+			pending = m.cache.candidate(txn, ctx.ApiVersion, networkID)
+		}
+		if raw, ok := pending.load(txn, lookupLedger); ok {
+			if raw != "" {
+				transactions = append(transactions, json.RawMessage(raw))
+				continue
+			}
+			// A previous encoding exceeded the retention limit.
+			pending = nil
+		}
+
 		txJSON, err := decodeTransactionBinaryObject(txn.TxBlob)
 		if err != nil {
 			continue
 		}
 		ledgerInfo := lookupLedger(txn.LedgerIndex)
-		var closeTime int64
-		if ledgerInfo != nil {
-			closeTime = ledgerInfo.CloseTime
+		row := projectAccountTx(txn, txJSON, ledgerInfo, ctx.ApiVersion, networkID)
+		if pending != nil && ledgerInfo != nil && ledgerInfo.Hash != ([32]byte{}) {
+			row = pending.store(txn, *ledgerInfo, row)
 		}
-
-		entry := map[string]any{"validated": true, txKey: txJSON}
-		meta, err := decodeBinaryObject(txn.Meta)
-		if err != nil {
-			entry["meta"] = protocol.UpperHex(txn.Meta)
-		} else {
-			// Delivered amount needs the original Amount before API v2 replaces it with DeliverMax.
-			InjectSyntheticFields(txJSON, meta, SyntheticMetadataContext{
-				LedgerSequence: txn.LedgerIndex,
-				CloseTime:      closeTime,
-			})
-			entry["meta"] = meta
-		}
-
-		txprojection.InjectDeliverMax(txJSON, ctx.ApiVersion)
-		if closeTime > 0 {
-			txJSON["date"] = closeTime
-		}
-		if txn.LedgerIndex > 0 {
-			txJSON["ledger_index"] = txn.LedgerIndex
-			if !isV2 {
-				txJSON["inLedger"] = txn.LedgerIndex
-			}
-			ctidNetworkID := transactionNetworkID(txJSON, networkID)
-			if ctid, ok := EncodeCTID(txn.LedgerIndex, txn.TxnSeq, ctidNetworkID); ok {
-				txJSON["ctid"] = ctid
-			}
-		}
-		if isV2 {
-			entry["hash"] = protocol.UpperHex(txn.Hash[:])
-			entry["ledger_index"] = txn.LedgerIndex
-			if ledgerInfo != nil {
-				entry["ledger_hash"] = protocol.UpperHex(ledgerInfo.Hash[:])
-				if closeTime > 0 {
-					entry["close_time_iso"] = protocol.FormatCloseTimeISO(protocol.FromRippleTime(uint32(closeTime)))
-				}
-			}
-		} else {
-			txJSON["hash"] = protocol.UpperHex(txn.Hash[:])
-		}
-		transactions = append(transactions, entry)
+		transactions = append(transactions, row)
 	}
 	return transactions
+}
+
+func projectAccountTx(txn types.AccountTransaction, txJSON map[string]any, ledgerInfo *types.LedgerContext, version int, networkID uint32) any {
+	var closeTime int64
+	if ledgerInfo != nil {
+		closeTime = ledgerInfo.CloseTime
+	}
+
+	var metadata any
+	meta, err := decodeBinaryObject(txn.Meta)
+	if err != nil {
+		metadata = protocol.UpperHex(txn.Meta)
+	} else {
+		// Delivered amount needs the original Amount before API v2 replaces it with DeliverMax.
+		InjectSyntheticFields(txJSON, meta, SyntheticMetadataContext{
+			LedgerSequence: txn.LedgerIndex,
+			CloseTime:      closeTime,
+		})
+		metadata = accountTxMetaJSON(meta)
+	}
+
+	txprojection.InjectDeliverMax(txJSON, version)
+	if closeTime > 0 {
+		txJSON["date"] = closeTime
+	}
+	if txn.LedgerIndex > 0 {
+		txJSON["ledger_index"] = txn.LedgerIndex
+		if version <= 1 {
+			txJSON["inLedger"] = txn.LedgerIndex
+		}
+		ctidNetworkID := transactionNetworkID(txJSON, networkID)
+		if ctid, ok := EncodeCTID(txn.LedgerIndex, txn.TxnSeq, ctidNetworkID); ok {
+			txJSON["ctid"] = ctid
+		}
+	}
+	if version <= 1 {
+		txJSON["hash"] = protocol.UpperHex(txn.Hash[:])
+		return accountTxV1{Meta: metadata, Tx: txJSON, Validated: true}
+	}
+	row := accountTxV2{
+		Hash: protocol.UpperHex(txn.Hash[:]), LedgerIndex: txn.LedgerIndex,
+		Meta: metadata, TxJSON: txJSON, Validated: true,
+	}
+	if ledgerInfo != nil {
+		row.LedgerHash = protocol.UpperHex(ledgerInfo.Hash[:])
+		if closeTime > 0 {
+			row.CloseTimeISO = protocol.FormatCloseTimeISO(protocol.FromRippleTime(uint32(closeTime)))
+		}
+	}
+	return row
 }
 
 func decodeAccountTxValue(raw json.RawMessage) (any, error) {
