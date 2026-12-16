@@ -41,3 +41,31 @@ func BenchmarkEncode(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkDecodeFieldOrder(b *testing.B) {
+	manifest, err := EncodeBytes(map[string]any{
+		"PublicKey":       "",
+		"MasterSignature": "",
+		"Sequence":        uint32(1),
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.Run("untemplated", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := DecodeBytes(manifest); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("validated", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := DecodeBytesWithTemplate(manifest, "Manifest"); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
