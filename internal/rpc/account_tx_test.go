@@ -162,8 +162,8 @@ func TestAccountTxDeliveredAmountHistoricalContext(t *testing.T) {
 					json.RawMessage(`{"account":"`+account+`"}`),
 				)
 				require.Nil(t, rpcErr)
-				response := result.(map[string]any)
-				entry := response["transactions"].([]map[string]any)[0]
+				response := resultToMapData(t, result)
+				entry := response["transactions"].([]any)[0].(map[string]any)
 				responseMeta := entry["meta"].(map[string]any)
 				require.Equal(t, tc.expectedDelivered, responseMeta["delivered_amount"])
 			})
@@ -923,7 +923,7 @@ func TestAccountTxJSONProjectionByAPIVersion(t *testing.T) {
 				Services:   newTestServicesAccountTx(mock),
 			}, json.RawMessage(`{"account":"`+account+`"}`))
 			require.Nil(t, rpcErr)
-			entry := result.(map[string]any)["transactions"].([]map[string]any)[0]
+			entry := resultToMapData(t, result)["transactions"].([]any)[0].(map[string]any)
 
 			if apiVersion == types.ApiVersion1 {
 				txJSON := entry["tx"].(map[string]any)
@@ -1014,7 +1014,7 @@ func TestAccountTxJSONProjectionCTIDBounds(t *testing.T) {
 				Services:   newTestServicesAccountTx(mock),
 			}, json.RawMessage(`{"account":"`+account+`"}`))
 			require.Nil(t, rpcErr)
-			entry := result.(map[string]any)["transactions"].([]map[string]any)[0]
+			entry := resultToMapData(t, result)["transactions"].([]any)[0].(map[string]any)
 			txJSON := entry["tx_json"].(map[string]any)
 			if tc.wantCTID == "" {
 				assert.NotContains(t, txJSON, "ctid")
@@ -2005,12 +2005,11 @@ func TestAccountTxCTIDUsesTransactionNetworkID(t *testing.T) {
 				Services:   newTestServicesAccountTx(mock),
 			}, params)
 			require.Nil(t, rpcErr)
-			response, ok := result.(map[string]any)
-			require.True(t, ok)
-			transactions, ok := response["transactions"].([]map[string]any)
+			response := resultToMapData(t, result)
+			transactions, ok := response["transactions"].([]any)
 			require.True(t, ok)
 			require.Len(t, transactions, 1)
-			tx, ok := transactions[0][test.txKey].(map[string]any)
+			tx, ok := transactions[0].(map[string]any)[test.txKey].(map[string]any)
 			require.True(t, ok)
 			assert.Equal(t, expectedCTID, tx["ctid"])
 		})
