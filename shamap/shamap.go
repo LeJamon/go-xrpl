@@ -284,7 +284,7 @@ func (sm *SHAMap) readChild(ctx context.Context, inner *innerNode, branch int, r
 		data, err = access.fetchWithPolicy(ctx, hash, policy)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch child node %x: %w", hash[:8], err)
+		return nil, fmt.Errorf("failed to fetch child node %x: %w", [8]byte(hash[:8]), err)
 	}
 	if data == nil {
 		return nil, fmt.Errorf("child node: %w", &MissingNodeError{Hash: hash})
