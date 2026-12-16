@@ -709,8 +709,6 @@ func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*query
 		}
 	}
 
-	// A persisted ledger already in the bounded cache still has an authoritative
-	// header, but must be checked against the completion identity before use.
 	if complete {
 		s.historyComponent.mu.RLock()
 		cached := s.persistedLedgers[expectedHash]

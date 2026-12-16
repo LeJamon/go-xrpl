@@ -234,9 +234,6 @@ func (s *Service) loadStoredLedgerByHash(ctx context.Context, hash [32]byte) (*l
 	return loaded, err
 }
 
-// loadStoredLedgerHeaderByHash reads and validates only the persisted ledger
-// header. Callers that need the full ledger must additionally load its SHAMap
-// roots; header-only readers should use this path to avoid materializing them.
 func (s *Service) loadStoredLedgerHeaderByHash(ctx context.Context, hash [32]byte) (*header.LedgerHeader, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
