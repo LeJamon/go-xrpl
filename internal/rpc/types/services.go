@@ -1420,6 +1420,9 @@ type TransactionInfo struct {
 	// TxData is the raw transaction data with metadata
 	TxData []byte
 
+	// DecodedMeta comes from TxData and still requires RPC validation.
+	DecodedMeta map[string]any `json:"-"`
+
 	// LedgerIndex is the ledger sequence containing this transaction
 	LedgerIndex uint32
 

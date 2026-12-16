@@ -168,47 +168,28 @@ func TestSTObjectToJSONTracksFieldOrderOnlyForRegisteredTemplates(t *testing.T) 
 	require.Equal(t, []string{"Sequence", "PublicKey", "MasterSignature"}, decode("Manifest"))
 }
 
-func TestGetSortedKeys(t *testing.T) {
-	tt := []struct {
-		name   string
-		input  map[definitions.FieldInstance]any
-		output []definitions.FieldInstance
+func TestCollectObjectFields(t *testing.T) {
+	for _, tc := range []struct {
+		input map[string]any
+		order []string
 	}{
 		{
-			name: "pass - get sorted keys",
-			input: map[definitions.FieldInstance]any{
-				getFieldInstance(t, "TransactionType"):   1,
-				getFieldInstance(t, "TransactionResult"): 0,
-				getFieldInstance(t, "IndexNext"):         5100000,
-				getFieldInstance(t, "SourceTag"):         1232,
-				getFieldInstance(t, "LedgerEntryType"):   1,
-			},
-			output: []definitions.FieldInstance{
-				getFieldInstance(t, "LedgerEntryType"),
-				getFieldInstance(t, "TransactionType"),
-				getFieldInstance(t, "SourceTag"),
-				getFieldInstance(t, "IndexNext"),
-				getFieldInstance(t, "TransactionResult"),
-			},
+			map[string]any{"TransactionType": 1, "TransactionResult": 0, "IndexNext": 5100000, "SourceTag": 1232, "LedgerEntryType": 1},
+			[]string{"LedgerEntryType", "TransactionType", "SourceTag", "IndexNext", "TransactionResult"},
 		},
 		{
-			name: "pass - get sorted keys",
-			input: map[definitions.FieldInstance]any{
-				getFieldInstance(t, "Account"):      "rMBzp8CgpE441cp5PVyA9rpVV7oT8hP3ys",
-				getFieldInstance(t, "TransferRate"): 4234,
-				getFieldInstance(t, "Expiration"):   23,
-			},
-			output: []definitions.FieldInstance{
-				getFieldInstance(t, "Expiration"),
-				getFieldInstance(t, "TransferRate"),
-				getFieldInstance(t, "Account"),
-			},
+			map[string]any{"Account": "rMBzp8CgpE441cp5PVyA9rpVV7oT8hP3ys", "TransferRate": 4234, "Expiration": 23},
+			[]string{"Expiration", "TransferRate", "Account"},
 		},
-	}
-
-	for _, tc := range tt {
-		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.output, getSortedKeys(tc.input))
-		})
+	} {
+		for _, capacity := range []int{0, len(tc.input)} {
+			fields, err := collectObjectFields(make([]objectField, 0, capacity), tc.input)
+			require.NoError(t, err)
+			require.Len(t, fields, len(tc.order))
+			for i, name := range tc.order {
+				require.Equal(t, getFieldInstance(t, name), *fields[i].def)
+				require.Equal(t, tc.input[name], fields[i].value)
+			}
+		}
 	}
 }

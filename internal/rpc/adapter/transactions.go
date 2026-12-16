@@ -33,6 +33,7 @@ func rpcTransactionInfo(result *query.TransactionResult) *types.TransactionInfo 
 	}
 	return &types.TransactionInfo{
 		TxData:      result.TxData,
+		DecodedMeta: result.DecodedMeta,
 		LedgerIndex: result.LedgerIndex,
 		LedgerHash:  ledgerHash,
 		Validated:   result.Validated,

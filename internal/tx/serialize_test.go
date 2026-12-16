@@ -113,6 +113,22 @@ func TestTransactionIndexFromMetadata(t *testing.T) {
 	}
 }
 
+func TestDecodeMetadataWithIndex(t *testing.T) {
+	metaData, err := SerializeMetadata(&Metadata{TransactionIndex: 37})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, index, ok := DecodeMetadataWithIndex(metaData)
+	if !ok || index != 37 || decoded["TransactionIndex"] != index {
+		t.Fatalf("decoded metadata = %v, index = %d, ok = %t", decoded, index, ok)
+	}
+	for _, data := range [][]byte{nil, {0x20, 0x1c, 0, 0, 0}} {
+		if decoded, _, ok := DecodeMetadataWithIndex(data); ok || decoded != nil {
+			t.Fatalf("unexpected fields for %x: %v", data, decoded)
+		}
+	}
+}
+
 func TestSerializeMetadataIncludesParentBatchID(t *testing.T) {
 	parent := [32]byte{1, 2, 3, 4}
 	encoded, err := SerializeMetadata(&Metadata{

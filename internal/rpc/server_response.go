@@ -1,8 +1,6 @@
 package rpc
 
 import (
-	"encoding/json"
-	"io"
 	"maps"
 	"net/http"
 
@@ -102,15 +100,7 @@ func (s *Server) writeXrplResponseWithOptions(w http.ResponseWriter, request any
 		rpcLog().Error("Failed to encode response", "err", err)
 	}
 }
-func writeJSONRPCBody(w io.Writer, response any) error {
-	encoder := json.NewEncoder(w)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(response); err != nil {
-		return err
-	}
-	_, err := io.WriteString(w, "\r\n")
-	return err
-}
+
 func rpcErrorHTTPStatus(code int) int {
 	return rpcerrors.RpcErrorHTTPStatus(code)
 }

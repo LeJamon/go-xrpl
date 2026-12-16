@@ -9,6 +9,23 @@ import (
 
 type executor = sqlutil.Executor
 
+type readWriteExecutor struct {
+	reader executor
+	writer executor
+}
+
+func (e *readWriteExecutor) QueryRowContext(ctx context.Context, query string, args ...any) sqlutil.Scanner {
+	return e.reader.QueryRowContext(ctx, query, args...)
+}
+
+func (e *readWriteExecutor) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return e.reader.QueryContext(ctx, query, args...)
+}
+
+func (e *readWriteExecutor) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return e.writer.ExecContext(ctx, query, args...)
+}
+
 // A single ledger publisher reuses the same three index statements.
 // database/sql closes them when the transaction commits or rolls back.
 type ledgerIndexWriter struct {

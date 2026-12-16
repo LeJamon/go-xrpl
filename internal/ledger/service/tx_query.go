@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/bits"
@@ -675,19 +676,40 @@ func (s *Service) getHistoricalTransaction(txHash [32]byte) (*query.TransactionR
 	if !found {
 		return nil, fmt.Errorf("%w: not found in ledger", svcerr.ErrTxnNotFound)
 	}
-	txIndex, ok := tx.TransactionIndexFromTxWithMetaBlob(txData)
-	if !ok {
-		txIndex = invalidTransactionIndex
-	}
-
+	// Validated hits still go through SQL. Decode only the result we return.
 	return &query.TransactionResult{
 		TxData:      txData,
+		TxIndex:     invalidTransactionIndex,
 		LedgerIndex: ledgerSeq,
 		LedgerHash:  l.Hash(),
 		Validated:   l.IsValidated(),
-		TxIndex:     txIndex,
 		CloseTime:   protocol.RippleSeconds(l.CloseTime()),
 	}, nil
+}
+
+func prepareCachedTransaction(result *query.TransactionResult) {
+	if result.LedgerIndex == 0 {
+		return
+	}
+	if json.Valid(result.TxData) {
+		if index, ok := tx.TransactionIndexFromTxWithMetaBlob(result.TxData); ok {
+			result.TxIndex = index
+		}
+		return
+	}
+	_, meta, err := tx.SplitTxWithMetaBlob(result.TxData)
+	if err != nil {
+		return
+	}
+	result.DecodedMeta, result.TxIndex = transactionMetadata(meta)
+}
+
+func transactionMetadata(data []byte) (map[string]any, uint32) {
+	fields, index, ok := tx.DecodeMetadataWithIndex(data)
+	if !ok {
+		index = invalidTransactionIndex
+	}
+	return fields, index
 }
 
 func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*query.LedgerContext, error) {
@@ -827,9 +849,13 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 	db := s.relationalDB
 	s.mu.RUnlock()
 	if cacheErr == nil && !cached.Validated {
+		prepareCachedTransaction(cached)
 		return cached, relationaldb.TxSearchAll, nil
 	}
 	if db == nil || db.Transaction() == nil {
+		if cacheErr == nil {
+			prepareCachedTransaction(cached)
+		}
 		return cached, relationaldb.TxSearchUnknown, cacheErr
 	}
 
@@ -863,11 +889,7 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 	txData = append(txData, vlTx...)
 	txData = append(txData, vlMeta...)
 
-	txIndex, ok := tx.TransactionIndexFromMetadata(dbResult.TxnMeta)
-	if !ok {
-		txIndex = invalidTransactionIndex
-	}
-
+	decodedMeta, txIndex := transactionMetadata(dbResult.TxnMeta)
 	var ledgerHash [32]byte
 	var closeTime int64
 	validated := false
@@ -886,6 +908,7 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 
 	return &query.TransactionResult{
 		TxData:      txData,
+		DecodedMeta: decodedMeta,
 		LedgerIndex: uint32(dbResult.LedgerSeq),
 		LedgerHash:  ledgerHash,
 		Validated:   validated,

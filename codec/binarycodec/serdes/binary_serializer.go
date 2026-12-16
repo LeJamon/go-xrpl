@@ -37,20 +37,17 @@ func (s *BinarySerializer) Bytes() []byte {
 
 // WriteFieldAndValue serializes a field instance and its value into binary format and writes it to the sink.
 func (s *BinarySerializer) WriteFieldAndValue(fi definitions.FieldInstance, value []byte) error {
-	h, err := s.fieldIDCodec.Encode(fi.FieldName)
-
+	var err error
+	s.sink, err = s.fieldIDCodec.appendFieldID(s.sink, fi.FieldName)
 	if err != nil {
 		return err
 	}
 
-	s.put(h)
-
 	if fi.IsVLEncoded {
-		vl, err := encodeVariableLength(len(value))
+		s.sink, err = appendVariableLength(s.sink, len(value))
 		if err != nil {
 			return err
 		}
-		s.put(vl)
 	}
 
 	s.put(value)
@@ -61,25 +58,25 @@ func (s *BinarySerializer) WriteFieldAndValue(fi definitions.FieldInstance, valu
 	return nil
 }
 
-func encodeVariableLength(length int) ([]byte, error) {
+func appendVariableLength(dst []byte, length int) ([]byte, error) {
 	if length < 0 {
-		return nil, ErrLengthPrefixTooLong
+		return dst, ErrLengthPrefixTooLong
 	}
 	if length <= 192 {
-		return []byte{byte(length)}, nil
+		return append(dst, byte(length)), nil
 	}
 	if length <= 12480 {
 		length -= 193
 		b1 := byte((length >> 8) + 193)
 		b2 := byte((length & 0xFF))
-		return []byte{b1, b2}, nil
+		return append(dst, b1, b2), nil
 	}
 	if length <= 918744 {
 		length -= 12481
 		b1 := byte((length >> 16) + 241)
 		b2 := byte((length >> 8) & 0xFF)
 		b3 := byte(length & 0xFF)
-		return []byte{b1, b2, b3}, nil
+		return append(dst, b1, b2, b3), nil
 	}
-	return nil, ErrLengthPrefixTooLong
+	return dst, ErrLengthPrefixTooLong
 }

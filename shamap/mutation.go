@@ -270,9 +270,14 @@ func (sm *SHAMap) Delete(key [32]byte) error {
 		return ErrImmutable
 	}
 
-	stack, _, err := sm.findAndRemoveLeaf(key)
+	stack := newNodeStack()
+	node, err := sm.walkToKey(context.Background(), key, stack, false)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to walk to key: %w", err)
+	}
+	leaf, ok := node.(mapLeaf)
+	if !ok || leaf.Item().Key() != key {
+		return ErrItemNotFound
 	}
 
 	newRoot, err := sm.consolidateAfterDelete(stack, key)
@@ -287,39 +292,6 @@ func (sm *SHAMap) Delete(key [32]byte) error {
 	}
 
 	return nil
-}
-
-// findAndRemoveLeaf walks the SHAMap to locate the leaf node matching the key.
-// It verifies the key, removes the leaf from the traversal stack, and returns
-// the remaining stack for further processing.
-func (sm *SHAMap) findAndRemoveLeaf(key [32]byte) (*nodeStack, mapLeaf, error) {
-	stack := newNodeStack()
-	_, err := sm.walkToKey(context.Background(), key, stack, true)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to walk to key: %w", err)
-	}
-
-	if stack.IsEmpty() {
-		return nil, nil, ErrItemNotFound
-	}
-
-	node, _, ok := stack.Pop()
-	if !ok {
-		return nil, nil, ErrItemNotFound
-	}
-
-	leaf, ok := node.(mapLeaf)
-	if !ok {
-		return nil, nil, ErrItemNotFound
-	}
-
-	existingItem := leaf.Item()
-	existingKey := existingItem.Key()
-	if !bytes.Equal(key[:], existingKey[:]) {
-		return nil, nil, ErrItemNotFound
-	}
-
-	return stack, leaf, nil
 }
 
 // consolidateAfterDelete reconstructs the SHAMap from a given node stack after

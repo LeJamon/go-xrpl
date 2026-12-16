@@ -2,6 +2,7 @@ package serdes
 
 import (
 	"encoding/hex"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,7 +61,7 @@ func TestBinarySerializer_EncodeVariableLength(t *testing.T) {
 				require.Equal(t, tc.len, len(b))
 				length = len(b)
 			}
-			actual, err := encodeVariableLength(length)
+			actual, err := appendVariableLength(nil, length)
 			if tc.expectedErr != nil {
 				require.Error(t, err, tc.expectedErr.Error())
 				require.Nil(t, actual)
@@ -197,4 +198,20 @@ func TestBinarySerializer_WriteFieldAndValue(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBinarySerializerPreservesEarlierFields(t *testing.T) {
+	s := NewBinarySerializer(DefaultFieldIDCodec())
+	flags, err := definitions.Get().FieldInstanceByName("Flags")
+	require.NoError(t, err)
+	require.NoError(t, s.WriteFieldAndValue(*flags, []byte{0, 0, 0, 5}))
+	prefix := []byte{0x22, 0, 0, 0, 5}
+	require.Error(t, s.WriteFieldAndValue(definitions.FieldInstance{FieldName: "unknown"}, nil))
+	require.Equal(t, prefix, s.Bytes())
+
+	key, err := definitions.Get().FieldInstanceByName("PublicKey")
+	require.NoError(t, err)
+	value := make([]byte, 193)
+	require.NoError(t, s.WriteFieldAndValue(*key, value))
+	require.Equal(t, slices.Concat(prefix, []byte{0x71, 0xc1, 0}, value), s.Bytes())
 }

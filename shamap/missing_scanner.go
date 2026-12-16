@@ -559,7 +559,8 @@ func (sm *SHAMap) scanUnbackedContext(
 	filter SyncFilter,
 	probe bool,
 ) (MissingNodesResult, error) {
-	gen, cache, done := fullBelowContext(sm)
+	cache := sm.fullBelowCache()
+	gen, done := cache.Begin()
 	defer done()
 	return sm.scanBackedContext(ctx, root, nil, cache, gen, maxMissing, filter, false, probe)
 }
