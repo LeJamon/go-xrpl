@@ -827,11 +827,6 @@ func TestEncodeForSigning(t *testing.T) {
 	}
 }
 
-// TestEncode_DoesNotMutateInput guards the non-mutation contract of the public
-// Encode entry points. The fast path in createFieldInstanceMapFromJson aliases
-// inner objects/arrays into the field-instance map by reference; this test
-// ensures neither the outer map nor any nested map/slice is mutated during
-// encoding.
 func TestEncode_DoesNotMutateInput(t *testing.T) {
 	t.Parallel()
 

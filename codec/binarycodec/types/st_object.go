@@ -2,9 +2,10 @@
 package types
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
-	"sort"
+	"slices"
 	"strconv"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
@@ -43,41 +44,39 @@ func NewTrustedSTObject(bs *serdes.BinarySerializer) *STObject {
 	return &STObject{binarySerializer: bs, source: trustedFields}
 }
 
-// FromJSON converts a JSON object into a serialized byte slice.
-// It works by converting the JSON object into a map of field instances (which include the field definition
-// and value), and then serializing each field instance.
-// This method returns an error if the JSON input is not a valid object.
+// FromJSON serializes fields in canonical ordinal order.
 func (t *STObject) FromJSON(json any) ([]byte, error) {
 	jsonMap, ok := json.(map[string]any)
 	if !ok {
 		return nil, errNotValidJSON
 	}
-	fimap, err := createFieldInstanceMapFromJson(jsonMap)
-
+	var local [16]objectField
+	fields, err := collectObjectFields(local[:0], jsonMap)
 	if err != nil {
 		return nil, err
 	}
 	if t.innerTemplateField != "" {
-		values := make(map[string]any, len(fimap))
-		fieldOrder := make([]string, 0, len(fimap))
-		for field, value := range fimap {
-			if isDiscardableInnerField(field.FieldName) ||
-				isDefaultInnerField(t.innerTemplateField, field.FieldName, value) {
-				delete(fimap, field)
+		values := make(map[string]any, len(fields))
+		fieldOrder := make([]string, 0, len(fields))
+		kept := fields[:0]
+		for _, field := range fields {
+			name := field.def.FieldName
+			if isDiscardableInnerField(name) || isDefaultInnerField(t.innerTemplateField, name, field.value) {
 				continue
 			}
-			values[field.FieldName] = value
-			fieldOrder = append(fieldOrder, field.FieldName)
+			values[name] = field.value
+			fieldOrder = append(fieldOrder, name)
+			kept = append(kept, field)
 		}
-		sort.Strings(fieldOrder)
+		fields = kept
+		slices.Sort(fieldOrder)
 		if err := validateObjectTemplate(t.innerTemplateField, values, fieldOrder); err != nil {
 			return nil, err
 		}
 	}
 
-	sk := getSortedKeys(fimap)
-
-	for _, v := range sk {
+	for _, field := range fields {
+		v, fieldValue := field.def, field.value
 		if !v.IsSerialized {
 			continue
 		}
@@ -86,7 +85,6 @@ func (t *STObject) FromJSON(json any) ([]byte, error) {
 		if st == nil {
 			return nil, fmt.Errorf("unknown type %q for field %q", v.Type, v.FieldName)
 		}
-		fieldValue := fimap[v]
 		if v.Type == "STObject" {
 			object, ok := fieldValue.(map[string]any)
 			if !ok || object == nil {
@@ -103,7 +101,7 @@ func (t *STObject) FromJSON(json any) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		err = t.binarySerializer.WriteFieldAndValue(v, b)
+		err = t.binarySerializer.WriteFieldAndValue(*v, b)
 		if err != nil {
 			return nil, err
 		}
@@ -288,46 +286,39 @@ func coerceUInt64BaseTen(fieldType, fieldName string, value any) any {
 	return strconv.FormatUint(n, 10)
 }
 
-// createFieldInstanceMapFromJson creates a map of field instances from a JSON object.
-// Each key-value pair in the JSON object is converted into a field instance, where the key
-// represents the field name and the value is the field's value.
-// Special handling for PermissionValue fields: converts string permission names to numeric values.
-// Also handles X-addresses by extracting embedded tags.
-func createFieldInstanceMapFromJson(json map[string]any) (map[definitions.FieldInstance]any, error) {
-	// Fast path: no key holds an X-address — populate the field-instance map
-	// directly from the caller's map without a defensive copy. Writes go only
-	// to the fresh m; the caller's json is not mutated. Inner objects/arrays
-	// are aliased into m by reference, but downstream callers (STObject /
-	// STArray nested serialisation) do not mutate them either.
-	hasX := false
-	for _, v := range json {
-		if s, ok := v.(string); ok && addresscodec.IsValidXAddress(s) {
-			hasX = true
-			break
-		}
-	}
+type objectField struct {
+	def   *definitions.FieldInstance
+	value any
+}
 
+func collectObjectFields(fields []objectField, input map[string]any) ([]objectField, error) {
+	resolved, err := resolveXAddresses(input)
+	if err != nil {
+		return nil, err
+	}
 	defs := definitions.Get()
-	if !hasX {
-		m := make(map[definitions.FieldInstance]any, len(json))
-		for k, v := range json {
-			fi, err := defs.FieldInstanceByName(k)
-			if err != nil {
-				return nil, err
-			}
-			v, err = parseSpecialFields(k, v)
-			if err != nil {
-				return nil, err
-			}
-			m[*fi] = v
-		}
-		return m, nil
+	if len(resolved) > cap(fields) {
+		fields = make([]objectField, 0, len(resolved))
 	}
+	for name, value := range resolved {
+		def, err := defs.FieldInstanceByName(name)
+		if err != nil {
+			return nil, err
+		}
+		value, err = parseSpecialFields(name, value)
+		if err != nil {
+			return nil, err
+		}
+		fields = append(fields, objectField{def, value})
+	}
+	slices.SortStableFunc(fields, func(a, b objectField) int {
+		return cmp.Compare(a.def.Ordinal, b.def.Ordinal)
+	})
+	return fields, nil
+}
 
-	// Slow path: at least one X-address present. Copy, then resolve X-addresses
-	// into classic addresses + tag siblings before building the field map.
-	processedJSON := make(map[string]any, len(json))
-	maps.Copy(processedJSON, json)
+func resolveXAddresses(json map[string]any) (map[string]any, error) {
+	var processedJSON map[string]any
 	for k, v := range json {
 		strVal, ok := v.(string)
 		if !ok || !addresscodec.IsValidXAddress(strVal) {
@@ -336,6 +327,9 @@ func createFieldInstanceMapFromJson(json map[string]any) (map[definitions.FieldI
 		classicAddr, tag, _, err := addresscodec.XAddressToClassicAddressWithTagPresence(strVal)
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode X-address for field %s: %w", k, err)
+		}
+		if processedJSON == nil {
+			processedJSON = maps.Clone(json)
 		}
 		processedJSON[k] = classicAddr
 		if tag != nil {
@@ -362,19 +356,10 @@ func createFieldInstanceMapFromJson(json map[string]any) (map[definitions.FieldI
 		}
 	}
 
-	m := make(map[definitions.FieldInstance]any, len(processedJSON))
-	for k, v := range processedJSON {
-		fi, err := defs.FieldInstanceByName(k)
-		if err != nil {
-			return nil, err
-		}
-		v, err = parseSpecialFields(k, v)
-		if err != nil {
-			return nil, err
-		}
-		m[*fi] = v
+	if processedJSON == nil {
+		return json, nil
 	}
-	return m, nil
+	return processedJSON, nil
 }
 
 // parseSpecialFields is a helper function that handles special fields that need type parsing.
@@ -424,22 +409,6 @@ func parseSpecialFields(k string, v any) (any, error) {
 	}
 
 	return v, nil
-}
-
-// getSortedKeys is a helper function to sort the keys of a map of field instances based on
-// their ordinal values. This is used to ensure that the fields are serialized in the
-// correct order.
-func getSortedKeys(m map[definitions.FieldInstance]any) []definitions.FieldInstance {
-	keys := make([]definitions.FieldInstance, 0, len(m))
-
-	for k := range m {
-		keys = append(keys, k)
-	}
-
-	sort.SliceStable(keys, func(i, j int) bool {
-		return keys[i].Ordinal < keys[j].Ordinal
-	})
-	return keys
 }
 
 // enumToStr is a helper function that takes a field name and its associated value,
