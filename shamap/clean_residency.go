@@ -36,6 +36,7 @@ type cleanResidencyCounters struct {
 
 type cleanResidencySegment struct {
 	limit, used     uint64
+	pinnedBytes     uint64
 	items           map[[32]byte]*list.Element
 	order           list.List
 	structuralSlots uint64
@@ -46,6 +47,8 @@ type cleanResidencyEntry struct {
 	hash         [32]byte
 	body         prefixNodeBody
 	payloadBytes uint64
+	segment      *cleanResidencySegment
+	pins         uint32
 }
 
 // The charge includes the entry, its list element, and a conservative amount
@@ -55,6 +58,10 @@ type cleanResidencyEntry struct {
 // under-account memory. An empty cache discards those structures.
 const cleanResidencyFixedBytes = uint64(unsafe.Sizeof(cleanResidencyEntry{})) +
 	uint64(unsafe.Sizeof(list.Element{})) + 128
+
+// Large leaf payloads are copied outside the cache mutex. Inner records are
+// fixed-size and remain cheap to materialize while the mutex is held.
+const cleanResidencyCopyOutsideLockThreshold = 64 << 10
 
 // CleanResidency bounds immutable records decoded from a Family. Records are
 // keyed by their content hash and never contain child pointers, so evicting a
@@ -83,7 +90,7 @@ func (c *CleanResidency) lookupStateItem(hash, key [32]byte) (*Item, bool) {
 	defer c.mu.Unlock()
 	segment := &c.segments[ReadForeground]
 	var path [maxDepth]*list.Element
-	var item *Item
+	var match bool
 	for i := range path {
 		depth := i + 1
 		element := segment.items[hash]
@@ -91,7 +98,8 @@ func (c *CleanResidency) lookupStateItem(hash, key [32]byte) (*Item, bool) {
 			return nil, false
 		}
 		path[i] = element
-		body := element.Value.(*cleanResidencyEntry).body
+		entry := element.Value.(*cleanResidencyEntry)
+		body := entry.body
 		switch body.kind {
 		case storedInner:
 			if depth == maxDepth || len(body.payload) != BranchFactor*32 {
@@ -103,9 +111,7 @@ func (c *CleanResidency) lookupStateItem(hash, key [32]byte) (*Item, bool) {
 				continue
 			}
 		case storedAccountState:
-			if body.key == key {
-				item = NewItem(body.key, body.payload)
-			}
+			match = body.key == key
 		default:
 			return nil, false
 		}
@@ -115,7 +121,18 @@ func (c *CleanResidency) lookupStateItem(hash, key [32]byte) (*Item, bool) {
 		}
 		segment.counters.lookups += uint64(depth)
 		segment.counters.hits += uint64(depth)
-		return item, true
+		if !match {
+			return nil, true
+		}
+		if cleanResidencyLargeLeaf(body) {
+			c.borrowLocked(entry)
+			c.mu.Unlock()
+			item := NewItem(body.key, body.payload)
+			c.mu.Lock()
+			c.releaseBorrowLocked(entry)
+			return item, true
+		}
+		return NewItem(body.key, body.payload), true
 	}
 	return nil, false
 }
@@ -183,6 +200,31 @@ func cleanResidencyExceeds(limit, used, additional uint64) bool {
 	return additional > limit || used > limit-additional
 }
 
+func cleanResidencyLargeLeaf(body prefixNodeBody) bool {
+	return body.kind != storedInner && len(body.payload) >= cleanResidencyCopyOutsideLockThreshold
+}
+
+func (c *CleanResidency) borrowLocked(entry *cleanResidencyEntry) {
+	if entry.pins == 0 {
+		entry.segment.pinnedBytes += entry.payloadBytes
+	}
+	entry.pins++
+}
+
+func (c *CleanResidency) releaseBorrowLocked(entry *cleanResidencyEntry) {
+	if entry.pins == 0 {
+		panic("shamap: clean residency borrow underflow")
+	}
+	entry.pins--
+	if entry.pins == 0 {
+		segment := entry.segment
+		segment.pinnedBytes -= entry.payloadBytes
+		if element, ok := segment.items[entry.hash]; !ok || element.Value.(*cleanResidencyEntry) != entry {
+			c.releaseEntryPayloadLocked(entry)
+		}
+	}
+}
+
 func (c *CleanResidency) lookupForPolicy(hash [32]byte, policy ReadPolicy) (mapNode, bool) {
 	node, hit, _ := c.lookupForPolicyBounded(hash, policy, -1)
 	return node, hit
@@ -221,8 +263,38 @@ func (c *CleanResidency) lookupForPolicyBounded(hash [32]byte, policy ReadPolicy
 				return nil, false, true
 			}
 		}
-		// Materialization keeps the payload charged until this operation-owned
-		// copy exists, and the size admission above bounds that copy's wire use.
+		if cleanResidencyLargeLeaf(entry.body) {
+			c.borrowLocked(entry)
+			body := entry.body
+			cachedHash := entry.hash
+			c.mu.Unlock()
+
+			// Validate the wire size before reaching this point. The borrowed
+			// record keeps its payload charged and alive while this copy runs.
+			node, err := materializePrefixNodeWithHash(body, &cachedHash)
+			if err != nil {
+				c.mu.Lock()
+				c.releaseBorrowLocked(entry)
+				return nil, false, false
+			}
+
+			c.mu.Lock()
+			if current, exists := segment.items[hash]; exists && current.Value.(*cleanResidencyEntry) == entry {
+				if class == policy {
+					segment.order.MoveToFront(current)
+				} else if policy == ReadForeground {
+					if c.insertLocked(&c.segments[ReadForeground], hash, entry.body, false) {
+						c.removeLocked(segment, current, false)
+					}
+				}
+			}
+			stats.hits++
+			c.releaseBorrowLocked(entry)
+			return node, true, false
+		}
+
+		// Small records are copied while holding the mutex; this avoids a
+		// per-hit lifetime token on the common path.
 		node, err := entry.materialize()
 		if err != nil {
 			return nil, false, false
@@ -302,12 +374,18 @@ func (c *CleanResidency) insertLocked(segment *cleanResidencySegment, hash [32]b
 			segment.counters.admissionDenials++
 			return false
 		}
-		storedPayload := make([]byte, len(body.payload))
-		copy(storedPayload, body.payload)
+		// A non-evicting insertion is cache-internal promotion and can share
+		// the immutable retained payload.
+		storedPayload := body.payload
+		if evict {
+			storedPayload = make([]byte, len(body.payload))
+			copy(storedPayload, body.payload)
+		}
 		entry := &cleanResidencyEntry{
 			hash:         hash,
 			body:         prefixNodeBody{kind: body.kind, payload: storedPayload, key: body.key},
 			payloadBytes: payload,
+			segment:      segment,
 		}
 		segment.items[hash] = segment.order.PushFront(entry)
 		if structural != 0 {
@@ -332,10 +410,8 @@ func (c *CleanResidency) removeLocked(segment *cleanResidencySegment, element *l
 	entry := element.Value.(*cleanResidencyEntry)
 	delete(segment.items, entry.hash)
 	segment.order.Remove(element)
-	// Map/list high-water capacity stays charged until the segment is empty.
-	segment.used -= entry.payloadBytes
-	if c.budget != nil && entry.payloadBytes != 0 {
-		c.budget.Release(entry.payloadBytes)
+	if entry.pins == 0 {
+		c.releaseEntryPayloadLocked(entry)
 	}
 	if eviction {
 		segment.counters.evictions++
@@ -345,11 +421,23 @@ func (c *CleanResidency) removeLocked(segment *cleanResidencySegment, element *l
 	}
 }
 
-func (c *CleanResidency) clearLocked(segment *cleanResidencySegment, reopen bool) {
-	if c.budget != nil && segment.used != 0 {
-		c.budget.Release(segment.used)
+func (c *CleanResidency) releaseEntryPayloadLocked(entry *cleanResidencyEntry) {
+	if entry.pins != 0 {
+		panic("shamap: releasing borrowed clean residency payload")
 	}
-	segment.used = 0
+	segment := entry.segment
+	segment.used -= entry.payloadBytes
+	if c.budget != nil && entry.payloadBytes != 0 {
+		c.budget.Release(entry.payloadBytes)
+	}
+}
+
+func (c *CleanResidency) clearLocked(segment *cleanResidencySegment, reopen bool) {
+	releasable := segment.used - segment.pinnedBytes
+	segment.used = segment.pinnedBytes
+	if c.budget != nil && releasable != 0 {
+		c.budget.Release(releasable)
+	}
 	segment.structuralSlots = 0
 	segment.order.Init()
 	if reopen {
