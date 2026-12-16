@@ -72,8 +72,11 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 		return nil, rpcInternalError("ledger_data: ledger query failed", err)
 	}
 
-	// Build state array based on binary flag
-	state := make([]map[string]any, 0, len(result.State))
+	type binaryEntry struct {
+		Data  string `json:"data"`
+		Index string `json:"index"`
+	}
+	state := make([]any, 0, len(result.State))
 	for _, item := range result.State {
 		if entryType.Type != 0 {
 			itemType, err := ledgerstate.DecodeType(item.Data)
@@ -81,37 +84,15 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 				continue
 			}
 		}
-		// Ensure index is uppercase hex (matching rippled's to_string(key))
-		upperIndex := strings.ToUpper(item.Index)
-
-		decodedMap, decodeErr := deserializeLedgerEntry(item.Data)
-
-		if binaryMode {
-			// Binary format: data as uppercase hex and index
-			state = append(state, map[string]any{
-				"data":  protocol.UpperHex(item.Data),
-				"index": upperIndex,
-			})
-		} else {
-			// JSON format: deserialize the ledger entry
-			if decodeErr != nil {
-				// Fallback to binary format if deserialization fails
-				state = append(state, map[string]any{
-					"data":  protocol.UpperHex(item.Data),
-					"index": upperIndex,
-				})
-			} else {
-				if decodedMap != nil {
-					addLedgerEntryJSONFields(decodedMap, upperIndex, item.Data)
-					state = append(state, decodedMap)
-				} else {
-					state = append(state, map[string]any{
-						"data":  protocol.UpperHex(item.Data),
-						"index": upperIndex,
-					})
-				}
+		index := strings.ToUpper(item.Index)
+		if !binaryMode {
+			if decoded, err := deserializeLedgerEntry(item.Data); err == nil && decoded != nil {
+				addLedgerEntryJSONFields(decoded, index, item.Data)
+				state = append(state, decoded)
+				continue
 			}
 		}
+		state = append(state, binaryEntry{Data: protocol.UpperHex(item.Data), Index: index})
 	}
 
 	response := map[string]any{

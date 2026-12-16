@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +24,7 @@ import (
 type RepositoryManager struct {
 	ledgerDB *sqlutil.DB
 	txDB     *sqlutil.DB
+	txReadDB *sqlutil.DB
 	gate     sqlutil.OperationGate
 
 	ledgerRepo             *ledgerRepository
@@ -34,6 +36,12 @@ type RepositoryManager struct {
 	persistMu   sync.Mutex
 	persistHook func(stage string, index int) error
 }
+
+const (
+	txReadPoolSize     = 4
+	sqliteCacheSizeKiB = 64_000
+	txWALCacheSizeKiB  = sqliteCacheSizeKiB / (txReadPoolSize + 1)
+)
 
 // Settings controls SQLite connection pragmas.
 type Settings struct {
@@ -75,7 +83,11 @@ func NewRepositoryManager(ctx context.Context, dbDir string, settings Settings) 
 	for _, db := range []*sql.DB{ledgerRaw, txRaw} {
 		db.SetMaxOpenConns(1)
 		db.SetMaxIdleConns(1)
-		if err := applyPragmas(ctx, db, normalized); err != nil {
+		cacheSize := sqliteCacheSizeKiB
+		if db == txRaw && normalized.JournalMode == "wal" {
+			cacheSize = txWALCacheSizeKiB
+		}
+		if err := applyPragmas(ctx, db, normalized, cacheSize); err != nil {
 			cleanup()
 			return nil, relationaldb.NewConnectionError("new_repository_manager", "apply SQLite pragmas", err)
 		}
@@ -94,14 +106,23 @@ func NewRepositoryManager(ctx context.Context, dbDir string, settings Settings) 
 			return nil, relationaldb.NewSchemaError("new_repository_manager", "initialize repository identity", err)
 		}
 	}
-
 	rm := &RepositoryManager{
 		ledgerDB: sqlutil.NewDB(ledgerRaw),
 		txDB:     sqlutil.NewDB(txRaw),
 	}
-	rm.ledgerRepo = newLedgerRepository(rm.txDB)
-	rm.transactionRepo = newTransactionRepository(rm.txDB)
-	rm.accountTransactionRepo = newAccountTransactionRepository(rm.txDB)
+	txExecutor := executor(rm.txDB)
+	if normalized.JournalMode == "wal" {
+		txReadRaw, err := openReadOnlyPool(ctx, filepath.Join(dbDir, "transaction.db"), normalized)
+		if err != nil {
+			cleanup()
+			return nil, relationaldb.NewConnectionError("new_repository_manager", "open transaction read pool", err)
+		}
+		rm.txReadDB = sqlutil.NewDB(txReadRaw)
+		txExecutor = &readWriteExecutor{reader: rm.txReadDB, writer: rm.txDB}
+	}
+	rm.ledgerRepo = newLedgerRepository(txExecutor)
+	rm.transactionRepo = newTransactionRepository(txExecutor)
+	rm.accountTransactionRepo = newAccountTransactionRepository(txExecutor)
 	rm.validationRepo = sqlutil.NewGatedValidationRepository(&rm.gate, newValidationRepository(rm.ledgerDB))
 	rm.amendmentVoteRepo = newAmendmentVoteRepository(rm.ledgerDB)
 	return rm, nil
@@ -180,7 +201,7 @@ func (s Settings) normalized() (Settings, error) {
 	return s, nil
 }
 
-func applyPragmas(ctx context.Context, db *sql.DB, settings Settings) error {
+func applyPragmas(ctx context.Context, db *sql.DB, settings Settings, cacheSizeKiB int) error {
 	statements := []string{}
 	if settings.PageSize > 0 {
 		statements = append(statements, fmt.Sprintf("PRAGMA page_size = %d", settings.PageSize))
@@ -188,7 +209,7 @@ func applyPragmas(ctx context.Context, db *sql.DB, settings Settings) error {
 	statements = append(statements,
 		"PRAGMA journal_mode = "+settings.JournalMode,
 		"PRAGMA synchronous = "+settings.Synchronous,
-		"PRAGMA cache_size = -64000",
+		fmt.Sprintf("PRAGMA cache_size = -%d", cacheSizeKiB),
 		"PRAGMA temp_store = "+settings.TempStore,
 		"PRAGMA foreign_keys = ON",
 	)
@@ -201,6 +222,38 @@ func applyPragmas(ctx context.Context, db *sql.DB, settings Settings) error {
 		}
 	}
 	return nil
+}
+
+func openReadOnlyPool(ctx context.Context, path string, settings Settings) (*sql.DB, error) {
+	absolutePath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	query := url.Values{}
+	query.Set("mode", "ro")
+	query.Add("_pragma", "foreign_keys(ON)")
+	query.Add("_pragma", "synchronous("+settings.Synchronous+")")
+	query.Add("_pragma", "temp_store("+settings.TempStore+")")
+	query.Add("_pragma", fmt.Sprintf("cache_size(-%d)", txWALCacheSizeKiB))
+	query.Add("_pragma", "query_only(ON)")
+	dsn := (&url.URL{Scheme: "file", Path: filepath.ToSlash(absolutePath), RawQuery: query.Encode()}).String()
+
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(txReadPoolSize)
+	db.SetMaxIdleConns(txReadPoolSize)
+	var journalMode string
+	if err := db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journalMode); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if strings.ToLower(journalMode) != "wal" {
+		_ = db.Close()
+		return nil, fmt.Errorf("transaction database journal mode = %q, want wal", journalMode)
+	}
+	return db, nil
 }
 
 func defaultString(value, fallback string) string {
@@ -216,7 +269,7 @@ func (rm *RepositoryManager) Close() error {
 		return nil
 	}
 	return rm.gate.Close(func() error {
-		return errors.Join(rm.ledgerDB.Close(), rm.txDB.Close())
+		return errors.Join(rm.ledgerDB.Close(), rm.txReadDB.Close(), rm.txDB.Close())
 	})
 }
 

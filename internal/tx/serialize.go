@@ -329,14 +329,22 @@ func TransactionIndexFromTxWithMetaBlob(blob []byte) (uint32, bool) {
 // TransactionIndexFromMetadata returns sfTransactionIndex from serialized
 // transaction metadata.
 func TransactionIndexFromMetadata(metaData []byte) (uint32, bool) {
+	_, index, ok := DecodeMetadataWithIndex(metaData)
+	return index, ok
+}
+
+// DecodeMetadataWithIndex also returns the decoded fields for callers that
+// render the metadata. The boolean reports whether the index is present.
+func DecodeMetadataWithIndex(metaData []byte) (map[string]any, uint32, bool) {
 	if len(metaData) == 0 {
-		return 0, false
+		return nil, 0, false
 	}
 	meta, err := binarycodec.DecodeLedgerFields(metaData)
 	if err != nil {
-		return 0, false
+		return nil, 0, false
 	}
-	return transactionIndexFromMap(meta)
+	index, ok := transactionIndexFromMap(meta)
+	return meta, index, ok
 }
 
 func transactionIndexFromMap(meta map[string]any) (uint32, bool) {

@@ -78,6 +78,10 @@ type leafNode struct {
 
 // newLeafNode is the common constructor.
 func newLeafNode(kind leafKind, item *Item) (*leafNode, error) {
+	return newLeafNodeWithHash(kind, item, nil)
+}
+
+func newLeafNodeWithHash(kind leafKind, item *Item, cachedHash *[32]byte) (*leafNode, error) {
 	if item == nil {
 		return nil, errNilItem
 	}
@@ -87,6 +91,10 @@ func newLeafNode(kind leafKind, item *Item) (*leafNode, error) {
 	n := &leafNode{
 		item: item,
 		kind: kind,
+	}
+	if cachedHash != nil && !isZeroHash(*cachedHash) {
+		n.hash = *cachedHash
+		return n, nil
 	}
 	n.SetDirty(true)
 	if err := n.UpdateHash(); err != nil {

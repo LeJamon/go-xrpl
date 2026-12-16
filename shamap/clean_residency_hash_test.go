@@ -61,3 +61,40 @@ func TestCleanResidencyDoesNotReuseZeroHashForNonEmptyInner(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, source.tree.root.Hash(), node.Hash())
 }
+
+func TestCleanResidencyLeafHits(t *testing.T) {
+	payload := bytes.Repeat([]byte{0xA7}, 64)
+	for _, kind := range []leafKind{leafAccountState, leafTransaction, leafTransactionWithMeta} {
+		t.Run(leafKinds[kind].label, func(t *testing.T) {
+			leaf, err := newLeafNode(kind, NewItem([32]byte{0x42}, payload))
+			require.NoError(t, err)
+			data, err := leaf.SerializeWithPrefix()
+			require.NoError(t, err)
+			hash := leaf.Hash()
+			verified, body, err := decodeAndVerifyPrefixNodeRecord(data, hash)
+			require.NoError(t, err)
+			wire, err := verified.SerializeForWire()
+			require.NoError(t, err)
+
+			cache := NewCleanResidency(1<<20, nil)
+			t.Cleanup(cache.Close)
+			cache.insert(hash, body)
+			for range 2 {
+				node, ok := cache.lookup(hash)
+				require.True(t, ok)
+				got := node.(*leafNode)
+				require.False(t, got.IsDirty())
+				require.Equal(t, hash, got.Hash())
+				require.Equal(t, verified.(*leafNode).Item().Key(), got.Item().Key())
+				encoded, err := got.SerializeForWire()
+				require.NoError(t, err)
+				require.Equal(t, wire, encoded)
+				got.item.data[0] ^= 0xff
+			}
+
+			data[4] ^= 0xff
+			_, _, err = decodeAndVerifyPrefixNodeRecord(data, hash)
+			require.ErrorIs(t, err, ErrInvalidNodeData)
+		})
+	}
+}
