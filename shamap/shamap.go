@@ -92,7 +92,6 @@ func New(mapType Type) *SHAMap {
 			mapType: mapType,
 			state:   stateModifying,
 		},
-		backing: backingState{fullBelow: NewFullBelowCache()},
 	}
 	sm.tree.cachedSize.Store(-1)
 	return sm

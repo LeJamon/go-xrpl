@@ -12,49 +12,40 @@ type pathEntry struct {
 	nodeID NodeID
 }
 
-// nodeStack holds the path from the root to a node during tree traversal
+// A path can include all 64 inner levels and the leaf at depth 64.
 type nodeStack struct {
-	entries []pathEntry
+	entries [maxDepth + 1]pathEntry
+	size    int
 }
 
-// newNodeStack creates a new empty node stack
 func newNodeStack() *nodeStack {
-	return &nodeStack{
-		entries: make([]pathEntry, 0, maxDepth),
-	}
+	return &nodeStack{}
 }
 
-// Push adds a node and its ID to the stack
 func (s *nodeStack) Push(node mapNode, id NodeID) {
-	s.entries = append(s.entries, pathEntry{node, id})
+	s.entries[s.size] = pathEntry{node, id}
+	s.size++
 }
 
-// Pop removes and returns the top node and ID from the stack
 func (s *nodeStack) Pop() (mapNode, NodeID, bool) {
-	if len(s.entries) == 0 {
+	if s.size == 0 {
 		return nil, NodeID{}, false
 	}
-
-	idx := len(s.entries) - 1
-	entry := s.entries[idx]
-	s.entries = s.entries[:idx]
-
+	s.size--
+	entry := s.entries[s.size]
 	return entry.node, entry.nodeID, true
 }
 
-// IsEmpty returns true if the stack is empty
 func (s *nodeStack) IsEmpty() bool {
-	return len(s.entries) == 0
+	return s.size == 0
 }
 
-// Clear removes all entries from the stack
 func (s *nodeStack) Clear() {
-	s.entries = s.entries[:0]
+	s.size = 0
 }
 
-// Len returns the number of entries in the stack
 func (s *nodeStack) Len() int {
-	return len(s.entries)
+	return s.size
 }
 
 // walkToKey traverses the tree toward a specific key and returns the leaf node.
@@ -246,22 +237,15 @@ func (sm *SHAMap) onlyBelow(node mapNode) (*Item, error) {
 	return leaf.Item(), nil
 }
 
-// fullBelowContext returns the generation and cache a walk over sm should
-// use. Every constructed SHAMap installs a cache, but defend against a
-// zero-value map by falling back to generation 0 (which no node ever
-// matches, disabling the prune) and a nil cache.
-func fullBelowContext(sm *SHAMap) (uint32, *FullBelowCache, func()) {
-	if sm == nil {
-		return 0, nil, func() {}
+// Unbacked maps need completeness hints only when scanning for missing nodes.
+// A family supplies its shared cache when it is attached.
+func (sm *SHAMap) fullBelowCache() *FullBelowCache {
+	sm.backing.mu.Lock()
+	defer sm.backing.mu.Unlock()
+	if sm.backing.fullBelow == nil {
+		sm.backing.fullBelow = NewFullBelowCache()
 	}
-	sm.backing.mu.RLock()
-	cache := sm.backing.fullBelow
-	sm.backing.mu.RUnlock()
-	if cache == nil {
-		return 0, nil, func() {}
-	}
-	gen, done := cache.Begin()
-	return gen, cache, done
+	return sm.backing.fullBelow
 }
 
 func fetchFromStoreForNodePlacementContext(ctx context.Context, sm *SHAMap, access *familyAccess, parent *innerNode, branch int) (mapNode, error) {
