@@ -72,6 +72,10 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 				}
 			}
 			if !reYieldOwnOffer {
+				// rippled steps onto this offer again in the reset view and counts it.
+				if !s.stepOfferCounter() {
+					return nil, [32]byte{}, nil
+				}
 				if err := DeleteOfferAtomically(sb, offerKey); err != nil {
 					return nil, [32]byte{}, &offerCleanupError{cause: err}
 				}
