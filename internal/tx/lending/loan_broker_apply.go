@@ -82,14 +82,14 @@ func (l *LoanBrokerSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineCon
 		if b.Owner != accountID {
 			return ter.TecNO_PERMISSION
 		}
-		if l.DomainID != nil && b.Flags&tfLoanBrokerPrivate == 0 {
-			return ter.TecNO_PERMISSION
-		}
 		if l.DebtMaximum != nil {
 			debtMax := number(*l.DebtMaximum)
 			if debtMax.Signum() != 0 && debtMax.Cmp(number(b.DebtTotal)) < 0 {
 				return ter.TecLIMIT_EXCEEDED
 			}
+		}
+		if l.DomainID != nil && b.Flags&tfLoanBrokerPrivate == 0 {
+			return ter.TecNO_PERMISSION
 		}
 	} else {
 		if config.RequireRules().Enabled(amendment.FeatureLendingProtocolV1_1) &&
