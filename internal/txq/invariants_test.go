@@ -297,9 +297,21 @@ func TestTxQQueuedBlobAndQueryProjectionAreImmutable(t *testing.T) {
 		t.Fatalf("query projection = %#v, want one detail", details)
 	}
 	details[0].TxBlob[0] = 0xee
+	fork, err := q.Fork()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloned := fork.byID[txID]
+	if cloned == nil || !cloned.blobValidated || cloned.Txn != nil || !bytes.Equal(cloned.blob, wantBlob) {
+		t.Fatal("fork should retain only the validated canonical bytes")
+	}
+	if candidateTransaction(cloned) == nil {
+		t.Fatal("fork lost the queued transaction")
+	}
+	cloned.blob[0] ^= 0xff
 	blob, ok = q.GetTxBlob(txID)
 	if !ok || !bytes.Equal(blob, wantBlob) {
-		t.Fatalf("mutating query blob changed queue storage: %x", blob)
+		t.Fatalf("mutating a query or fork blob changed queue storage: %x", blob)
 	}
 }
 
