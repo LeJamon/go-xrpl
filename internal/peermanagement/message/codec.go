@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	pb "google.golang.org/protobuf/proto"
 )
 
 const (
@@ -320,9 +322,35 @@ func EncodeFrame(msg Message) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	payload, err := encode(msg, msgType)
+	return encodeFrame(msg, msgType, 0)
+}
+
+func encodeFrame(msg Message, msgType MessageType, expectedFrameSize int) ([]byte, error) {
+	pmsg, err := prepareProto(msg, msgType)
 	if err != nil {
 		return nil, err
 	}
-	return BuildWireMessage(msgType, payload)
+	payloadSize := pb.Size(pmsg)
+	if uint64(payloadSize) > uint64(MaxPayloadSize) {
+		return nil, ErrMessageTooLarge
+	}
+	frameSize := HeaderSizeUncompressed + payloadSize
+	if expectedFrameSize != 0 && frameSize != expectedFrameSize {
+		return nil, fmt.Errorf("%s size mismatch: measured %d, preflighted %d", msgType, payloadSize, expectedFrameSize-HeaderSizeUncompressed)
+	}
+	frame := make([]byte, HeaderSizeUncompressed, frameSize)
+	frame, err = (pb.MarshalOptions{UseCachedSize: true}).MarshalAppend(frame, pmsg)
+	if err != nil {
+		return nil, err
+	}
+	if len(frame) != frameSize {
+		return nil, fmt.Errorf("%s frame size mismatch: encoded %d, expected %d", msgType, len(frame), frameSize)
+	}
+	if err := Preflight(msgType, frame[HeaderSizeUncompressed:]); err != nil {
+		return nil, err
+	}
+	if err := EncodeHeader(frame, uint32(payloadSize), msgType, AlgorithmNone, 0); err != nil {
+		return nil, err
+	}
+	return frame, nil
 }

@@ -851,7 +851,18 @@ func Encode(msg Message) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return encode(msg, msgType)
+	pmsg, err := prepareProto(msg, msgType)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := pb.Marshal(pmsg)
+	if err != nil {
+		return nil, err
+	}
+	if err := Preflight(msgType, encoded); err != nil {
+		return nil, err
+	}
+	return encoded, nil
 }
 
 func typeOfMessage(msg Message) (MessageType, error) {
@@ -868,7 +879,7 @@ func typeOfMessage(msg Message) (MessageType, error) {
 	return msg.Type(), nil
 }
 
-func encode(msg Message, msgType MessageType) ([]byte, error) {
+func prepareProto(msg Message, msgType MessageType) (pb.Message, error) {
 	c, ok := codecFor(msgType)
 	if !ok {
 		return nil, fmt.Errorf("unknown message type: %d", msgType)
@@ -880,14 +891,7 @@ func encode(msg Message, msgType MessageType) ([]byte, error) {
 	if err := validateEnums(pmsg.ProtoReflect(), false); err != nil {
 		return nil, err
 	}
-	encoded, err := pb.Marshal(pmsg)
-	if err != nil {
-		return nil, err
-	}
-	if err := Preflight(msgType, encoded); err != nil {
-		return nil, err
-	}
-	return encoded, nil
+	return pmsg, nil
 }
 
 // Decode decodes a message from bytes using protobuf.
