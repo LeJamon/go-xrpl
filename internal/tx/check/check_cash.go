@@ -850,6 +850,7 @@ func (c *CheckCash) applyCashIOUAmount(ctx *tx.ApplyContext, check *state.CheckD
 		ctx.Config.LedgerSequence,
 		payment.WithNumberContext(ctx.NumberContext()),
 		payment.WithOffersConsidered(ctx.Config.OffersConsidered),
+		payment.WithoutRippleCalcCatch(),
 	)
 	actualOut, sandbox, flowResult := rc.ActualOut, rc.Sandbox, rc.Result
 

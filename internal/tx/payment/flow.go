@@ -746,7 +746,7 @@ func RippleCalculate(
 	// crossing and dry-strand FlowException handling have different semantics.
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			if !isPaymentFlowArithmeticPanic(recovered) {
+			if rcOpts.withoutRippleCalcCatch || !isPaymentFlowArithmeticPanic(recovered) {
 				panic(recovered)
 			}
 			// Discard all accumulated changes, including offer removals. The
@@ -883,6 +883,8 @@ type rippleCalculateOpts struct {
 	openLedger bool
 
 	offersConsidered *uint32
+
+	withoutRippleCalcCatch bool
 }
 
 // WithAmendments passes amendment flags and ledger timing to RippleCalculate,
@@ -915,6 +917,14 @@ func WithNumberContext(numberContext state.NumberContext) RippleCalculateOption 
 func WithOffersConsidered(counter *uint32) RippleCalculateOption {
 	return func(o *rippleCalculateOpts) {
 		o.offersConsidered = counter
+	}
+}
+
+// WithoutRippleCalcCatch lets flow exceptions reach the engine as tefEXCEPTION,
+// like rippled callers of flow() outside RippleCalc.
+func WithoutRippleCalcCatch() RippleCalculateOption {
+	return func(o *rippleCalculateOpts) {
+		o.withoutRippleCalcCatch = true
 	}
 }
 
