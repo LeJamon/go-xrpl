@@ -268,7 +268,13 @@ func (c *CleanResidency) lookupForPolicyBounded(hash [32]byte, policy ReadPolicy
 			c.borrowLocked(entry)
 			c.mu.Unlock()
 		}
-		node, err := entry.materialize()
+		var node mapNode
+		var err error
+		if maxWireBytes >= 0 && policy == ReadPeer && entry.body.kind != storedInner && !isZeroHash(entry.hash) {
+			node, err = entry.materializeWireLeaf()
+		} else {
+			node, err = entry.materialize()
+		}
 		if large {
 			c.mu.Lock()
 			c.releaseBorrowLocked(entry)
@@ -294,6 +300,29 @@ func (c *CleanResidency) lookupForPolicyBounded(hash [32]byte, policy ReadPolicy
 
 func (entry *cleanResidencyEntry) materialize() (mapNode, error) {
 	return materializePrefixNodeWithHash(entry.body, &entry.hash)
+}
+
+func (entry *cleanResidencyEntry) materializeWireLeaf() (*wireLeaf, error) {
+	kind, key, err := entry.body.leafIdentity(&entry.hash)
+	if err != nil {
+		return nil, err
+	}
+	size := len(entry.body.payload)
+	if size < 12 {
+		return nil, errItemTooSmall
+	}
+	if size > MaxItemBytes {
+		return nil, errItemTooLarge
+	}
+	wire := encodeWireLeaf(kind, key, entry.body.payload)
+	return &wireLeaf{
+		leafNode: leafNode{
+			baseNode: baseNode{hash: entry.hash},
+			kind:     kind,
+			item:     &Item{key: key, data: wire[:size:size]},
+		},
+		wire: wire,
+	}, nil
 }
 
 func (c *CleanResidency) insertForPolicy(generation uint64, hash [32]byte, body prefixNodeBody, policy ReadPolicy) {
