@@ -26,6 +26,7 @@ func (ws *WebSocketServer) executeSubscribe(wsConn *websocketConnection, ctx *ty
 			return nil, rpcerrors.RpcErrorInvalidParams("Invalid subscription parameters.")
 		}
 	}
+	request.ApiVersion = ctx.ApiVersion
 	// url requests are server-to-server (RPCSub) subscriptions: events go
 	// to the url's subscriber, not to this WebSocket connection.
 	if request.HasURL() {
@@ -72,9 +73,7 @@ func (ws *WebSocketServer) executeSubscribe(wsConn *websocketConnection, ctx *ty
 		history.apply(wsConn.Connection)
 		historyApplied = true
 	}
-	books := request.OnlyBooks()
-	books.ApiVersion = ctx.ApiVersion
-	if rpcErr := ws.subscriptionManager.HandleSubscribeBooksScoped(wsConn.registration, scope, books); rpcErr != nil {
+	if rpcErr := ws.subscriptionManager.HandleSubscribeBooksScoped(wsConn.registration, scope, request.OnlyBooks()); rpcErr != nil {
 		return nil, rpcErr
 	}
 	result := buildSubscribeAckSampled(ws.ledgerInfoProvider, ctx, request, serverState)
