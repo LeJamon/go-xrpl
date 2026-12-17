@@ -10,10 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
+	"github.com/LeJamon/go-xrpl/internal/tx"
+	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
 	"github.com/LeJamon/go-xrpl/internal/tx/sigcache"
+	xrpllog "github.com/LeJamon/go-xrpl/log"
 	"github.com/stretchr/testify/require"
 )
 
@@ -72,7 +76,7 @@ func TestPrepareAgreedTransactionsRoleRules(t *testing.T) {
 			blobs := [][]byte{nil, valid, nil, invalid, nil, nil, valid, nil}
 			sigcache.MarkVerifiedWithRules(invalidHash, cleanup)
 			for _, replay := range []bool{true, false} {
-				pending, err := prepareAgreedTransactions(t.Context(), blobs, rules, replay)
+				pending, err := prepareAgreedTransactions(t.Context(), blobs, rules, replay, xrpllog.Discard())
 				require.NoError(t, err)
 				require.Len(t, pending, 3)
 				require.Equal(t, validHash, pending[0].Hash)
@@ -92,7 +96,7 @@ func TestParseTransactionSetStopsOnCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var visits atomic.Int32
-	err := parseTransactionSet(ctx, blobs, func(_ int, _ openledger.PendingTx) {
+	err := parseTransactionSet(ctx, blobs, xrpllog.Discard(), func(_ int, _ openledger.PendingTx) {
 		visits.Add(1)
 		cancel()
 	})
@@ -103,8 +107,91 @@ func TestParseTransactionSetStopsOnCancellation(t *testing.T) {
 
 func TestParseTransactionSetWorkerFailure(t *testing.T) {
 	blob, _ := startupPaymentBlob(t, "failed-set", 1)
-	err := parseTransactionSet(t.Context(), [][]byte{blob, blob}, func(_ int, _ openledger.PendingTx) {
+	err := parseTransactionSet(t.Context(), [][]byte{blob, blob}, xrpllog.Discard(), func(_ int, _ openledger.PendingTx) {
 		panic("worker failure")
 	})
 	require.ErrorContains(t, err, "worker failure")
+}
+
+func TestConsensusAcceptanceRecoversPerTransactionPanics(t *testing.T) {
+	procs := runtime.GOMAXPROCS(max(2, runtime.GOMAXPROCS(0)))
+	t.Cleanup(func() { runtime.GOMAXPROCS(procs) })
+	for _, tc := range []struct {
+		name     string
+		stage    string
+		disputed bool
+		included bool
+	}{
+		{name: "agreed-parse", stage: "parse"},
+		{name: "agreed-prewarm", stage: "prewarm", included: true},
+		{name: "disputed-parse", stage: "parse", disputed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sigcache.Reset()
+			t.Cleanup(sigcache.Reset)
+			svc, recipient := roleRuleService(t, true)
+			master := jtx.MasterAccount()
+			env := jtx.NewTestEnv(t)
+			env.SetVerifySignatures(true)
+			var blobs [][]byte
+			var hashes [][32]byte
+			for seq := uint32(2); seq <= 14; seq++ {
+				txn := payment.Pay(master, recipient, 1_000_000).Sequence(seq).Build()
+				env.SignWith(txn, master)
+				blob := roleRuleBlob(t, txn)
+				ptx, err := openledger.ParsePendingTx(blob)
+				require.NoError(t, err)
+				hashes = append(hashes, ptx.Hash)
+				blobs = append(blobs, blob)
+			}
+			target, targetHash := blobs[len(blobs)-1], hashes[len(hashes)-1]
+			agreed, disputed := blobs, [][]byte(nil)
+			if tc.disputed {
+				agreed, disputed = blobs[:len(blobs)-1], [][]byte{target}
+			}
+
+			var fired atomic.Bool
+			switch tc.stage {
+			case "parse":
+				previous := parsePendingTx
+				t.Cleanup(func() { parsePendingTx = previous })
+				parsePendingTx = func(blob []byte) (openledger.PendingTx, error) {
+					if bytes.Equal(blob, target) {
+						fired.Store(true)
+						panic("parse failure")
+					}
+					return openledger.ParsePendingTx(blob)
+				}
+			case "prewarm":
+				previous := prewarmSignature
+				t.Cleanup(func() { prewarmSignature = previous })
+				prewarmSignature = func(txn tx.Transaction, rules *amendment.Rules) error {
+					if hash, err := tx.ComputeTransactionHash(txn); err == nil && hash == targetHash {
+						fired.Store(true)
+						panic("prewarm failure")
+					}
+					return txengine.PrewarmSignatureWithRules(txn, rules)
+				}
+			}
+
+			parent := svc.GetClosedLedger()
+			_, err := svc.AcceptConsensusResult(t.Context(), parent, agreed, disputed, parent.CloseTime().Add(10*time.Second), true)
+			require.NoError(t, err)
+			require.True(t, fired.Load())
+			closed := svc.GetClosedLedger()
+			applied := hashes[:len(hashes)-1]
+			if tc.included {
+				applied = hashes
+			}
+			require.Equal(t, uint32(len(applied)), closed.TxCount())
+			for i, hash := range applied {
+				result, err := svc.GetTransaction(hash)
+				require.NoError(t, err)
+				require.Equal(t, uint32(i), result.TxIndex)
+			}
+			_, found, err := closed.GetTransaction(targetHash)
+			require.NoError(t, err)
+			require.Equal(t, tc.included, found)
+		})
+	}
 }

@@ -1461,8 +1461,8 @@ func (s *Service) PrewarmSignaturesContext(ctx context.Context, blobs [][]byte) 
 		return
 	}
 
-	err := parseTransactionSet(ctx, blobs, func(_ int, ptx openledger.PendingTx) {
-		prewarmPendingSignature(ptx, cfg.Rules)
+	err := parseTransactionSet(ctx, blobs, s.logger, func(_ int, ptx openledger.PendingTx) {
+		prewarmPendingSignature(ptx, cfg.Rules, s.logger)
 	})
 	if err != nil && ctx.Err() == nil {
 		s.logger.Warn("failed to prewarm transaction signatures", "err", err)
