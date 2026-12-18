@@ -54,35 +54,8 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 		if visited[offerKey] {
 			continue
 		}
-		pageBeyondLimit := enforceQualityBound && s.qualityLimit != nil &&
-			QualityFromKey(cursor.root).WorseThan(*s.qualityLimit)
-
-		// A self-crossed own offer must reappear after a reverse/forward reset:
-		// it still bounds AMM quality even when a previous pass marked it for
-		// removal. The current pass's visited check above prevents duplicates.
-		if ofrsToRm != nil && ofrsToRm[offerKey] {
-			reYieldOwnOffer := false
-			if selfCrossEligible {
-				if od, oe := sb.Read(keylet.Keylet{Key: offerKey}); oe == nil && od != nil {
-					if oo, pe := state.ParseLedgerOffer(od); pe == nil {
-						if oid, de := state.DecodeAccountID(oo.Account); de == nil && oid == s.strandSrc {
-							reYieldOwnOffer = true
-						}
-					}
-				}
-			}
-			if !reYieldOwnOffer {
-				// rippled steps onto this offer again in the reset view and counts it.
-				if !s.stepOfferCounter() {
-					return nil, [32]byte{}, nil
-				}
-				if err := DeleteOfferAtomically(sb, offerKey); err != nil {
-					return nil, [32]byte{}, &offerCleanupError{cause: err}
-				}
-				continue
-			}
-		}
-
+		// A reset restores the book. Each pass must count and classify its
+		// own tips even when an earlier pass marked them for removal.
 		if !s.stepOfferCounter() {
 			return nil, [32]byte{}, nil
 		}
@@ -110,7 +83,7 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 		// offer behind it.
 		// Reference: rippled OfferStream.cpp step() lines 314-404 (found vs
 		// became unfunded/tiny) and BookStep.cpp checkQualityThreshold/do-while.
-		if pageBeyondLimit {
+		if enforceQualityBound && s.qualityLimit != nil && QualityFromKey(cursor.root).WorseThan(*s.qualityLimit) {
 			ownData, ownErr := sb.Read(keylet.Keylet{Key: offerKey})
 			isOwnOffer := false
 			if selfCrossEligible && ownErr == nil && ownData != nil {

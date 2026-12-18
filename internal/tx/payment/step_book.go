@@ -736,6 +736,7 @@ func (s *BookStep) forEachOffer(
 		ofrIn := s.offerTakerPays(offer)
 		ofrOut := s.offerTakerGets(offer)
 		offerQ := s.offerQuality(offer)
+		removalsBeforeOffer := s.removalsSeen
 		if !execOffer(ofrIn, ofrOut, offerQ, ofrTrIn, ofrTrOut, false,
 			nil, offer, offerKey) {
 			break
@@ -749,7 +750,7 @@ func (s *BookStep) forEachOffer(
 		// offer-key order can differ from book order, changing adjacent deleted
 		// owner pages' link metadata (testnet ledger 21481628). This write stays
 		// in sb, so a reverse/forward reset discards it with the attempted pass.
-		if ofrsToRm[offerKey] {
+		if s.removalsSeen != removalsBeforeOffer {
 			if err := DeleteOfferAtomically(sb, offerKey); err != nil {
 				throwOfferCleanupFailure(err)
 			}

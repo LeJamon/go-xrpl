@@ -100,7 +100,7 @@ func TestBookOfferTraversalLinearReads(t *testing.T) {
 			const count = 512
 			step, view, keys := newBookCursorFixture(t, count, perQuality)
 			removals := make(map[[32]byte]bool)
-			for pass := range 2 {
+			for range 2 {
 				step.offersUsed = 0
 				view.successors, view.pages, view.offerReads = 0, 0, 0
 				sb := NewPaymentSandbox(view)
@@ -123,8 +123,7 @@ func TestBookOfferTraversalLinearReads(t *testing.T) {
 				}
 				require.LessOrEqual(t, view.successors, count/perQuality+1)
 				require.Equal(t, len(view.directories), view.pages)
-				require.Equal(t, count*(pass+1), view.offerReads,
-					"a prior pass's removal set may re-yield each own offer once")
+				require.Equal(t, count, view.offerReads)
 			}
 		})
 	}
@@ -336,15 +335,19 @@ func TestBookWaitsForRerankingAfterExpiredTip(t *testing.T) {
 
 			base := NewPaymentSandbox(view)
 			removals := make(map[[32]byte]bool)
-			var fills int
-			step.forEachOffer(NewChildSandbox(base), NewChildSandbox(base), removals, QualityOne, QualityOne,
-				func() bool { return false }, func(e offerExec) bool {
-					fills++
-					require.Equal(t, uint32(2), e.clobOffer.Sequence)
-					return false
-				})
-			require.Contains(t, removals, keys[0])
-			require.Equal(t, !ranked, fills == 1)
+			for range 2 {
+				step.offersUsed = 0
+				var filled bool
+				step.forEachOffer(NewChildSandbox(base), NewChildSandbox(base), removals, QualityOne, QualityOne,
+					func() bool { return false }, func(e offerExec) bool {
+						filled = true
+						require.Equal(t, uint32(2), e.clobOffer.Sequence)
+						return false
+					})
+				require.Equal(t, uint32(2), step.OffersUsed())
+				require.Contains(t, removals, keys[0])
+				require.Equal(t, !ranked, filled)
+			}
 		})
 	}
 }
