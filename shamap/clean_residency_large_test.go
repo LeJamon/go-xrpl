@@ -169,7 +169,7 @@ func TestCleanResidencyBoundedLargeLeafValidatesWireBeforeCopy(t *testing.T) {
 	node, hit, tooLarge := cache.lookupForPolicyBounded(hash, ReadPeer, wireNodeIDSize+wireBytes)
 	require.True(t, hit)
 	require.False(t, tooLarge)
-	leaf, ok := node.(*leafNode)
+	leaf, ok := node.(mapLeaf)
 	require.True(t, ok)
 	require.Equal(t, payloadSize, leaf.Item().DataSize())
 	leaf.Item().data[0] ^= 0xff
@@ -177,7 +177,7 @@ func TestCleanResidencyBoundedLargeLeafValidatesWireBeforeCopy(t *testing.T) {
 	next, hit, tooLarge := cache.lookupForPolicyBounded(hash, ReadPeer, wireNodeIDSize+wireBytes)
 	require.True(t, hit)
 	require.False(t, tooLarge)
-	require.Equal(t, byte(0xA7), next.(*leafNode).Item().data[0])
+	require.Equal(t, byte(0xA7), next.(mapLeaf).Item().data[0])
 }
 
 func TestCleanResidencyLargePromotionSharesPayload(t *testing.T) {

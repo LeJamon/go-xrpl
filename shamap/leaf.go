@@ -161,11 +161,6 @@ func (n *leafNode) hashPrefix() []byte {
 	return leafKinds[n.kind].hashPrefix
 }
 
-// wireType returns the trailing wire type.
-func (n *leafNode) wireType() protocol.WireType {
-	return leafKinds[n.kind].wireType
-}
-
 // keyOnWire reports whether the wire/prefix format includes the key.
 func (n *leafNode) keyOnWire() bool {
 	return leafKinds[n.kind].keyOnWire
@@ -178,19 +173,22 @@ func (n *leafNode) SerializeForWire() ([]byte, error) {
 	if n.item == nil {
 		return nil, errNilItem
 	}
-	data := n.item.dataBytes()
-	if n.keyOnWire() {
-		key := n.item.Key()
-		result := make([]byte, 0, len(data)+33)
-		result = append(result, data...)
-		result = append(result, key[:]...)
-		result = append(result, byte(n.wireType()))
-		return result, nil
+	return encodeWireLeaf(n.kind, n.item.key, n.item.dataBytes()), nil
+}
+
+func encodeWireLeaf(kind leafKind, key [32]byte, data []byte) []byte {
+	info := leafKinds[kind]
+	size := len(data) + 1
+	if info.keyOnWire {
+		size += len(key)
 	}
-	result := make([]byte, 0, len(data)+1)
-	result = append(result, data...)
-	result = append(result, byte(n.wireType()))
-	return result, nil
+	wire := make([]byte, size)
+	offset := copy(wire, data)
+	if info.keyOnWire {
+		copy(wire[offset:], key[:])
+	}
+	wire[size-1] = byte(info.wireType)
+	return wire
 }
 
 // SerializeWithPrefix returns the leaf prefixed with its hash prefix, in the

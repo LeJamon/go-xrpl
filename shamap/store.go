@@ -140,11 +140,25 @@ func materializePrefixNode(body prefixNodeBody) (mapNode, error) {
 // Only cache hits have a hash verified at admission. Fresh records must
 // compute their own hash before the caller can check the storage key.
 func materializePrefixNodeWithHash(body prefixNodeBody, cachedHash *[32]byte) (mapNode, error) {
+	if body.kind == storedInner {
+		return materializeInnerNode(body, cachedHash)
+	}
+	kind, key, err := body.leafIdentity(cachedHash)
+	if err != nil {
+		return nil, err
+	}
+	node, err := newLeafNodeWithHash(kind, NewItem(key, body.payload), cachedHash)
+	if err != nil {
+		return nil, err
+	}
+	node.SetDirty(false)
+	return node, nil
+}
+
+func (body prefixNodeBody) leafIdentity(cachedHash *[32]byte) (leafKind, [32]byte, error) {
 	key := body.key
 	var kind leafKind
 	switch body.kind {
-	case storedInner:
-		return materializeInnerNode(body, cachedHash)
 	case storedAccountState:
 		kind = leafAccountState
 	case storedTransaction:
@@ -157,14 +171,9 @@ func materializePrefixNodeWithHash(body prefixNodeBody, cachedHash *[32]byte) (m
 	case storedTransactionWithMeta:
 		kind = leafTransactionWithMeta
 	default:
-		return nil, fmt.Errorf("unknown stored node kind: %d", body.kind)
+		return 0, [32]byte{}, fmt.Errorf("unknown stored node kind: %d", body.kind)
 	}
-	node, err := newLeafNodeWithHash(kind, NewItem(key, body.payload), cachedHash)
-	if err != nil {
-		return nil, err
-	}
-	node.SetDirty(false)
-	return node, nil
+	return kind, key, nil
 }
 
 func materializeInnerNode(body prefixNodeBody, cachedHash *[32]byte) (mapNode, error) {
