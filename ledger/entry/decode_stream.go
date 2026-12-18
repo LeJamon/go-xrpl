@@ -306,6 +306,10 @@ var errUnsupportedAmount = errors.New("ledgerfields: non-XRP amount in streaming
 // binarycodec.Decode would produce. Used by ledger entries that carry
 // Vector256 with sMD_default (LedgerHashes.Hashes, Amendments.Amendments).
 func (r *streamReader) readVector256() ([]string, error) {
+	return r.readVector256Into(nil)
+}
+
+func (r *streamReader) readVector256Into(indexes *Vector256Value) ([]string, error) {
 	n, err := r.readVariableLength()
 	if err != nil {
 		return nil, err
@@ -315,6 +319,15 @@ func (r *streamReader) readVector256() ([]string, error) {
 	}
 	if r.pos+n > len(r.data) {
 		return nil, errors.New("ledgerfields: out of bounds reading Vector256")
+	}
+	if indexes != nil {
+		values := make(Vector256Value, n/32)
+		for i := range values {
+			copy(values[i][:], r.data[r.pos:r.pos+32])
+			r.pos += 32
+		}
+		*indexes = values
+		return nil, nil
 	}
 	out := make([]string, 0, n/32)
 	end := r.pos + n
