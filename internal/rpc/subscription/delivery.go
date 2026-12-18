@@ -16,25 +16,41 @@ func (sm *Manager) BroadcastToStreamVersioned(stream types.SubscriptionType, v1,
 	sm.deliverVersioned(sm.collectStreamTargets(stream), v1, v2)
 }
 
-func (sm *Manager) BroadcastAcceptedTransaction(encode func(int) ([]byte, error), accounts, issuances []string, books []types.OrderBookSpec) error {
-	return sm.deliverTransaction(encode,
-		sm.collectStreamTargets(types.SubTransactions),
-		sm.collectStreamTargets(types.SubTransactionsProposed),
-		sm.collectAccountTargetsForStreams([]types.SubscriptionType{types.SubAccounts, types.SubAccountsProposed}, accounts),
-		sm.collectAccountTargets(types.SubMPTIssuances, issuances),
-		sm.collectOrderBookTargets(books),
-	)
+func (sm *Manager) BroadcastAcceptedTransaction(
+	encode func(int) ([]byte, error),
+	accounts []string,
+	issuances func() []string,
+	books []types.OrderBookSpec,
+) error {
+	var ids []string
+	return sm.deliverTransaction(encode, func() [][]*connectionRecord {
+		if issuances != nil && sm.HasMPTIssuanceSubscribers() {
+			ids = issuances()
+			issuances = nil
+		}
+		return [][]*connectionRecord{
+			sm.collectStreamTargets(types.SubTransactions),
+			sm.collectStreamTargets(types.SubTransactionsProposed),
+			sm.collectAccountTargetsForStreams([]types.SubscriptionType{types.SubAccounts, types.SubAccountsProposed}, accounts),
+			sm.collectAccountTargets(types.SubMPTIssuances, ids),
+			sm.collectOrderBookTargets(books),
+		}
+	})
 }
 
 func (sm *Manager) BroadcastProposedTransaction(encode func(int) ([]byte, error), accounts []string) error {
-	return sm.deliverTransaction(encode,
-		sm.collectStreamTargets(types.SubTransactionsProposed),
-		sm.collectAccountTargets(types.SubAccountsProposed, accounts),
-	)
+	return sm.deliverTransaction(encode, func() [][]*connectionRecord {
+		return [][]*connectionRecord{
+			sm.collectStreamTargets(types.SubTransactionsProposed),
+			sm.collectAccountTargets(types.SubAccountsProposed, accounts),
+		}
+	})
 }
 
 func (sm *Manager) BroadcastBookTransaction(encode func(int) ([]byte, error), books []types.OrderBookSpec) error {
-	return sm.deliverTransaction(encode, sm.collectOrderBookTargets(books))
+	return sm.deliverTransaction(encode, func() [][]*connectionRecord {
+		return [][]*connectionRecord{sm.collectOrderBookTargets(books)}
+	})
 }
 
 func (r *connectionRecord) transactionVersion() int {
@@ -44,7 +60,7 @@ func (r *connectionRecord) transactionVersion() int {
 	return types.ApiVersion2
 }
 
-func (sm *Manager) deliverTransaction(encode func(int) ([]byte, error), groups ...[]*connectionRecord) error {
+func (sm *Manager) deliverTransaction(encode func(int) ([]byte, error), collect func() [][]*connectionRecord) error {
 	var payloads [types.ApiVersion2 + 1][]byte
 	prepare := func(version int) error {
 		data, err := encode(version)
@@ -58,16 +74,25 @@ func (sm *Manager) deliverTransaction(encode func(int) ([]byte, error), groups .
 		return nil
 	}
 
-	// Prepare all requested shapes before the first send so an encoding
-	// failure cannot leave only part of the audience with the event.
-	for _, group := range groups {
-		for _, record := range group {
-			version := record.transactionVersion()
-			if payloads[version] == nil {
-				if err := prepare(version); err != nil {
-					return err
+	// Refresh membership after encoding outside the locks. Each retry
+	// prepares at least one of the two wire shapes before any sends.
+	var groups [][]*connectionRecord
+	for {
+		groups = collect()
+		prepared := false
+		for _, group := range groups {
+			for _, record := range group {
+				version := record.transactionVersion()
+				if payloads[version] == nil {
+					if err := prepare(version); err != nil {
+						return err
+					}
+					prepared = true
 				}
 			}
+		}
+		if !prepared {
+			break
 		}
 	}
 

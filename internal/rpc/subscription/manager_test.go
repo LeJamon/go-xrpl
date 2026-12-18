@@ -739,23 +739,48 @@ func TestTransactionDetachDuringEncoding(t *testing.T) {
 	require.Empty(t, conn.Outbound())
 }
 
+func TestTransactionRefreshesSubscriptionsAfterEncoding(t *testing.T) {
+	manager := NewManager()
+	old, oldReg := attach(t, manager, "old", 1)
+	current, newReg := attach(t, manager, "current", 1)
+	request := types.SubscriptionRequest{
+		Streams:    []types.SubscriptionType{types.SubTransactions},
+		ApiVersion: types.ApiVersion1,
+	}
+	require.Nil(t, manager.HandleSubscribe(oldReg, request, true))
+	var prepared []int
+	err := manager.BroadcastAcceptedTransaction(func(version int) ([]byte, error) {
+		prepared = append(prepared, version)
+		if version == types.ApiVersion1 {
+			require.Nil(t, manager.HandleUnsubscribe(oldReg, request))
+			request.ApiVersion = types.ApiVersion2
+			require.Nil(t, manager.HandleSubscribe(newReg, request, true))
+		}
+		return []byte{byte(version)}, nil
+	}, nil, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, []int{types.ApiVersion1, types.ApiVersion2}, prepared)
+	require.Empty(t, old.Outbound())
+	require.Len(t, current.Outbound(), 1)
+	require.Equal(t, []byte{types.ApiVersion2}, <-current.Outbound())
+}
+
 func TestDeliverTransactionRechecksVersionAfterPreparation(t *testing.T) {
 	manager := NewManager()
 	connection, registration := attach(t, manager, "version-race", 2)
 	require.Nil(t, manager.HandleSubscribe(registration, types.SubscriptionRequest{
-		Streams:    []types.SubscriptionType{types.SubLedger},
+		Streams:    []types.SubscriptionType{types.SubTransactionsProposed},
 		ApiVersion: types.ApiVersion1,
 	}, true))
-	targets := manager.collectStreamTargets(types.SubLedger)
 	var prepared []int
-	err := manager.deliverTransaction(func(apiVersion int) ([]byte, error) {
+	err := manager.BroadcastProposedTransaction(func(apiVersion int) ([]byte, error) {
 		prepared = append(prepared, apiVersion)
 		if apiVersion == types.ApiVersion1 {
 			connection.SetAPIVersion(types.ApiVersion2)
 			return []byte("v1"), nil
 		}
 		return []byte("v2"), nil
-	}, targets)
+	}, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, []int{types.ApiVersion1, types.ApiVersion2}, prepared)

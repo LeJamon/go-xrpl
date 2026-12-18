@@ -22,10 +22,7 @@ func (p *Publisher) PublishTransactionWithBooks(event *TransactionEvent, affecte
 	if event == nil || p.manager == nil {
 		return
 	}
-	var issuances []string
-	if p.manager.HasMPTIssuanceSubscribers() {
-		issuances = affectedMPTIssuances(event.Meta)
-	}
+	issuances := func() []string { return affectedMPTIssuances(event.Meta) }
 	if err := p.manager.BroadcastAcceptedTransaction(transactionEncoder(event), affectedAccounts, issuances, books); err != nil {
 		xrpllog.Named(xrpllog.PartitionRPC).Error("Failed to marshal TransactionEvent", "err", err)
 	}
