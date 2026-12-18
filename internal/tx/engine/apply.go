@@ -94,11 +94,12 @@ func (e *Engine) applyWithContext(
 	}
 
 	// Step 3: Preclaim checks (validate against ledger state)
+	var sourceSnapshot sourceAccountSnapshot
 	var preclaimCause error
 	if parentBatchID != nil {
-		result, preclaimCause = e.preclaimInnerWithCause(tx, txHash)
+		result, preclaimCause = e.preclaimInnerWithCause(tx, txHash, &sourceSnapshot)
 	} else {
-		result, preclaimCause = e.preclaimWithCause(tx, txHash)
+		result, preclaimCause = e.preclaimWithCause(tx, txHash, &sourceSnapshot)
 	}
 	if preclaimCause == nil {
 		preclaimCause = e.stateError()
@@ -181,7 +182,7 @@ func (e *Engine) applyWithContext(
 		// doApply returns the fee actually charged. On the tec/invariant recovery
 		// paths this is clamped to the payer's balance (rippled reset()); on the
 		// success path it equals the declared fee.
-		result, fee, applied = e.doApply(ctx, tx, baseFee, metadata, txHash)
+		result, fee, applied = e.doApply(ctx, tx, baseFee, metadata, txHash, &sourceSnapshot)
 		applyCause := e.stateError()
 		if applyCause != nil {
 			return txcore.ApplyResult{
@@ -212,7 +213,7 @@ func (e *Engine) applyWithContext(
 		// the "discard sandbox + replay deletions" steps.
 		// Reference: rippled applySteps.cpp — preclaim tec with likelyToClaimFee=true
 		// still enters Transactor::operator() which always applies fee/sequence.
-		committed, chargedFee := e.commitPreclaimTec(ctx, tx, txHash, fee, result, metadata)
+		committed, chargedFee := e.commitPreclaimTec(ctx, tx, txHash, fee, result, metadata, &sourceSnapshot)
 		commitCause := e.stateError()
 		if commitCause != nil {
 			return txcore.ApplyResult{
@@ -625,7 +626,7 @@ func applyPseudoSourceAccount(table *applystate.ApplyStateTable, common *txcore.
 	return table.Update(key, updated)
 }
 
-func (e *Engine) commitPreclaimTec(ctx context.Context, tx txcore.Transaction, txHash [32]byte, fee uint64, origResult ter.Result, metadata *txcore.Metadata) (ter.Result, uint64) {
+func (e *Engine) commitPreclaimTec(ctx context.Context, tx txcore.Transaction, txHash [32]byte, fee uint64, origResult ter.Result, metadata *txcore.Metadata, snapshot *sourceAccountSnapshot) (ter.Result, uint64) {
 	common := tx.GetCommon()
 	accountID, _ := state.DecodeAccountID(common.Account)
 	accountKey := keylet.Account(accountID)
@@ -634,7 +635,7 @@ func (e *Engine) commitPreclaimTec(ctx context.Context, tx txcore.Transaction, t
 	if readErr != nil || accountData == nil {
 		return ter.TefINTERNAL, 0
 	}
-	recoveredAccount, parseErr := state.ParseAccountRoot(accountData)
+	recoveredAccount, originalAccountData, parseErr := accountRootForApply(accountData, accountID, snapshot)
 	if parseErr != nil {
 		return ter.TefINTERNAL, 0
 	}
@@ -649,7 +650,7 @@ func (e *Engine) commitPreclaimTec(ctx context.Context, tx txcore.Transaction, t
 		accountID:           accountID,
 		accountKey:          accountKey,
 		account:             recoveredAccount,
-		originalAccountData: accountData,
+		originalAccountData: originalAccountData,
 		fee:                 fee,
 		chargedFee:          fee,
 		feePayer:            payer,

@@ -14,6 +14,7 @@ import (
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/crypto/ed25519"
 	"github.com/LeJamon/go-xrpl/crypto/secp256k1"
+	"github.com/LeJamon/go-xrpl/crypto/sha512half"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -492,33 +493,33 @@ func encodeSigningFields(tx txcore.Transaction, fields map[string]any, signer *s
 	return binarycodec.EncodeForSigningRole(fields, role, cleanupEnabled)
 }
 
+var errWireMismatch = errors.New("transaction fields do not match retained wire transaction")
+
 func flattenForSigning(tx txcore.Transaction) (map[string]any, error) {
-	if raw := tx.GetRawBytes(); len(raw) > 0 {
-		matches, err := txcore.CurrentFieldsMatchRaw(tx)
-		if err != nil || !matches {
-			return nil, errors.New("transaction fields do not match retained wire transaction")
-		}
-		txMap, err := binarycodec.DecodeBytesAllowOverCap(raw)
-		if err != nil {
-			return nil, err
-		}
-		if tx.TxType() == txcore.TypeClawback {
-			if err := txcore.ValidateTemplateFields(tx.TxType(), txMap); err != nil {
-				return nil, err
-			}
-		}
-		return txMap, nil
+	raw := tx.GetRawBytes()
+	boundID, bound := tx.GetCommon().RawFieldsIdentity()
+	if len(raw) != 0 && !bound {
+		return nil, errWireMismatch
 	}
-	txMap, err := txcore.CurrentTransactionFields(tx)
+	fields, err := txcore.CurrentTransactionFields(tx)
+	if err == nil && tx.TxType() == txcore.TypeClawback {
+		err = txcore.ValidateTemplateFields(tx.TxType(), fields)
+	}
 	if err != nil {
-		return nil, err
-	}
-	if tx.TxType() == txcore.TypeClawback {
-		if err := txcore.ValidateTemplateFields(tx.TxType(), txMap); err != nil {
+		if len(raw) == 0 {
 			return nil, err
 		}
+		return nil, errWireMismatch
 	}
-	return txMap, nil
+	if len(raw) == 0 {
+		return fields, nil
+	}
+	// Reuse this projection for signing only if it reproduces the entire wire transaction.
+	current, err := binarycodec.EncodeDecodedFields(fields)
+	if err != nil || !bytes.Equal(current, raw) || sha512half.Sum(protocol.HashPrefixTransactionID().Bytes(), current) != boundID {
+		return nil, errWireMismatch
+	}
+	return fields, nil
 }
 
 // getSigningPayload returns the binary data that should be signed
