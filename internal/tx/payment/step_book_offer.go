@@ -57,6 +57,7 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 		// A reset restores the book. Each pass must count and classify its
 		// own tips even when an earlier pass marked them for removal.
 		if !s.stepOfferCounter() {
+			cursor.done = true
 			return nil, [32]byte{}, nil
 		}
 
