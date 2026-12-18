@@ -74,25 +74,32 @@ func (sm *Manager) deliverTransaction(encode func(int) ([]byte, error), collect 
 		return nil
 	}
 
-	// Refresh membership after encoding outside the locks. Each retry
-	// prepares at least one of the two wire shapes before any sends.
-	var groups [][]*connectionRecord
-	for {
-		groups = collect()
-		prepared := false
+	revision := sm.subscriptionRevision.Load()
+	groups := collect()
+	missingVersion := func() int {
 		for _, group := range groups {
 			for _, record := range group {
 				version := record.transactionVersion()
 				if payloads[version] == nil {
-					if err := prepare(version); err != nil {
-						return err
-					}
-					prepared = true
+					return version
 				}
 			}
 		}
-		if !prepared {
+		return 0
+	}
+	// A connection can change its version during encoding even when the
+	// subscription indexes stay the same. At most two payloads are needed.
+	for payloads[types.ApiVersion1] == nil || payloads[types.ApiVersion2] == nil {
+		version := missingVersion()
+		if version == 0 {
 			break
+		}
+		if err := prepare(version); err != nil {
+			return err
+		}
+		if current := sm.subscriptionRevision.Load(); current != revision {
+			revision = current
+			groups = collect()
 		}
 	}
 
