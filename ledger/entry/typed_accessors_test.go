@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
+
+	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 )
 
 func TestAccountRootTypedAccessors(t *testing.T) {
@@ -228,6 +230,9 @@ func TestTypedVector256AccessorPreservesPresenceAndCopies(t *testing.T) {
 
 	value := Vector256Value{{0x00, 0x11, 0x22, 0x33}}
 	directory.SetIndexesValue(value)
+	if directory.Indexes == nil {
+		t.Fatal("SetIndexesValue dropped the public string representation")
+	}
 	value[0][0] = 0xFF
 	got, err := directory.GetIndexes()
 	if err != nil {
@@ -256,6 +261,96 @@ func TestTypedVector256AccessorPreservesPresenceAndCopies(t *testing.T) {
 	directory.Indexes = []string{"not-a-hash"}
 	if _, err := directory.GetIndexes(); err == nil {
 		t.Fatal("GetIndexes accepted malformed hash")
+	}
+}
+
+func TestDirectoryNodeTypedIndexes(t *testing.T) {
+	const index = "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF"
+	raw, err := binarycodec.EncodeBytes(map[string]any{
+		"LedgerEntryType": "DirectoryNode",
+		"Flags":           uint32(0),
+		"RootIndex":       index,
+		"Indexes":         []string{index},
+	})
+	if err != nil {
+		t.Fatalf("EncodeBytes: %v", err)
+	}
+
+	var public DirectoryNode
+	if err := public.Decode(raw); err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if len(public.Indexes) != 1 || public.Indexes[0] != index {
+		t.Fatalf("Decode Indexes = %#v; want public hex strings", public.Indexes)
+	}
+	public.Indexes[0] = "FFEEDDCCBBAA99887766554433221100FFEEDDCCBBAA99887766554433221100"
+	encoded, err := public.Encode()
+	if err != nil {
+		t.Fatalf("Encode after direct Indexes mutation: %v", err)
+	}
+	var changed DirectoryNode
+	if err := changed.Decode(encoded); err != nil {
+		t.Fatalf("Decode changed: %v", err)
+	}
+	if changed.Indexes[0] != public.Indexes[0] {
+		t.Fatalf("direct Indexes mutation was not serialized: got %q want %q", changed.Indexes[0], public.Indexes[0])
+	}
+
+	var entry DirectoryNode
+	original := bytes.Clone(raw)
+	indexes, err := entry.DecodeWithIndexes(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(indexes) != 1 || entry.Indexes != nil || entry.HasIndexes() {
+		t.Fatal("expected a separate typed index vector")
+	}
+	if _, err := entry.Encode(); err == nil {
+		t.Fatal("Encode must reject missing indexes")
+	}
+	indexes[0][0] = 0xff
+	if !bytes.Equal(raw, original) {
+		t.Fatal("decoded indexes alias the source bytes")
+	}
+	indexes[0][0] = 0
+	roundTrip, err := entry.EncodeWithIndexes(indexes)
+	if err != nil || !bytes.Equal(roundTrip, raw) {
+		t.Fatalf("typed round trip = %X, %v, want %X", roundTrip, err, raw)
+	}
+	if entry.HasIndexes() || entry.Indexes != nil {
+		t.Fatal("encoding modified the receiver")
+	}
+}
+
+func TestDirectoryNodeTypedIndexesWireParity(t *testing.T) {
+	for _, count := range []int{0, 1, 6, 7, 32} {
+		var entry DirectoryNode
+		entry.SetFlagsValue(0)
+		entry.SetRootIndexValue([32]byte{1})
+		entry.SetIndexNextValue(0)
+		entry.SetIndexPreviousValue(0)
+		indexes := make(Vector256Value, count)
+		for i := range indexes {
+			indexes[i][0] = byte(count - i)
+			indexes[i][31] = byte(i)
+		}
+		typed, err := entry.EncodeWithIndexes(indexes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry.SetIndexesValue(indexes)
+		want, err := entry.Encode()
+		if err != nil || !bytes.Equal(typed, want) {
+			t.Fatalf("%d indexes: got %X, want %X, %v", count, typed, want, err)
+		}
+		var decoded DirectoryNode
+		got, err := decoded.DecodeWithIndexes(typed)
+		if err != nil || !reflect.DeepEqual(got, indexes) || !decoded.HasIndexNext() || !decoded.HasIndexPrevious() {
+			t.Fatalf("%d indexes: decoded %v, %v", count, got, err)
+		}
+		if _, err := decoded.DecodeWithIndexes(typed[:len(typed)-1]); err == nil {
+			t.Fatalf("%d indexes: accepted a truncated vector", count)
+		}
 	}
 }
 

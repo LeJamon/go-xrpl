@@ -665,8 +665,13 @@ func buildWriter(defs *definitions.Definitions, er entryRender, fieldInstances m
 			wr.SizeExpr = fmt.Sprintf("%d + amountEncodedLen(%s)", len(header), value)
 		case "Vector256":
 			vl = true
-			wr.Call = fmt.Sprintf("appendVector256(%s, %s)", withHeader, value)
-			wr.SizeExpr = fmt.Sprintf("%d + vector256EncodedLen(%s)", len(header), value)
+			if er.Name == "DirectoryNode" && fr.Name == "Indexes" {
+				wr.Call = fmt.Sprintf("appendDirectoryIndexes(%s, %s, indexes)", withHeader, er.Receiver)
+				wr.SizeExpr = fmt.Sprintf("%d + directoryIndexesEncodedLen(%s, indexes)", len(header), er.Receiver)
+			} else {
+				wr.Call = fmt.Sprintf("appendVector256(%s, %s)", withHeader, value)
+				wr.SizeExpr = fmt.Sprintf("%d + vector256EncodedLen(%s)", len(header), value)
+			}
 		case "STArray":
 			if fr.Comparer == "NFTokens" {
 				wr.Call = fmt.Sprintf("appendNFTokens(%s, %s)", withHeader, value)
@@ -1399,14 +1404,28 @@ func ({{ .Receiver }} *{{ .StructName }}) validateDecoded() error {
 // Decode populates the struct from binary ledger-entry data via a streaming
 // reader and enforces the current rippled ledger template.
 func ({{ .Receiver }} *{{ .StructName }}) Decode(data []byte) error {
-	return {{ .Receiver }}.decode(data, false)
+	return {{ .Receiver }}.decode(data, false{{ if eq .Name "DirectoryNode" }}, nil{{ end }})
 }
 
 func ({{ .Receiver }} *{{ .StructName }}) decodeLegacy(data []byte) error {
-	return {{ .Receiver }}.decode(data, true)
+	return {{ .Receiver }}.decode(data, true{{ if eq .Name "DirectoryNode" }}, nil{{ end }})
 }
 
-func ({{ .Receiver }} *{{ .StructName }}) decode(data []byte, legacy bool) error {
+{{- if eq .Name "DirectoryNode" }}
+// DecodeWithIndexes returns owned hashes separately and leaves Indexes unset.
+// Use EncodeWithIndexes or SetIndexesValue to supply them when re-encoding.
+func ({{ .Receiver }} *{{ .StructName }}) DecodeWithIndexes(data []byte) (Vector256Value, error) {
+	var indexes Vector256Value
+	if err := {{ .Receiver }}.decode(data, false, &indexes); err != nil {
+		return nil, err
+	}
+	{{ .Receiver }}.present &^= directorynodeBitIndexes
+	{{ .Receiver }}.dirty = true
+	return indexes, nil
+}
+{{- end }}
+
+func ({{ .Receiver }} *{{ .StructName }}) decode(data []byte, legacy bool{{ if eq .Name "DirectoryNode" }}, indexes *Vector256Value{{ end }}) error {
 	*{{ .Receiver }} = {{ .StructName }}{}
 	sr := newStreamReader(data)
 	seenFields := make(map[[2]int]struct{})
@@ -1541,7 +1560,11 @@ func ({{ .Receiver }} *{{ .StructName }}) decode(data []byte, legacy bool) error
 				return err
 			}
 {{- else if eq $first.XRPLType "Vector256" }}
+{{- if and (eq $.Name "DirectoryNode") (eq $first.FieldName "Indexes") }}
+			val, err := sr.readVector256Into(indexes)
+{{- else }}
 			val, err := sr.readVector256()
+{{- end }}
 			if err != nil {
 				return err
 			}
@@ -1703,12 +1726,38 @@ func ({{ .Receiver }} *{{ .StructName }}) Encode() ([]byte, error) {
 	if {{ .Receiver }}.hasXAddress() {
 		return {{ .Receiver }}.encodeViaMap()
 	}
+{{- if eq .Name "DirectoryNode" }}
+	data, err := {{ .Receiver }}.appendBinary(make([]byte, 0, {{ .Receiver }}.encodedSizeHint(nil)), nil)
+{{- else }}
 	data, err := {{ .Receiver }}.appendBinary(make([]byte, 0, {{ .Receiver }}.encodedSizeHint()))
+{{- end }}
 	if encodeParityCheck {
 		verifyEncodeParity({{ .Receiver }}, data, err)
 	}
 	return data, err
 }
+
+{{- if eq .Name "DirectoryNode" }}
+// EncodeWithIndexes overrides Indexes for this encoding without modifying the entry.
+func ({{ .Receiver }} *{{ .StructName }}) EncodeWithIndexes(indexes Vector256Value) ([]byte, error) {
+	entry := *{{ .Receiver }}
+	entry.present |= directorynodeBitIndexes
+	entry.dirty = true
+	if err := entry.validateEncode(); err != nil {
+		return nil, err
+	}
+	if entry.hasXAddress() {
+		entry.SetIndexesValue(indexes)
+		return entry.encodeViaMap()
+	}
+	data, err := entry.appendBinary(make([]byte, 0, entry.encodedSizeHint(&indexes)), &indexes)
+	if encodeParityCheck {
+		entry.Indexes = vector256ValueToStrings(indexes)
+		verifyEncodeParity(&entry, data, err)
+	}
+	return data, err
+}
+{{- end }}
 
 // encodeViaMap is the reference encoder: it serializes ToMap through
 // binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
@@ -1743,7 +1792,7 @@ func ({{ .Receiver }} *{{ .StructName }}) encodeViaMap() ([]byte, error) {
 // appendBinary appends the canonical binary form of the receiver to dst:
 // every present field, plus defaults for absent threading fields, in
 // (type code, field code) order.
-func ({{ .Receiver }} *{{ .StructName }}) appendBinary(dst []byte) ([]byte, error) {
+func ({{ .Receiver }} *{{ .StructName }}) appendBinary(dst []byte{{ if eq .Name "DirectoryNode" }}, indexes *Vector256Value{{ end }}) ([]byte, error) {
 {{- if .Writer.NeedsErr }}
 	var err error
 {{- end }}
@@ -1776,7 +1825,7 @@ func ({{ .Receiver }} *{{ .StructName }}) appendBinary(dst []byte) ([]byte, erro
 
 // encodedSizeHint is the encoded length of the receiver, short only by the
 // nested objects and arrays it does not estimate.
-func ({{ .Receiver }} *{{ .StructName }}) encodedSizeHint() int {
+func ({{ .Receiver }} *{{ .StructName }}) encodedSizeHint({{ if eq .Name "DirectoryNode" }}indexes *Vector256Value{{ end }}) int {
 	size := {{ .Writer.FixedSize }}
 {{- range .Writer.Writes }}{{ if and .SizeExpr (not .Deferred) }}
 	if {{ $.Receiver }}.present&{{ .BitConst }} != 0 {

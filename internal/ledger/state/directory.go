@@ -204,12 +204,6 @@ func SerializeDirectoryNode(dir *DirectoryNode, isBookDir bool) ([]byte, error) 
 	entry.SetFlagsValue(dir.Flags)
 	entry.SetRootIndexValue(dir.RootIndex)
 
-	// sfIndexes is soeREQUIRED on ltDIR_NODE, so it is always serialized —
-	// even when empty. dirRemove keeps an emptied root page with an empty
-	// Vector256 present (field-ID 0113 + VL 00); omitting it diverges the SLE
-	// state on keepRoot deletions.
-	entry.SetIndexesValue(dir.Indexes)
-
 	// Emit the link fields when present or non-zero. A multi-page directory
 	// that collapses back to a single root keeps zero-valued links present (see
 	// DirectoryNode.indexNextSet); emitting only on non-zero would drop them and
@@ -382,21 +376,28 @@ func SerializeDirectoryNode(dir *DirectoryNode, isBookDir bool) ([]byte, error) 
 		entry.ClearPreviousTxnLgrSeq()
 	}
 
-	return entry.Encode()
+	// sfIndexes is required on ltDIR_NODE, so EncodeWithIndexes emits it even
+	// when an emptied root keeps an explicit empty Vector256 field.
+	return entry.EncodeWithIndexes(dir.Indexes)
 }
 
 // ParseDirectoryNode parses a DirectoryNode from binary data
 func ParseDirectoryNode(data []byte) (*DirectoryNode, error) {
 	var decoded ledgerfields.DirectoryNode
-	if err := decoded.Decode(data); err != nil {
+	indexes, err := decoded.DecodeWithIndexes(data)
+	if err != nil {
 		return nil, fmt.Errorf("failed to decode DirectoryNode: %w", err)
 	}
-	return DirectoryNodeFromEntry(&decoded)
+	return directoryNodeFromEntry(&decoded, indexes)
 }
 
 // DirectoryNodeFromEntry builds the parsed form of a decoded DirectoryNode, as
 // ParseDirectoryNode does after decoding. The result shares decoded's contents.
 func DirectoryNodeFromEntry(decoded *ledgerfields.DirectoryNode) (*DirectoryNode, error) {
+	return directoryNodeFromEntry(decoded, nil)
+}
+
+func directoryNodeFromEntry(decoded *ledgerfields.DirectoryNode, indexes ledgerfields.Vector256Value) (*DirectoryNode, error) {
 	dir := &DirectoryNode{
 		Flags:             decoded.Flags,
 		PreviousTxnLgrSeq: decoded.PreviousTxnLgrSeq,
@@ -407,11 +408,15 @@ func DirectoryNodeFromEntry(decoded *ledgerfields.DirectoryNode) (*DirectoryNode
 	if err != nil {
 		return nil, err
 	}
-	dir.Indexes, err = decoded.GetIndexes()
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode DirectoryNode.Indexes: %w", err)
+	if indexes == nil {
+		indexes, err = decoded.GetIndexes()
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode DirectoryNode.Indexes: %w", err)
+		}
 	}
-	dir.Indexes = append([][32]byte(nil), dir.Indexes...)
+	if len(indexes) != 0 {
+		dir.Indexes = indexes
+	}
 	if decoded.HasIndexNext() {
 		dir.IndexNext, err = decoded.GetIndexNext()
 		if err != nil {
