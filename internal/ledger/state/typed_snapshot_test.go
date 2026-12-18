@@ -176,6 +176,46 @@ func TestRippleStateChangedSponsorsAreCleared(t *testing.T) {
 	}
 }
 
+func TestDirectoryNodeFromEntryOwnsTypedIndexes(t *testing.T) {
+	raw, err := SerializeDirectoryNode(&DirectoryNode{
+		RootIndex: [32]byte{1},
+		Indexes:   [][32]byte{{2}, {3}},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var model ledgerfields.DirectoryNode
+	if err := model.Decode(raw); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := DirectoryNodeFromEntry(&model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir.decoded.Indexes != nil {
+		t.Fatal("snapshot retained a second copy of the directory indexes")
+	}
+	if len(dir.Indexes) != 2 || dir.Indexes[0] != [32]byte{2} || dir.Indexes[1] != [32]byte{3} {
+		t.Fatalf("unexpected directory indexes: %x", dir.Indexes)
+	}
+	dir.Indexes = dir.Indexes[:0]
+	empty, err := SerializeDirectoryNode(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updated ledgerfields.DirectoryNode
+	if err := updated.Decode(empty); err != nil {
+		t.Fatal(err)
+	}
+	if !updated.HasIndexes() || len(updated.Indexes) != 0 {
+		t.Fatalf("want present empty indexes, got %v", updated.Indexes)
+	}
+	original, err := model.Encode()
+	if err != nil || !bytes.Equal(original, raw) {
+		t.Fatalf("shared model changed: %x, %v", original, err)
+	}
+}
+
 func TestDirectoryChangedOptionalsAreCleared(t *testing.T) {
 	raw, err := binarycodec.EncodeBytes(map[string]any{
 		"LedgerEntryType":   "DirectoryNode",

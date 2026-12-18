@@ -391,8 +391,7 @@ func ParseDirectoryNode(data []byte) (*DirectoryNode, error) {
 	return directoryNodeFromEntry(&decoded, indexes)
 }
 
-// DirectoryNodeFromEntry builds the parsed form of a decoded DirectoryNode, as
-// ParseDirectoryNode does after decoding. The result shares decoded's contents.
+// DirectoryNodeFromEntry builds a parsed directory without modifying the shared entry.
 func DirectoryNodeFromEntry(decoded *ledgerfields.DirectoryNode) (*DirectoryNode, error) {
 	return directoryNodeFromEntry(decoded, nil)
 }
@@ -417,6 +416,8 @@ func directoryNodeFromEntry(decoded *ledgerfields.DirectoryNode, indexes ledgerf
 	if len(indexes) != 0 {
 		dir.Indexes = indexes
 	}
+	// Keep the required field present in the snapshot. Only dir.Indexes owns its values.
+	dir.decoded.SetIndexes(nil)
 	if decoded.HasIndexNext() {
 		dir.IndexNext, err = decoded.GetIndexNext()
 		if err != nil {
