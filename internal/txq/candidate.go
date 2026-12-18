@@ -44,12 +44,14 @@ func (s SeqProxy) Less(other SeqProxy) bool {
 // Candidate represents a transaction that may be applied to the open ledger.
 // It holds all the information needed to attempt application and track retries.
 type candidate struct {
-	// Txn is only populated by same-package synthetic tests. Production
-	// admission stores the canonical blob and never retains the caller object.
-	Txn              tx.Transaction
-	blob             []byte
-	TxID             [32]byte
-	Account          [20]byte
+	// Production candidates retain only the canonical bytes. Synthetic
+	// transactions and their forks may also carry a parsed transaction.
+	Txn     tx.Transaction
+	blob    []byte
+	TxID    [32]byte
+	Account [20]byte
+	// Only canonicalSubmission can establish the blob's identity.
+	blobValidated    bool
 	FeeLevel         FeeLevel
 	SeqProxy         SeqProxy
 	LastValid        uint32

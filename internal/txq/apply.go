@@ -107,6 +107,7 @@ func (q *TxQ) Apply(ctx ApplyContext, txn tx.Transaction, txID [32]byte, account
 	storedFlags := originalFlags &^ tx.TapRETRY
 	isDryRun := originalFlags&tx.TapDRY_RUN != 0
 	var blob []byte
+	var blobValidated bool
 	if !isDryRun {
 		canonicalTxn, canonicalBlob, canonicalID, canonicalAccount, canonicalErr := canonicalSubmission(txn, txID, account)
 		if canonicalErr != nil {
@@ -119,6 +120,8 @@ func (q *TxQ) Apply(ctx ApplyContext, txn tx.Transaction, txID [32]byte, account
 			canonicalBlob = append([]byte(nil), txn.GetRawBytes()...)
 			canonicalID = txID
 			canonicalAccount = account
+		} else {
+			blobValidated = true
 		}
 		txn = canonicalTxn
 		blob = canonicalBlob
@@ -594,6 +597,7 @@ func (q *TxQ) Apply(ctx ApplyContext, txn tx.Transaction, txID [32]byte, account
 		consequences,
 	)
 	candidate.blob = append([]byte(nil), blob...)
+	candidate.blobValidated = blobValidated
 	if _, ok := txn.(syntheticTransaction); ok {
 		candidate.Txn = txn
 	}
