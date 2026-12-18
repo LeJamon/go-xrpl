@@ -119,7 +119,7 @@ func (s *Service) acceptConsensusResult(
 	if err != nil {
 		return 0, fmt.Errorf("hash agreed transaction set: %w", err)
 	}
-	pending, err := prepareAgreedTransactions(ctx, txBlobs, expectedClosed.Rules(), replay != nil)
+	pending, err := prepareAgreedTransactions(ctx, txBlobs, expectedClosed.Rules(), replay != nil, s.logger)
 	if err != nil {
 		return 0, err
 	}
@@ -128,7 +128,7 @@ func (s *Service) acceptConsensusResult(
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		if ptx, err := openledger.ParsePendingTx(blob); err == nil && !ptx.Parsed.TxType().IsPseudoTransaction() {
+		if ptx, err := parsePendingTxSafely(blob, s.logger.Debug); err == nil && !ptx.Parsed.TxType().IsPseudoTransaction() {
 			disputed = append(disputed, ptx)
 		}
 	}
