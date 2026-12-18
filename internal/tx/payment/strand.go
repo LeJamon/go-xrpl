@@ -794,8 +794,8 @@ func (ctx *StrandContext) buildStrandSteps(
 					return nil, ter.TemBAD_PATH
 				}
 			} else if curIssue.Issuer != next.account {
-				// IOU: implied DirectStep from curIssue.Issuer to next account
-				directStep, result := ctx.newDirectStepI(curIssue.Issuer, next.account, curIssue.Currency, prevStep, len(strand) == 0, isLast)
+				// Implied steps are never built as last, so QualityIn is not capped.
+				directStep, result := ctx.newDirectStepI(curIssue.Issuer, next.account, curIssue.Currency, prevStep, len(strand) == 0, false)
 				if result != ter.TesSUCCESS {
 					return nil, result
 				}

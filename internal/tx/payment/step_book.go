@@ -736,6 +736,7 @@ func (s *BookStep) forEachOffer(
 		ofrIn := s.offerTakerPays(offer)
 		ofrOut := s.offerTakerGets(offer)
 		offerQ := s.offerQuality(offer)
+		removalsBeforeOffer := s.removalsSeen
 		if !execOffer(ofrIn, ofrOut, offerQ, ofrTrIn, ofrTrOut, false,
 			nil, offer, offerKey) {
 			break
@@ -749,7 +750,7 @@ func (s *BookStep) forEachOffer(
 		// offer-key order can differ from book order, changing adjacent deleted
 		// owner pages' link metadata (testnet ledger 21481628). This write stays
 		// in sb, so a reverse/forward reset discards it with the attempted pass.
-		if ofrsToRm[offerKey] {
+		if s.removalsSeen != removalsBeforeOffer {
 			if err := DeleteOfferAtomically(sb, offerKey); err != nil {
 				throwOfferCleanupFailure(err)
 			}
@@ -783,22 +784,18 @@ func (s *BookStep) forEachOffer(
 		}
 	}
 
-	// The bounded walk yielded no crossable tip. Either the book is empty, or its
-	// only funded offers sit beyond the taker's quality limit and the walk stopped
-	// before crossing any. rippled still seeds the AMM with the raw book tip's
-	// quality in the latter case (offers.step() is unbounded by the limit; only
-	// the cross is gated), which lets a low-quality LOB tip block an AMM that
-	// would otherwise produce its maximum offer. Probe the raw funded tip and seed
-	// the AMM with it; fall back to nil only when the book truly has no crossable
-	// offer.
 	if firstCLOB {
-		quality := cursor.rawTip
-		var err error
-		if !s.ranked || s.removalsSeen == initialRemovals {
-			quality, err = s.firstCrossableTipQuality(sb, ofrsToRm, visited)
-		}
-		if err != nil {
-			throwConsumeFailure(err)
+		var quality *Quality
+		if s.ranked && s.removalsSeen != initialRemovals {
+			quality = cursor.rawTip
+		} else if !cursor.done {
+			// A tip rejected by the taker's quality limit still prices the AMM.
+			// Offers beyond the step budget must never enter that comparison.
+			var err error
+			quality, err = s.firstCrossableTipQuality(sb, nil, visited)
+			if err != nil {
+				throwConsumeFailure(err)
+			}
 		}
 		tryAMM(quality)
 	}

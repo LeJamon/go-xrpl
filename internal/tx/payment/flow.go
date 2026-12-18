@@ -737,16 +737,12 @@ func RippleCalculate(
 	// telFAILED_PROCESSING (open) vs tecFAILED_PROCESSING (closed) variant.
 	sandbox.SetOpenLedger(rcOpts.openLedger)
 
-	// RippleCalc.cpp in rippled 3.4.1 catches std::exception from payment
-	// flow (including strand construction) and returns a fee-claiming
-	// tecINTERNAL. Amount arithmetic throws those exceptions in C++; its Go
-	// equivalents panic. Do not let them reach the engine's generic
-	// tefEXCEPTION boundary, or a valid failed Payment cannot be replayed.
-	// Keep this at the payment entry point, not Flow/ExecuteStrand: offer
-	// crossing and dry-strand FlowException handling have different semantics.
+	// RippleCalc.cpp maps arithmetic exceptions during strand construction
+	// and execution to fee-claiming tecINTERNAL. CheckCash and XChain call
+	// flow directly and let the transaction engine handle those exceptions.
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			if !isPaymentFlowArithmeticPanic(recovered) {
+			if rcOpts.withoutRippleCalcCatch || !isPaymentFlowArithmeticPanic(recovered) {
 				panic(recovered)
 			}
 			// Discard all accumulated changes, including offer removals. The
@@ -883,6 +879,8 @@ type rippleCalculateOpts struct {
 	openLedger bool
 
 	offersConsidered *uint32
+
+	withoutRippleCalcCatch bool
 }
 
 // WithAmendments passes amendment flags and ledger timing to RippleCalculate,
@@ -915,6 +913,13 @@ func WithNumberContext(numberContext state.NumberContext) RippleCalculateOption 
 func WithOffersConsidered(counter *uint32) RippleCalculateOption {
 	return func(o *rippleCalculateOpts) {
 		o.offersConsidered = counter
+	}
+}
+
+// WithoutRippleCalcCatch lets arithmetic panics reach the engine as tefEXCEPTION.
+func WithoutRippleCalcCatch() RippleCalculateOption {
+	return func(o *rippleCalculateOpts) {
+		o.withoutRippleCalcCatch = true
 	}
 }
 

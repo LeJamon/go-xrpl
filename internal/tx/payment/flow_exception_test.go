@@ -85,6 +85,14 @@ func TestRippleCalculateDoesNotHideUnexpectedPanics(t *testing.T) {
 	require.Panics(t, func() { run() })
 }
 
+func TestRippleCalculateWithoutRippleCalcCatchPropagatesFlowExceptions(t *testing.T) {
+	for _, stage := range []string{"strands", "flow"} {
+		view, run := exceptionPayment(t, stage, func() { panic("IOUAmount overflow") }, WithoutRippleCalcCatch())
+		require.PanicsWithValue(t, "IOUAmount overflow", func() { run() }, stage)
+		require.Positive(t, view.calls, stage)
+	}
+}
+
 func TestAmountOverflowPanic(t *testing.T) {
 	require.True(t, isAmountOverflowPanic("IOUAmount overflow"))
 	require.True(t, isAmountOverflowPanic(errors.New("XRPLNumber::multiplication overflow")))
@@ -102,7 +110,7 @@ func TestAmountOverflowPanic(t *testing.T) {
 	require.False(t, isAmountOverflowPanic("division by zero"))
 }
 
-func exceptionPayment(t *testing.T, stage string, raise func()) (*paymentFlowExceptionView, func() RippleCalculateResult) {
+func exceptionPayment(t *testing.T, stage string, raise func(), opts ...RippleCalculateOption) (*paymentFlowExceptionView, func() RippleCalculateResult) {
 	t.Helper()
 	src, dst, issuer := [20]byte{1}, [20]byte{2}, [20]byte{3}
 	view := &paymentFlowExceptionView{paymentMockLedgerView: newPaymentMockLedgerView(), stage: stage, raise: raise}
@@ -114,6 +122,6 @@ func exceptionPayment(t *testing.T, stage string, raise func()) (*paymentFlowExc
 		sendMax := tx.NewXRPAmount(90_000_000)
 		return RippleCalculate(newPaymentSandbox(view, drops.DefaultFees()), src, dst,
 			tx.NewIssuedAmount(20, 0, "USD", state.EncodeAccountIDSafe(issuer)),
-			&sendMax, nil, true, true, false, [32]byte{1}, 21485530)
+			&sendMax, nil, true, true, false, [32]byte{1}, 21485530, opts...)
 	}
 }

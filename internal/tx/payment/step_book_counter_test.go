@@ -186,10 +186,9 @@ func TestBookStep_ErasesDanglingDirectoryEntry(t *testing.T) {
 	}
 }
 
-func newBeyondQualityCounterFixture(t testing.TB) (*BookStep, *bookCursorView, [][32]byte) {
+func newBeyondQualityCounterFixture(t testing.TB, offerCount int) (*BookStep, *bookCursorView, [][32]byte) {
 	t.Helper()
 
-	const offerCount = 1000
 	step, view, keys := newBookCursorFixture(t, offerCount, offerCount-1)
 	step.strandSrc = [20]byte{3}
 	step.strandDst = [20]byte{4}
@@ -220,7 +219,7 @@ func newBeyondQualityCounterFixture(t testing.TB) (*BookStep, *bookCursorView, [
 }
 
 func TestBookStep_OfferCounterCountsBeyondQualityTip(t *testing.T) {
-	step, view, keys := newBeyondQualityCounterFixture(t)
+	step, view, keys := newBeyondQualityCounterFixture(t, 1000)
 	tipKey := keys[len(keys)-1]
 	tipBefore := append([]byte(nil), view.data[tipKey]...)
 	tipOffer, err := state.ParseLedgerOffer(tipBefore)
@@ -248,7 +247,7 @@ func TestBookStep_OfferCounterCountsBeyondQualityTip(t *testing.T) {
 }
 
 func TestBookStep_OfferCounterKeepsQualityRejectedTipForAMMProbe(t *testing.T) {
-	step, view, keys := newBeyondQualityCounterFixture(t)
+	step, view, keys := newBeyondQualityCounterFixture(t, 1000)
 	tipKey := keys[len(keys)-1]
 	tip, err := state.ParseLedgerOffer(view.data[tipKey])
 	require.NoError(t, err)
@@ -293,4 +292,34 @@ func TestBookStep_OfferCounterKeepsQualityRejectedTipForAMMProbe(t *testing.T) {
 	tipAfter, err := sb.Read(keylet.Keylet{Key: tipKey})
 	require.NoError(t, err)
 	require.Equal(t, tipBefore, tipAfter)
+}
+
+func TestBookStepAMMIgnoresOffersBeyondStepLimit(t *testing.T) {
+	step, view, keys := newBeyondQualityCounterFixture(t, 1001)
+	step.defaultPath = false
+	step.qualityLimit = nil
+	step.maxOffersToConsume = maxOffersToConsume()
+
+	// The pool sells XRP for 3 USD. The first funded offer sells it for
+	// 2 USD, but the 1,000 expired offers ahead of it exhaust the walk.
+	pool := [20]byte{5}
+	view.createAccount(step.book.In.Issuer, 100_000_000, 0)
+	view.createAccount(pool, 100_000_000, 1)
+	view.createTrustLine(step.book.In.Issuer, pool, "USD", -300, 0, 1000)
+	base := NewPaymentSandbox(view)
+	ctx := NewAMMContext(step.strandSrc, false, base.NumberContext())
+	step.ammLiquidity = NewAMMLiquidity(base, pool, 0, step.book.In, step.book.Out, ctx, true)
+
+	removals := make(map[[32]byte]bool)
+	var offered bool
+	step.forEachOffer(NewChildSandbox(base), NewChildSandbox(base), removals, QualityOne, QualityOne,
+		func() bool { return false }, func(e offerExec) bool {
+			require.True(t, e.isAMM)
+			offered = true
+			return false
+		})
+	require.True(t, offered)
+	require.Equal(t, uint32(1000), step.OffersUsed())
+	require.Len(t, removals, 1000)
+	require.NotContains(t, removals, keys[1000])
 }
