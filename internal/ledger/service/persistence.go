@@ -11,7 +11,6 @@ import (
 	"time"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
-	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
@@ -1159,14 +1158,9 @@ func (s *Service) persistToRelationalDB(ctx context.Context, l *ledger.Ledger) e
 
 		affected := map[relationaldb.AccountID]struct{}{}
 
-		txnSeq, ok := tx.TransactionIndexFromMetadata(metaBlob)
+		metaJSON, txnSeq, ok := tx.DecodeMetadataWithIndex(metaBlob)
 		if !ok {
 			loopErr = fmt.Errorf("decode transaction metadata %x: missing or invalid TransactionIndex", txHashBytes[:8])
-			return false
-		}
-		metaJSON, err := binarycodec.DecodeLedgerFields(metaBlob)
-		if err != nil {
-			loopErr = fmt.Errorf("decode transaction metadata %x: %w", txHashBytes[:8], err)
 			return false
 		}
 		if result, ok := metaJSON["TransactionResult"].(string); !ok || result == "" {
