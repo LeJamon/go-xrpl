@@ -821,11 +821,7 @@ func (r *nodeRuntime) bindStreams() error {
 		r.wsServer.SubscriptionManager().BroadcastToStream(types.SubBookChanges, data)
 
 		for _, publication := range publications {
-			r.publisher.PublishTransaction(publication.event, publication.projection.affectedAccounts)
-			pairs := acceptedOrderBookPairs(publication)
-			if len(pairs) != 0 {
-				r.publisher.PublishOrderBookChange(publication.event, pairs)
-			}
+			r.publisher.PublishTransactionWithBooks(publication.event, publication.projection.affectedAccounts, acceptedOrderBookPairs(publication))
 		}
 
 		serverStatus.publish(nil)
