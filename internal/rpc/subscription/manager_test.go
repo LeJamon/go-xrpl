@@ -682,6 +682,87 @@ func TestIndexedFanoutUnionsTargetsExactlyOnce(t *testing.T) {
 	}
 }
 
+func TestTransactionPayloadsFollowMatchingSubscribers(t *testing.T) {
+	manager := NewManager()
+	v2, reg := attach(t, manager, "v2", 4)
+	require.Nil(t, manager.HandleSubscribe(reg, types.SubscriptionRequest{
+		Streams:    []types.SubscriptionType{types.SubLedger},
+		Accounts:   []string{testIssuer},
+		ApiVersion: types.ApiVersion2,
+	}, true))
+	var prepared []int
+	encode := func(version int) ([]byte, error) {
+		prepared = append(prepared, version)
+		return []byte{byte(version)}, nil
+	}
+	require.NoError(t, manager.BroadcastAcceptedTransaction(encode, []string{testAccountB}, nil, nil))
+	require.NoError(t, manager.BroadcastProposedTransaction(encode, []string{testIssuer}))
+	require.Empty(t, prepared)
+	require.Empty(t, v2.Outbound())
+
+	require.Nil(t, manager.HandleSubscribe(reg, types.SubscriptionRequest{
+		Streams:    []types.SubscriptionType{types.SubTransactions},
+		ApiVersion: types.ApiVersion2,
+	}, true))
+	require.NoError(t, manager.BroadcastAcceptedTransaction(encode, []string{testIssuer}, nil, nil))
+	require.Equal(t, []int{types.ApiVersion2}, prepared)
+	require.Len(t, v2.Outbound(), 2)
+
+	v1, reg1 := attach(t, manager, "v1", 1)
+	require.Nil(t, manager.HandleSubscribe(reg1, types.SubscriptionRequest{
+		Streams:    []types.SubscriptionType{types.SubTransactionsProposed},
+		ApiVersion: types.ApiVersion1,
+	}, true))
+	fail := errors.New("failed to encode v1")
+	err := manager.BroadcastAcceptedTransaction(func(version int) ([]byte, error) {
+		if version == types.ApiVersion1 {
+			return nil, fail
+		}
+		return encode(version)
+	}, nil, nil, nil)
+	require.ErrorIs(t, err, fail)
+	require.Empty(t, v1.Outbound())
+	require.Len(t, v2.Outbound(), 2)
+}
+
+func TestTransactionDetachDuringEncoding(t *testing.T) {
+	manager := NewManager()
+	conn, reg := attach(t, manager, "detached", 1)
+	require.Nil(t, manager.HandleSubscribe(reg, types.SubscriptionRequest{
+		Streams: []types.SubscriptionType{types.SubTransactionsProposed},
+	}, true))
+	err := manager.BroadcastProposedTransaction(func(int) ([]byte, error) {
+		require.True(t, manager.Detach(reg))
+		return []byte("proposed"), nil
+	}, nil)
+	require.NoError(t, err)
+	require.Empty(t, conn.Outbound())
+}
+
+func TestDeliverTransactionRechecksVersionAfterPreparation(t *testing.T) {
+	manager := NewManager()
+	connection, registration := attach(t, manager, "version-race", 2)
+	require.Nil(t, manager.HandleSubscribe(registration, types.SubscriptionRequest{
+		Streams:    []types.SubscriptionType{types.SubLedger},
+		ApiVersion: types.ApiVersion1,
+	}, true))
+	targets := manager.collectStreamTargets(types.SubLedger)
+	var prepared []int
+	err := manager.deliverTransaction(func(apiVersion int) ([]byte, error) {
+		prepared = append(prepared, apiVersion)
+		if apiVersion == types.ApiVersion1 {
+			connection.SetAPIVersion(types.ApiVersion2)
+			return []byte("v1"), nil
+		}
+		return []byte("v2"), nil
+	}, targets)
+
+	require.NoError(t, err)
+	assert.Equal(t, []int{types.ApiVersion1, types.ApiVersion2}, prepared)
+	require.Len(t, connection.Outbound(), 1)
+	assert.Equal(t, []byte("v2"), <-connection.Outbound())
+}
+
 func TestConcurrentSaturationDisconnectsExactlyOnce(t *testing.T) {
 	connection := NewConnection("slow", make(chan []byte, 1))
 	require.True(t, connection.TrySend([]byte("full")))
