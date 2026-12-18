@@ -5,7 +5,6 @@ import (
 	"math"
 
 	"google.golang.org/protobuf/encoding/protowire"
-	pb "google.golang.org/protobuf/proto"
 )
 
 const (
@@ -69,43 +68,7 @@ func EncodeLedgerDataFrame(m *LedgerData, maxFrameBytes int) ([]byte, error) {
 		return nil, fmt.Errorf("%w: LedgerData frame size %d exceeds limit %d", ErrMessageTooLarge, frameSize, maxFrameBytes)
 	}
 
-	codec, ok := codecFor(TypeLedgerData)
-	if !ok {
-		return nil, fmt.Errorf("unknown message type: %d", TypeLedgerData)
-	}
-	pmsg, err := codec.encode(m)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateEnums(pmsg.ProtoReflect(), false); err != nil {
-		return nil, err
-	}
-	payloadSize := pb.Size(pmsg)
-	if payloadSize != frameSize-HeaderSizeUncompressed {
-		return nil, fmt.Errorf(
-			"LedgerData size mismatch: measured %d, preflighted %d",
-			payloadSize,
-			frameSize-HeaderSizeUncompressed,
-		)
-	}
-	header, err := newHeader(uint32(payloadSize), TypeLedgerData, AlgorithmNone, 0)
-	if err != nil {
-		return nil, err
-	}
-
-	frame := make([]byte, HeaderSizeUncompressed, frameSize)
-	encodeHeader(frame, header)
-	frame, err = (pb.MarshalOptions{}).MarshalAppend(frame, pmsg)
-	if err != nil {
-		return nil, err
-	}
-	if len(frame) != frameSize {
-		return nil, fmt.Errorf("LedgerData frame size mismatch: encoded %d, expected %d", len(frame), frameSize)
-	}
-	if err := Preflight(TypeLedgerData, frame[HeaderSizeUncompressed:]); err != nil {
-		return nil, err
-	}
-	return frame, nil
+	return encodeFrame(m, TypeLedgerData, frameSize)
 }
 
 func ledgerDataPayloadSize(m *LedgerData) (uint64, error) {
