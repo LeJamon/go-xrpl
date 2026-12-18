@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/nft"
@@ -35,6 +36,42 @@ type retypedTx struct {
 }
 
 func (t retypedTx) TxType() invariants.TxType { return t.txType }
+
+type vaultSetupProbe struct {
+	txType                     invariants.TxType
+	accountCalls, flattenCalls int
+}
+
+func (p *vaultSetupProbe) TxType() invariants.TxType { return p.txType }
+func (*vaultSetupProbe) TxHasField(string) bool      { return false }
+
+func (p *vaultSetupProbe) TxAccount() string {
+	p.accountCalls++
+	return ""
+}
+
+func (p *vaultSetupProbe) Flatten() (map[string]any, error) {
+	p.flattenCalls++
+	return nil, nil
+}
+
+func TestValidVaultSkipsSetupWithoutVault(t *testing.T) {
+	rules := amendment.NewRules([][32]byte{amendment.FeatureSingleAssetVault})
+	paymentTx := &vaultSetupProbe{txType: protocol.TxTypePayment}
+	violation, _ := invariants.CheckValidVault(paymentTx, invariants.TesSUCCESS, 0, nil, nil, rules)
+	require.Nil(t, violation)
+	require.Zero(t, paymentTx.accountCalls)
+	require.Zero(t, paymentTx.flattenCalls)
+
+	deposit := &vaultSetupProbe{txType: protocol.TxTypeVaultDeposit}
+	violation, _ = invariants.CheckValidVault(deposit, invariants.TesSUCCESS, 0, nil, nil, rules)
+	require.NotNil(t, violation)
+	require.Equal(t, "vault operation succeeded without modifying a vault", violation.Message)
+	violation, _ = invariants.CheckValidVault(deposit, invariants.TesSUCCESS, 0, nil, nil, amendment.EmptyRules())
+	require.Nil(t, violation)
+	violation, _ = invariants.CheckValidVault(deposit, invariants.TecINCOMPLETE, 0, nil, nil, rules)
+	require.Nil(t, violation)
+}
 
 func TestValidVaultSkipsVisitWithoutVault(t *testing.T) {
 	env := jtx.NewTestEnv(t)
