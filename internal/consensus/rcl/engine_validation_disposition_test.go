@@ -1,6 +1,7 @@
 package rcl
 
 import (
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -265,6 +266,73 @@ func TestSendValidationDrainsFinalityOutsideEngineLock(t *testing.T) {
 	case <-flushDone:
 	case <-time.After(progressTimeout):
 		t.Fatal("deferred finality work did not finish")
+	}
+}
+
+type withholdingAdaptor struct {
+	*mockAdaptor
+}
+
+func (a *withholdingAdaptor) BroadcastValidation(*consensus.Validation) error {
+	return errors.New("validator duty blocked")
+}
+
+func TestOwnValidationReachesSubscribersWhenBroadcast(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		trusted       bool
+		withheld      bool
+		conflict      bool
+		wantBroadcast int
+	}{
+		{name: "trusted", trusted: true, wantBroadcast: 1},
+		{name: "untrusted", wantBroadcast: 1},
+		{name: "withheld", trusted: true, withheld: true},
+		{name: "conflicting quorum", trusted: true, conflict: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mock := newMockAdaptor()
+			if test.trusted {
+				mock.setTrusted([]consensus.NodeID{mock.nodeID})
+			}
+			var adaptor consensus.Adaptor = mock
+			if test.withheld {
+				adaptor = &withholdingAdaptor{mockAdaptor: mock}
+			}
+			engine := NewEngine(adaptor, DefaultConfig())
+			subscriber := &testSubscriber{events: make(chan consensus.Event, 16)}
+			engine.Subscribe(subscriber)
+			require.NoError(t, engine.Start(t.Context()))
+			t.Cleanup(func() { _ = engine.Stop() })
+
+			engine.mu.Lock()
+			engine.setMode(consensus.ModeProposing)
+			engine.deferPostUnlock++
+			engine.sendValidation(&mockLedger{id: consensus.LedgerID{0xA2}, seq: 101, closeTime: mock.Now()})
+			engine.deferPostUnlock--
+			pending := engine.takePendingPostUnlockLocked()
+			engine.mu.Unlock()
+			if test.conflict {
+				seedAcceptanceQuorum(t, engine, consensus.LedgerID{0xB2}, 101)
+			}
+			runPostUnlock(pending)
+			require.NoError(t, engine.Stop())
+			close(subscriber.events)
+
+			var published []*consensus.ValidationReceivedEvent
+			for event := range subscriber.events {
+				if validation, ok := event.(*consensus.ValidationReceivedEvent); ok {
+					published = append(published, validation)
+				}
+			}
+			require.Len(t, mock.validationsBroadcast, test.wantBroadcast)
+			require.Len(t, published, test.wantBroadcast)
+			for i, event := range published {
+				require.Same(t, mock.validationsBroadcast[i], event.Validation)
+				require.Equal(t, mock.nodeID, event.Validation.NodeID)
+				require.Equal(t, test.trusted, event.Trusted)
+			}
+		})
 	}
 }
 

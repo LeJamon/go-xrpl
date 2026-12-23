@@ -340,7 +340,7 @@ type networkBroadcaster interface {
 	BroadcastProposal(proposal *Proposal) error
 
 	// BroadcastValidation sends our own validation to all peers (no squelch
-	// filter).
+	// filter). An error means it was withheld, not that a peer missed it.
 	BroadcastValidation(validation *Validation) error
 
 	// RelayProposal forwards a peer's proposal to others, honoring per-peer

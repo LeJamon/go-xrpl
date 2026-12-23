@@ -425,6 +425,7 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 			ledgerSwitched:       r.catchupReplay.onLedgerSwitched,
 			ledgerFullyValidated: r.catchupReplay.onLedgerFullyValidated,
 			ledgerBuilt:          r.catchupReplay.onLedgerBuilt,
+			validationIssued:     r.suppressOwnValidation,
 		})
 	}
 	if r.ledgers != nil {

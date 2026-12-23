@@ -28,6 +28,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
 )
 
@@ -703,8 +704,16 @@ func (a *Adaptor) BroadcastValidation(validation *consensus.Validation) error {
 			if release != nil {
 				release()
 			}
+			if a.events.validationIssued != nil {
+				a.events.validationIssued(validation)
+			}
 		}
-		return a.sender.BroadcastValidation(validation)
+		err := a.sender.BroadcastValidation(validation)
+		var fanoutErr *peermanagement.FanoutError
+		if errors.As(err, &fanoutErr) {
+			return nil // the overlay already logged the slow peers
+		}
+		return err
 	})
 }
 
@@ -738,6 +747,7 @@ type ledgerEvents struct {
 	ledgerSwitched       func(seq uint32, hash, parentHash [32]byte, historyFloor uint32)
 	ledgerFullyValidated func(seq uint32, hash [32]byte)
 	ledgerBuilt          func(seq uint32, hash [32]byte)
+	validationIssued     func(*consensus.Validation)
 }
 
 // setLedgerEvents is called by newRouter, which needs the adaptor built first;

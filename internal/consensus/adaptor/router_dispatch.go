@@ -474,6 +474,15 @@ func (r *Router) observeValidation(hash [32]byte, peer uint64) (firstSeen, bad b
 	return first, bad
 }
 
+// suppressOwnValidation makes copies relayed back by peers duplicates.
+func (r *Router) suppressOwnValidation(validation *consensus.Validation) {
+	msg, err := validationToMessageChecked(validation)
+	if err != nil {
+		return
+	}
+	r.messageSeen.observe(hashValidationSuppression(msg.Validation))
+}
+
 type validationWorkAdmissionOutcome uint8
 
 const (

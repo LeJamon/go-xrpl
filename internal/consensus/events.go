@@ -104,7 +104,7 @@ type ProposalReceivedEvent struct {
 
 func (e *ProposalReceivedEvent) Type() EventType { return EventProposalReceived }
 
-// ValidationReceivedEvent is emitted when a validation is received.
+// ValidationReceivedEvent is emitted when a validation is received or issued.
 type ValidationReceivedEvent struct {
 	Validation *Validation
 	Trusted    bool
