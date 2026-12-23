@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -491,6 +492,137 @@ func TestAggregator_ApplyList_MissingRequiredField(t *testing.T) {
 	if d != list.Invalid {
 		t.Fatalf("disposition: got %s want Invalid (missing validators field)", d)
 	}
+}
+
+func (p *publisherFixture) signJSON(t *testing.T, body map[string]any) (blobB64, signatureHex []byte) {
+	t.Helper()
+	jsonBytes, err := json.Marshal(body)
+	require.NoError(t, err)
+	blobB64 = []byte(base64.StdEncoding.EncodeToString(jsonBytes))
+	signatureHex = []byte(hex.EncodeToString(ed25519.Sign(p.ephPriv, jsonBytes)))
+	return blobB64, signatureHex
+}
+
+func TestAggregator_ApplyList_MalformedValidatorEntries(t *testing.T) {
+	pub := newPublisher(t, 0x01, 0x02)
+	listed := derivedValidatorKey(0x20)
+	other := derivedValidatorKey(0x22)
+	oddHex := "2" + strings.Repeat("11", 32)
+	oddKey := [33]byte(append([]byte{0x02}, bytes.Repeat([]byte{0x11}, 32)...))
+
+	_, listedPriv := deterministicKey(0x20)
+	_, ephPriv := deterministicKey(0x21)
+	listedManifest := base64.StdEncoding.EncodeToString(
+		buildManifest(t, listed, listedPriv, derivedValidatorKey(0x21), ephPriv, 1))
+	otherHex := hex.EncodeToString(other[:])
+
+	for _, tc := range []struct {
+		name         string
+		entry        any
+		wantExtra    [][33]byte
+		wantManifest bool
+	}{
+		{name: "null", entry: nil},
+		{name: "string", entry: otherHex},
+		{name: "number", entry: 1},
+		{name: "array", entry: []any{otherHex}},
+		{name: "empty object", entry: map[string]any{}},
+		{name: "missing key", entry: map[string]any{"manifest": listedManifest}},
+		{name: "null key", entry: map[string]any{"validation_public_key": nil, "manifest": listedManifest}},
+		{name: "number key", entry: map[string]any{"validation_public_key": 1, "manifest": listedManifest}},
+		{name: "capitalized key", entry: map[string]any{"Validation_Public_Key": otherHex, "manifest": listedManifest}},
+		{name: "key not hex", entry: map[string]any{"validation_public_key": "zz", "manifest": listedManifest}, wantManifest: true},
+		{name: "unknown key type", entry: map[string]any{"validation_public_key": "05" + otherHex[2:], "manifest": listedManifest}, wantManifest: true},
+		{name: "number manifest", entry: map[string]any{"validation_public_key": otherHex, "manifest": 1}, wantExtra: [][33]byte{other}},
+		{name: "undecodable manifest", entry: map[string]any{"validation_public_key": otherHex, "manifest": "zz"}, wantExtra: [][33]byte{other}},
+		{name: "odd length key", entry: map[string]any{"validation_public_key": oddHex}, wantExtra: [][33]byte{oddKey}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			validatorManifests := manifest.NewCache()
+			agg, err := list.New(list.Config{
+				PublisherKeys:      []list.PublisherKey{list.PublisherKey(pub.masterPub)},
+				Threshold:          1,
+				ValidatorManifests: validatorManifests,
+				PublisherManifests: manifest.NewCache(),
+				Clock:              fixedClock(),
+			})
+			require.NoError(t, err)
+
+			blob, sig := pub.signJSON(t, map[string]any{
+				"sequence":   1,
+				"expiration": fixedClock()().Add(24*time.Hour).Unix() - protocol.RippleEpochUnix,
+				"validators": []any{tc.entry, map[string]any{"validation_public_key": hex.EncodeToString(listed[:])}},
+			})
+			require.Equal(t, list.Accepted, mustApply(t, agg, pub.manifestB64, blob, sig))
+
+			_, masters := agg.TrustedValidators()
+			require.ElementsMatch(t, append([][33]byte{listed}, tc.wantExtra...), masters)
+			_, applied := validatorManifests.GetSigningKey(listed)
+			require.Equal(t, tc.wantManifest, applied)
+		})
+	}
+}
+
+func TestAggregator_ApplyList_ValidatorsField(t *testing.T) {
+	pub := newPublisher(t, 0x01, 0x02)
+	for _, tc := range []struct {
+		name       string
+		validators any
+		want       list.Disposition
+	}{
+		{name: "empty array", validators: []any{}, want: list.Accepted},
+		{name: "only malformed entries", validators: []any{1, "zz"}, want: list.Accepted},
+		{name: "null", validators: nil, want: list.Invalid},
+		{name: "object", validators: map[string]any{}, want: list.Invalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agg, err := list.New(list.Config{
+				PublisherKeys:      []list.PublisherKey{list.PublisherKey(pub.masterPub)},
+				Threshold:          1,
+				ValidatorManifests: manifest.NewCache(),
+				PublisherManifests: manifest.NewCache(),
+				Clock:              fixedClock(),
+			})
+			require.NoError(t, err)
+
+			blob, sig := pub.signJSON(t, map[string]any{
+				"sequence":   1,
+				"expiration": fixedClock()().Add(24*time.Hour).Unix() - protocol.RippleEpochUnix,
+				"validators": tc.validators,
+			})
+			require.Equal(t, tc.want, mustApply(t, agg, pub.manifestB64, blob, sig))
+			_, masters := agg.TrustedValidators()
+			require.Empty(t, masters)
+		})
+	}
+}
+
+func TestAggregator_PendingListSkipsMalformedValidatorEntry(t *testing.T) {
+	pub := newPublisher(t, 0x01, 0x02)
+	validator := derivedValidatorKey(0x20)
+	now := fixedClock()()
+	mutableNow := now
+	agg, err := list.New(list.Config{
+		PublisherKeys:      []list.PublisherKey{list.PublisherKey(pub.masterPub)},
+		Threshold:          1,
+		ValidatorManifests: manifest.NewCache(),
+		PublisherManifests: manifest.NewCache(),
+		Clock:              func() time.Time { return mutableNow },
+	})
+	require.NoError(t, err)
+
+	blob, sig := pub.signJSON(t, map[string]any{
+		"sequence":   1,
+		"effective":  now.Add(time.Hour).Unix() - protocol.RippleEpochUnix,
+		"expiration": now.Add(24*time.Hour).Unix() - protocol.RippleEpochUnix,
+		"validators": []any{1, map[string]any{"validation_public_key": hex.EncodeToString(validator[:])}},
+	})
+	require.Equal(t, list.Pending, mustApply(t, agg, pub.manifestB64, blob, sig))
+
+	mutableNow = now.Add(2 * time.Hour)
+	agg.Tick()
+	_, masters := agg.TrustedValidators()
+	require.Equal(t, [][33]byte{validator}, masters)
 }
 
 func TestAggregator_ApplyCollection_AcceptedAndStale(t *testing.T) {
