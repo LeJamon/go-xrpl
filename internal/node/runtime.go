@@ -618,6 +618,7 @@ func (r *nodeRuntime) configureConsensus() error {
 	var routerReads routerStatus
 	ctx := r.ctx
 	if r.standalone {
+		rpcadapter.BindStandaloneAcquisitions(ctx, &r.services.ServiceContainer)
 		r.resourceManager = resource.NewManager(nil, nil)
 		r.ownsResourceManager = true
 		genesisAddr, _ := r.ledger.GetGenesisAccount()

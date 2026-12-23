@@ -129,7 +129,7 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 		}
 		defer release()
 	} else {
-		if types.ValidatedLedgerStale(ctx.Services.Ledger().GetServerInfo()) {
+		if ctx.Services.Ledger().GetValidatedLedgerAge() > types.MaxValidatedLedgerAge {
 			if ctx.ApiVersion == types.ApiVersion1 {
 				return nil, rpcerrors.RpcErrorNoNetwork("")
 			}
@@ -319,7 +319,7 @@ func decodePathAccount(raw json.RawMessage, malformed *rpcerrors.RpcError) ([20]
 	if len(raw) != 0 && (raw[0] == '{' || raw[0] == '[') {
 		return [20]byte{}, rpcerrors.RpcErrorInternal()
 	}
-	value, ok := rawJSONString(raw)
+	value, ok := strictJsonCppString(raw)
 	if !ok {
 		return [20]byte{}, malformed
 	}
@@ -390,7 +390,7 @@ func parseSourceCurrencies(
 			if hasIssuer {
 				return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 			}
-			mptID, ok := rawJSONString(rawMPT)
+			mptID, ok := strictJsonCppString(rawMPT)
 			if !ok {
 				return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 			}
@@ -405,7 +405,7 @@ func parseSourceCurrencies(
 			add(issue)
 			continue
 		}
-		currencyValue, ok := rawJSONString(rawCurrency)
+		currencyValue, ok := strictJsonCppString(rawCurrency)
 		if !ok || !keylet.IsValidCurrencyCode(currencyValue) {
 			return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 		}
@@ -414,7 +414,7 @@ func parseSourceCurrencies(
 
 		var issuerID [20]byte
 		if rawIssuer, hasIssuer := fields["issuer"]; hasIssuer {
-			issuerStr, ok := rawJSONString(rawIssuer)
+			issuerStr, ok := strictJsonCppString(rawIssuer)
 			if !ok {
 				return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
 			}
@@ -512,7 +512,7 @@ func resolvePathFindLedger(
 		}
 		return bySequence(sequence)
 	}
-	resolved, err := ledgerselector.Resolve(selection, ledgerselector.Callbacks[selectedPathFindLedger]{
+	resolved, rpcErr := resolveRPCSelection(ctx, selection, ledgerselector.Callbacks[selectedPathFindLedger]{
 		Current: func() (selectedPathFindLedger, bool, error) {
 			return bySequence(ctx.Services.Ledger().GetCurrentLedgerIndex())
 		},
@@ -523,20 +523,14 @@ func resolvePathFindLedger(
 		BySequence: bySequence,
 		ByHash:     byHash,
 	})
-	if err != nil {
-		return nil, nil, rpcerrors.RpcErrorLgrNotFound("ledgerNotFound")
-	}
-	validatedResult := resolved.Validated
-	if selection.Kind() == ledgerselector.KindCurrent {
-		validatedResult = false
-	} else if selection.Kind() == ledgerselector.KindValidated {
-		validatedResult = true
+	if rpcErr != nil {
+		return nil, nil, rpcErr
 	}
 	return resolved.Value.view, &pathFindLedgerMeta{
 		current:   !resolved.Value.reader.IsClosed(),
 		seq:       resolved.Sequence,
 		hash:      resolved.Hash,
-		validated: validatedResult,
+		validated: resolved.Validated,
 	}, nil
 }
 

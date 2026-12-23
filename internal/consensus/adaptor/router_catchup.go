@@ -911,7 +911,7 @@ func (c *catchupReplayCoordinator) onLedgerFullyValidated(seq uint32, hash [32]b
 // FetchInfo returns the inbound-ledger acquisition snapshot served by the
 // fetch_info RPC. Safe to call from any goroutine.
 func (c *catchupReplayCoordinator) FetchInfo() map[string]any {
-	return c.registry.Info()
+	return c.registry.RPCInfo()
 }
 
 // FastSyncMetrics returns the current bounded outcome counters.
@@ -1032,7 +1032,7 @@ func (c *catchupReplayCoordinator) retireLegacyAcquisitions(ledgers []*inbound.L
 // resolved from the validated ledger's skip list, and a ReasonGeneric
 // acquisition is started (or the in-flight one reused). started=true while
 // an acquisition is in flight; (nil,false,false) when the target can't be
-// resolved or no peer is available.
+// resolved or admission is closed.
 //
 // reference distinguishes the two acquiring shapes: false when the
 // snapshot is the target ledger itself; true when it is a 256-aligned

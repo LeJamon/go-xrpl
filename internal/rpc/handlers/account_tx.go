@@ -59,6 +59,14 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 
 	binary := jsonCppBoolRaw(fields["binary"])
 	forward := jsonCppBoolRaw(fields["forward"])
+	pageLimit := limit
+	if !ctx.Role.IsUnlimited() || limit == math.MaxUint32 {
+		pageSize := uint32(200)
+		if binary {
+			pageSize = 500
+		}
+		pageLimit = min(pageLimit, pageSize)
+	}
 
 	accountRaw, ok := fields["account"]
 	if !ok {
@@ -115,7 +123,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 			account,
 			ledgerIndexMin,
 			ledgerIndexMax,
-			limit,
+			pageLimit,
 			marker,
 			forward,
 		)
@@ -129,7 +137,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 			account,
 			ledgerIndexMin,
 			ledgerIndexMax,
-			limit,
+			pageLimit,
 			marker,
 			forward,
 			delegate,
@@ -153,7 +161,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		"account":          result.Account,
 		"ledger_index_min": result.LedgerMin,
 		"ledger_index_max": result.LedgerMax,
-		"limit":            result.Limit,
+		"limit":            limit,
 		"transactions":     transactions,
 		"validated":        result.Validated,
 	}

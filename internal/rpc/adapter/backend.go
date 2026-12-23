@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"reflect"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
@@ -27,6 +28,7 @@ type ledgerControl interface {
 	GetCurrentLedgerIndex() uint32
 	GetClosedLedgerIndex() uint32
 	GetValidatedLedgerIndex() uint32
+	GetValidatedLedgerAge() time.Duration
 	IsStandalone() bool
 	GetServerInfo() query.ServerInfo
 	GetCurrentFees() (baseFee, reserveBase, reserveIncrement uint64)
@@ -35,6 +37,7 @@ type ledgerControl interface {
 }
 
 type ledgerReader interface {
+	GetValidatedLedger() *ledger.Ledger
 	GetClosedLedger() *ledger.Ledger
 	GetOpenLedger() *ledger.Ledger
 	GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error)

@@ -20,6 +20,134 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestLedgerRequestProgressFields(t *testing.T) {
+	hash := [32]byte{0xab}
+	child := [32]byte{0xcd}
+	snap := Snapshot{Hash: hash, HaveHeader: true, NeededState: [][32]byte{child}, Peers: 2, Timeouts: 1}
+	require.Equal(t, map[string]any{
+		"hash": protocol.Hash256Hex(hash), "have_header": true, "peers": 2, "timeouts": 1,
+		"have_state": false, "have_transactions": false,
+		"needed_state_hashes":       []any{protocol.Hash256Hex(child)},
+		"needed_transaction_hashes": []any{},
+	}, LedgerRequestJSON(snap))
+	require.NotContains(t, AcquisitionJSON(snap), "needed_transaction_hashes")
+
+	snap.Complete, snap.HaveState, snap.HaveTransactions = true, true, true
+	require.Equal(t, map[string]any{
+		"hash": protocol.Hash256Hex(hash), "have_header": true, "complete": true, "timeouts": 1,
+		"have_state": true, "have_transactions": true,
+	}, LedgerRequestJSON(snap))
+}
+
+func TestLedgerRequestMissingHashesBeforeFirstPeerRequest(t *testing.T) {
+	stateHash, stateRoot, _ := buildSourceState(t)
+	txHash, txRoot, _ := buildSourceMap(t, shamap.TypeTransaction)
+	hdr, hash := encodeHeader(header.LedgerHeader{LedgerIndex: 501, AccountHash: stateHash, TxHash: txHash})
+	tracker := NewTracker()
+	l := NewGeneric(hash, 501, 7, discardLogger())
+	tracker.Track(l)
+	progress := func() map[string]any {
+		t.Helper()
+		result, ok := tracker.Request(hash, 501, nil, nil)
+		require.True(t, ok)
+		require.Equal(t, result, tracker.RPCInfo()["501"])
+		diagnostics := tracker.Info()["501"]
+		require.NotContains(t, diagnostics, "needed_state_hashes")
+		require.NotContains(t, diagnostics, "needed_transaction_hashes")
+		return result
+	}
+	children := func(root []byte) []any {
+		t.Helper()
+		node, err := shamap.DeserializeFromWire(root)
+		require.NoError(t, err)
+		inner := node.(shamap.InnerNodeReader)
+		var hashes []any
+		for i := range shamap.BranchFactor {
+			if !inner.IsEmptyBranch(i) {
+				child, err := inner.ChildHash(i)
+				require.NoError(t, err)
+				hashes = append(hashes, protocol.Hash256Hex(child))
+			}
+		}
+		require.NotEmpty(t, hashes)
+		return hashes
+	}
+
+	base := []message.LedgerNode{{NodeData: hdr}, {NodeData: stateRoot}, {NodeData: txRoot}}
+	require.NoError(t, l.GotBase(base[:1]))
+	result := progress()
+	require.Equal(t, []any{protocol.Hash256Hex(stateHash)}, result["needed_state_hashes"])
+	require.Equal(t, []any{protocol.Hash256Hex(txHash)}, result["needed_transaction_hashes"])
+
+	require.NoError(t, l.GotBase(base[:2]))
+	result = progress()
+	require.ElementsMatch(t, children(stateRoot), result["needed_state_hashes"])
+	require.Equal(t, []any{protocol.Hash256Hex(txHash)}, result["needed_transaction_hashes"])
+
+	require.NoError(t, l.GotBase(base))
+	result = progress()
+	require.ElementsMatch(t, children(stateRoot), result["needed_state_hashes"])
+	require.ElementsMatch(t, children(txRoot), result["needed_transaction_hashes"])
+}
+
+func TestLedgerRequestSkipsLocallyStoredSubtrees(t *testing.T) {
+	base, _, _ := buildBackedTestState(t, 0)
+	_, rootHash, root := buildBackedTestState(t, 4)
+	hdr, hash := encodeHeader(header.LedgerHeader{LedgerIndex: 501, AccountHash: rootHash})
+	l := New(hash, 501, 7, discardLogger(), WithFamily(seedFamilyFrom(t, base)))
+	require.NoError(t, l.GotBase([]message.LedgerNode{{NodeData: hdr}, {NodeData: root}}))
+
+	before := l.Snapshot()
+	require.Nil(t, before.NeededState)
+	needed := LedgerRequestJSON(before)["needed_state_hashes"]
+	require.Len(t, needed, 1)
+
+	require.Len(t, l.NeedsMissingNodeIDs(), 1)
+	after := l.Snapshot()
+	require.Equal(t, needed, AcquisitionJSON(after)["needed_state_hashes"])
+	require.Equal(t, needed, LedgerRequestJSON(after)["needed_state_hashes"])
+}
+
+func TestStandaloneAcquisitionExpires(t *testing.T) {
+	clock := inboundtest.NewFakeClock(time.Unix(1_700_000_000, 0))
+	tracker := NewTrackerWithClock(clock)
+	hash := [32]byte{0x42}
+	factory := func() *Ledger { return NewGeneric(hash, 0, 0, nil, WithClock(clock)) }
+	starts := 0
+	start := func(*Ledger) { starts++ }
+	_, ok := tracker.Request(hash, 0, factory, start)
+	require.True(t, ok)
+	for range ledgerTimeoutRetriesMax + 1 {
+		clock.Advance(acquireTimerInterval)
+		tracker.tickStandalone()
+	}
+	require.Nil(t, tracker.Find(hash))
+	failed, ok := tracker.Request(hash, 0, factory, start)
+	require.True(t, ok)
+	require.Equal(t, 1, starts)
+	require.Equal(t, map[string]any{
+		"hash": protocol.Hash256Hex(hash), "have_header": false, "failed": true, "timeouts": ledgerTimeoutRetriesMax + 1,
+	}, failed)
+	require.Equal(t, failed, tracker.RPCInfo()[protocol.Hash256Hex(hash)])
+	clock.Advance(terminalRetention + time.Second)
+	retained, ok := tracker.Request(hash, 10, factory, start)
+	require.True(t, ok)
+	require.Equal(t, failed, retained)
+	require.Equal(t, 1, starts)
+	require.Equal(t, map[string]any{protocol.Hash256Hex(hash): failed}, tracker.RPCInfo())
+	clock.Advance(reacquireInterval + time.Minute)
+	tracker.tickStandalone()
+	require.Empty(t, tracker.Info())
+	retry, ok := tracker.Request(hash, 0, factory, start)
+	require.True(t, ok)
+	require.Equal(t, 2, starts)
+	require.Equal(t, 0, retry["timeouts"])
+	tracker.Stop()
+	_, ok = tracker.Request(hash, 0, factory, start)
+	require.False(t, ok)
+	require.Equal(t, 2, starts)
+}
+
 type trackerBlockingFamily struct {
 	base    shamap.Family
 	entered chan struct{}

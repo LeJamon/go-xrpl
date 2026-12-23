@@ -8,6 +8,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -93,24 +94,28 @@ func (v *pathFindTestView) Exists(keylet.Keylet) (bool, error) {
 
 type pathFindTestLedger struct {
 	types.LedgerService
-	info   types.LedgerServerInfo
-	view   types.LedgerStateView
-	reader types.LedgerReader
+	info         types.LedgerServerInfo
+	validatedAge time.Duration
+	view         types.LedgerStateView
+	reader       types.LedgerReader
 }
 
 func (s *pathFindTestLedger) GetServerInfo() types.LedgerServerInfo { return s.info }
+func (s *pathFindTestLedger) GetValidatedLedgerAge() time.Duration  { return s.validatedAge }
+func (s *pathFindTestLedger) GetValidatedLedgerIndex() uint32       { return s.info.ValidatedLedgerSeq }
+func (s *pathFindTestLedger) IsStandalone() bool                    { return s.info.Standalone }
 func (s *pathFindTestLedger) GetClosedLedgerView() (types.LedgerStateView, error) {
 	return s.view, nil
 }
 func (s *pathFindTestLedger) GetLedgerViewBySeq(seq uint32) (types.LedgerStateView, types.LedgerReader, error) {
 	if seq != 7 {
-		return nil, nil, errors.New("ledger not found")
+		return nil, nil, svcerr.ErrLedgerNotFound
 	}
 	return s.view, s.reader, nil
 }
 func (s *pathFindTestLedger) GetLedgerViewByHash(hash [32]byte) (types.LedgerStateView, types.LedgerReader, error) {
 	if s.reader == nil || hash != s.reader.Hash() {
-		return nil, nil, errors.New("ledger not found")
+		return nil, nil, svcerr.ErrLedgerNotFound
 	}
 	return s.view, s.reader, nil
 }
@@ -132,7 +137,7 @@ func TestRipplePathFindStaleDefaultUsesApiVersionError(t *testing.T) {
 		{name: "v2", api: types.ApiVersion2, want: "notSynced"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			ledger := &pathFindTestLedger{info: types.LedgerServerInfo{}}
+			ledger := &pathFindTestLedger{info: freshPathFindInfo(), validatedAge: types.MaxValidatedLedgerAge + time.Second}
 			ctx := &types.RpcContext{
 				ApiVersion: test.api,
 				Services: types.NewTestServiceGraph(&types.ServiceContainer{
@@ -151,7 +156,12 @@ func TestRipplePathFindStaleDefaultUsesApiVersionError(t *testing.T) {
 func TestRipplePathFindExplicitHistoricalBypassesStaleDefaultGate(t *testing.T) {
 	view := &pathFindTestView{}
 	reader := &pathFindTestReader{sequence: 7, closed: true, validated: true}
-	ledger := &pathFindTestLedger{info: types.LedgerServerInfo{}, view: view, reader: reader}
+	ledger := &pathFindTestLedger{
+		info:         types.LedgerServerInfo{ValidatedLedgerSeq: 8},
+		validatedAge: types.MaxValidatedLedgerAge + time.Second,
+		view:         view,
+		reader:       reader,
+	}
 	ctx := &types.RpcContext{
 		ApiVersion: types.ApiVersion2,
 		Services: types.NewTestServiceGraph(&types.ServiceContainer{
@@ -163,6 +173,11 @@ func TestRipplePathFindExplicitHistoricalBypassesStaleDefaultGate(t *testing.T) 
 	_, rpcErr := (&ripplePathFindMethod{}).Handle(ctx, json.RawMessage(`{"ledger_index":7}`))
 	if rpcErr == nil || rpcErr.ErrorString != "srcActMissing" {
 		t.Fatalf("explicit historical error = %v, want srcActMissing after lookup", rpcErr)
+	}
+	_, rpcErr = (&ripplePathFindMethod{}).Handle(ctx, json.RawMessage(
+		`{"ledger_hash":"1111111111111111111111111111111111111111111111111111111111111111"}`))
+	if rpcErr == nil || rpcErr.ErrorString != "lgrNotFound" {
+		t.Fatalf("missing hash error = %v, want lgrNotFound", rpcErr)
 	}
 	if got := ctx.Services.ClientLoad().PathfindActive(); got != 0 {
 		t.Fatalf("pathfind admission leaked after validation error: %d", got)
@@ -200,6 +215,32 @@ func TestRipplePathFindExistsErrorsAreInternal(t *testing.T) {
 			_, rpcErr := (&ripplePathFindMethod{}).Handle(ctx, params)
 			if rpcErr == nil || rpcErr.ErrorString != "internal" || rpcErr.Message != "Internal error." {
 				t.Fatalf("exists error = %v, want sanitized internal", rpcErr)
+			}
+		})
+	}
+}
+
+func TestRipplePathFindAccountFieldErrors(t *testing.T) {
+	const account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	for _, test := range []struct {
+		name, src, dst, token string
+	}{
+		{name: "numeric source", src: `5`, dst: `"` + account + `"`, token: "srcActMalformed"},
+		{name: "null source", src: `null`, dst: `"` + account + `"`, token: "srcActMalformed"},
+		{name: "object source", src: `{}`, dst: `"` + account + `"`, token: "internal"},
+		{name: "array destination", src: `"` + account + `"`, dst: `[]`, token: "internal"},
+		{name: "bad destination", src: `"` + account + `"`, dst: `"bad"`, token: "dstActMalformed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			view := &pathFindTestView{existsFn: func() (bool, error) { return true, nil }}
+			ctx := &types.RpcContext{Services: types.NewTestServiceGraph(&types.ServiceContainer{
+				Ledger:       &pathFindTestLedger{info: freshPathFindInfo(), view: view},
+				Capabilities: types.RPCCapabilities{PathSearchMax: 3},
+			})}
+			params := json.RawMessage(`{"source_account":` + test.src + `,"destination_account":` + test.dst + `,"destination_amount":"10"}`)
+			_, rpcErr := (&ripplePathFindMethod{}).Handle(ctx, params)
+			if rpcErr == nil || rpcErr.ErrorString != test.token {
+				t.Fatalf("error = %v, want %s", rpcErr, test.token)
 			}
 		})
 	}

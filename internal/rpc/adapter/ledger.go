@@ -6,10 +6,28 @@ import (
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
+
+// BindStandaloneAcquisitions shares peerless requests with fetch_info until shutdown.
+func BindStandaloneAcquisitions(ctx context.Context, services *types.ServiceContainer) {
+	tracker := inbound.NewTrackerWithClock(nil)
+	services.FetchInfo = tracker.RPCInfo
+	services.FetchInfoClear = func() { tracker.Clear() }
+	services.RequestLedger = func(hash [32]byte, seq uint32) (map[string]any, bool, bool) {
+		if ctx.Err() != nil || (hash == [32]byte{} && seq != 0) {
+			return nil, false, false
+		}
+		snapshot, ok := tracker.Request(hash, seq, func() *inbound.Ledger {
+			return inbound.NewGeneric(hash, seq, 0, nil)
+		}, nil)
+		return snapshot, ok, false
+	}
+	go tracker.RunStandalone(ctx)
+}
 
 // GetLedgerBySequence returns a ledger by its sequence number
 func (a *LedgerServiceAdapter) GetLedgerBySequence(seq uint32) (types.LedgerReader, error) {
@@ -61,6 +79,10 @@ func (a *ledgerReaderAdapter) Sequence() uint32 {
 
 func (a *ledgerReaderAdapter) Hash() [32]byte {
 	return a.l.Hash()
+}
+
+func (a *ledgerReaderAdapter) HashOfSeqContext(ctx context.Context, seq uint32) ([32]byte, bool, error) {
+	return a.l.HashOfSeqContext(ctx, seq)
 }
 
 func (a *ledgerReaderAdapter) ParentHash() [32]byte {
@@ -151,6 +173,14 @@ func (a *LedgerServiceAdapter) GetClosedLedgerView() (types.LedgerStateView, err
 		return nil, fmt.Errorf("no closed ledger available")
 	}
 	return l, nil
+}
+
+// GetValidatedLedgerView returns nil until the first validated ledger is available.
+func (a *LedgerServiceAdapter) GetValidatedLedgerView() types.LedgerStateReader {
+	if l := a.svc.GetValidatedLedger(); l != nil {
+		return l
+	}
+	return nil
 }
 
 // GetOpenLedgerView returns an immutable snapshot of the current open ledger.
