@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
@@ -333,6 +335,69 @@ func (p *eventPublisher) ledgerEventsReadyToQueueLocked(event *LedgerAcceptedEve
 		p.ledgerEventFrontierHash = next.Ledger.Hash()
 	}
 	return ready
+}
+
+func (p *eventPublisher) nextLedgerEventSeq() (uint32, bool) {
+	p.ledgerEventMu.Lock()
+	defer p.ledgerEventMu.Unlock()
+	return p.ledgerEventFrontierSeq + 1, p.ledgerEventHaveFrontier
+}
+
+// publishHeldLedgers queues in order the held ledgers up to the validated one.
+func (s *Service) publishHeldLedgers(ctx context.Context) {
+	tip := s.GetValidatedLedger()
+	if tip == nil {
+		return
+	}
+	var previous uint32
+	for {
+		seq, ok := s.nextLedgerEventSeq()
+		if !ok || seq <= previous || seq >= tip.Sequence() {
+			return
+		}
+		previous = seq
+		published, err := s.publishHeldLedger(ctx, tip, seq)
+		if err != nil && ctx.Err() == nil {
+			s.logger.Error("failed to publish held ledger", "seq", seq, "error", err)
+		}
+		if !published {
+			return
+		}
+	}
+}
+
+func (s *Service) publishHeldLedger(ctx context.Context, tip *ledger.Ledger, seq uint32) (bool, error) {
+	hash, ok, err := s.canonicalLedgerHashFromTip(ctx, tip, seq)
+	if err != nil || !ok {
+		return false, err
+	}
+	held, err := s.GetLedgerBySequenceContext(ctx, seq)
+	if err != nil && !errors.Is(err, svcerr.ErrLedgerNotFound) {
+		return false, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.historyComponent.mu.Lock()
+	defer s.historyComponent.mu.Unlock()
+	if held == nil || held.Hash() != hash {
+		held = s.validationCandidates[seq]
+	}
+	if s.validatedLedger != tip || held == nil || held.Hash() != hash {
+		return false, nil
+	}
+	_ = held.SetValidated()
+	event := s.validatedLedgerEventLocked(held)
+	if len(event.TransactionResults) == 0 {
+		staged, err := stageTransactionResults(held, seq, hash)
+		if err != nil {
+			return false, err
+		}
+		event.TransactionResults = staged.results
+	}
+	s.enqueueValidatedHistoryPersist(held)
+	s.dispatchLedgerEvent(event)
+	return true, nil
 }
 
 func (p *eventPublisher) pruneLedgerEventCandidatesLocked(frontier uint32) {
