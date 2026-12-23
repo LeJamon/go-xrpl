@@ -431,3 +431,64 @@ func TestValidationTracker_TrustChangeReparksFromByNode(t *testing.T) {
 		t.Fatalf("re-parked fallback: want abcd")
 	}
 }
+
+func TestValidationTracker_TrustChangeKeepsOtherHeldTips(t *testing.T) {
+	n1, n2, n3 := consensus.NodeID{1}, consensus.NodeID{2}, consensus.NodeID{3}
+	for _, tt := range []struct {
+		name        string
+		refreshes   [][]consensus.NodeID
+		heldSupport int
+		sideSupport int
+	}{
+		{"unchanged", [][]consensus.NodeID{{n2, n1}}, 2, 0},
+		{"added", [][]consensus.NodeID{{n1, n2, n3}}, 2, 1},
+		{"removed", [][]consensus.NodeID{{n1}}, 1, 0},
+		{"replaced", [][]consensus.NodeID{{n1, n3}}, 1, 1},
+		{"removed then added back", [][]consensus.NodeID{{n1}, {n1, n2}}, 1, 0},
+		{"all removed", [][]consensus.NodeID{nil}, 0, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			now := time.Now()
+			vt := NewValidationTracker(3)
+			vt.SetNow(func() time.Time { return now })
+
+			b := ledgertrietest.NewTestLedgerBuilder()
+			held, side, missing := b.Build("abc"), b.Build("abx"), b.Build("abcde")
+			provider := newMapAncestryProvider()
+			provider.add(held)
+			provider.add(side)
+			vt.SetTrustedAndQuorum([]consensus.NodeID{n1, n2}, 3)
+			vt.setLedgerAncestryProvider(provider)
+
+			for _, node := range []consensus.NodeID{n1, n2} {
+				if !vt.Add(makeTrustedValidation(node, held.ID(), held.Seq(), now)) ||
+					!vt.Add(makeTrustedValidation(node, missing.ID(), missing.Seq(), now)) {
+					t.Fatalf("validation from node %x was rejected", node[:1])
+				}
+			}
+			if !vt.Add(makeTrustedValidation(n3, side.ID(), side.Seq(), now)) {
+				t.Fatal("untrusted validation was rejected")
+			}
+
+			for _, nodes := range tt.refreshes {
+				vt.SetTrustedAndQuorum(nodes, 3)
+			}
+
+			if got := vt.trustedSupport(held.ID()); got != tt.heldSupport {
+				t.Errorf("held branch support = %d, want %d", got, tt.heldSupport)
+			}
+			if got := vt.trustedSupport(side.ID()); got != tt.sideSupport {
+				t.Errorf("side branch support = %d, want %d", got, tt.sideSupport)
+			}
+			id, _, ok := vt.GetPreferred(0)
+			if ok != (tt.heldSupport > 0) || ok && id != held.ID() && id != side.ID() {
+				t.Errorf("preferred = %x (%t), want a held ledger", id[:5], ok)
+			}
+
+			provider.add(missing)
+			if got, want := vt.trustedSupport(missing.ID()), len(tt.refreshes[len(tt.refreshes)-1])-tt.sideSupport; got != want {
+				t.Errorf("acquired ledger support = %d, want %d", got, want)
+			}
+		})
+	}
+}

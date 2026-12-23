@@ -341,11 +341,12 @@ func (vt *ValidationTracker) updateTrustedQuorumAndNegativeUNL(
 }
 
 func (vt *ValidationTracker) setTrustedLocked(nodes []consensus.NodeID) {
-	vt.trusted = make(map[consensus.NodeID]bool)
+	previous := vt.trusted
+	vt.trusted = make(map[consensus.NodeID]bool, len(nodes))
 	for _, node := range nodes {
 		vt.trusted[node] = true
 	}
-	vt.rebuildTrieLocked()
+	vt.trustChangedLocked(previous)
 }
 
 // setQuorumUnavailableFunc installs the live finality safety gate.

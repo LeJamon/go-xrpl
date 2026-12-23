@@ -153,6 +153,25 @@ func (vt *ValidationTracker) rebuildTrieLocked() {
 	}
 }
 
+// trustChangedLocked updates the trie for the nodes added or removed since previous. Caller holds vt.mu.
+func (vt *ValidationTracker) trustChangedLocked(previous map[consensus.NodeID]bool) {
+	if vt.trie == nil {
+		return
+	}
+	for nodeID, v := range vt.byNode {
+		if vt.trusted[nodeID] == previous[nodeID] {
+			continue
+		}
+		key := acquiringKey{seq: v.LedgerSeq, id: v.LedgerID}
+		if vt.trusted[nodeID] {
+			vt.parkLocked(key, nodeID)
+		} else {
+			vt.unparkLocked(key, nodeID)
+			vt.removeTipLocked(nodeID)
+		}
+	}
+}
+
 // updateTrieLocked places validation's ledger as nodeID's trie tip, or
 // parks the validation until the ledger is acquired (rippled updateTrie,
 // Validations.h:431-469). The node's previous tip keeps steering the trie
