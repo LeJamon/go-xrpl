@@ -181,10 +181,13 @@ func TestAccountQueue_GetPrevTx(t *testing.T) {
 		t.Errorf("GetPrevTx(3) = seq %d, want 2", prev.SeqProxy.Value)
 	}
 
-	// Get prev for seq 1 should be nil
-	prev = aq.PrevTx(NewSeqProxySequence(1))
-	if prev != nil {
-		t.Error("GetPrevTx(1) should be nil")
+	for _, seq := range []uint32{0, 1} {
+		if got := aq.PrevTx(NewSeqProxySequence(seq)); got != c1 {
+			t.Errorf("GetPrevTx(%d) = %v, want sequence 1", seq, got)
+		}
+	}
+	if got := NewAccountQueue(account).PrevTx(NewSeqProxySequence(1)); got != nil {
+		t.Errorf("GetPrevTx(1) on an empty queue = %v, want nil", got)
 	}
 }
 
