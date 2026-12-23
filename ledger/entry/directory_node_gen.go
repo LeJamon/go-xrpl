@@ -782,14 +782,26 @@ func (d *DirectoryNode) validateDecoded() error {
 // Decode populates the struct from binary ledger-entry data via a streaming
 // reader and enforces the current rippled ledger template.
 func (d *DirectoryNode) Decode(data []byte) error {
-	return d.decode(data, false)
+	return d.decode(data, false, nil)
 }
 
 func (d *DirectoryNode) decodeLegacy(data []byte) error {
-	return d.decode(data, true)
+	return d.decode(data, true, nil)
 }
 
-func (d *DirectoryNode) decode(data []byte, legacy bool) error {
+// DecodeWithIndexes returns owned hashes separately and leaves Indexes unset.
+// Use EncodeWithIndexes or SetIndexesValue to supply them when re-encoding.
+func (d *DirectoryNode) DecodeWithIndexes(data []byte) (Vector256Value, error) {
+	var indexes Vector256Value
+	if err := d.decode(data, false, &indexes); err != nil {
+		return nil, err
+	}
+	d.present &^= directorynodeBitIndexes
+	d.dirty = true
+	return indexes, nil
+}
+
+func (d *DirectoryNode) decode(data []byte, legacy bool, indexes *Vector256Value) error {
 	*d = DirectoryNode{}
 	sr := newStreamReader(data)
 	seenFields := make(map[[2]int]struct{})
@@ -922,7 +934,7 @@ func (d *DirectoryNode) decode(data []byte, legacy bool) error {
 				return newErrUnknownField("DirectoryNode", typeCode, fieldCode)
 			}
 		case 19: // Vector256
-			val, err := sr.readVector256()
+			val, err := sr.readVector256Into(indexes)
 			if err != nil {
 				return err
 			}
@@ -1186,9 +1198,29 @@ func (d *DirectoryNode) Encode() ([]byte, error) {
 	if d.hasXAddress() {
 		return d.encodeViaMap()
 	}
-	data, err := d.appendBinary(make([]byte, 0, d.encodedSizeHint()))
+	data, err := d.appendBinary(make([]byte, 0, d.encodedSizeHint(nil)), nil)
 	if encodeParityCheck {
 		verifyEncodeParity(d, data, err)
+	}
+	return data, err
+}
+
+// EncodeWithIndexes overrides Indexes for this encoding without modifying the entry.
+func (d *DirectoryNode) EncodeWithIndexes(indexes Vector256Value) ([]byte, error) {
+	entry := *d
+	entry.present |= directorynodeBitIndexes
+	entry.dirty = true
+	if err := entry.validateEncode(); err != nil {
+		return nil, err
+	}
+	if entry.hasXAddress() {
+		entry.SetIndexesValue(indexes)
+		return entry.encodeViaMap()
+	}
+	data, err := entry.appendBinary(make([]byte, 0, entry.encodedSizeHint(&indexes)), &indexes)
+	if encodeParityCheck {
+		entry.Indexes = vector256ValueToStrings(indexes)
+		verifyEncodeParity(&entry, data, err)
 	}
 	return data, err
 }
@@ -1207,7 +1239,7 @@ func (d *DirectoryNode) encodeViaMap() ([]byte, error) {
 // appendBinary appends the canonical binary form of the receiver to dst:
 // every present field, plus defaults for absent threading fields, in
 // (type code, field code) order.
-func (d *DirectoryNode) appendBinary(dst []byte) ([]byte, error) {
+func (d *DirectoryNode) appendBinary(dst []byte, indexes *Vector256Value) ([]byte, error) {
 	var err error
 	dst = append(dst, 0x11, 0x00, 0x64)
 	if d.present&directorynodeBitFlags != 0 {
@@ -1287,7 +1319,7 @@ func (d *DirectoryNode) appendBinary(dst []byte) ([]byte, error) {
 		}
 	}
 	if d.present&directorynodeBitIndexes != 0 {
-		if dst, err = appendVector256(append(dst, 0x01, 0x13), d.Indexes); err != nil {
+		if dst, err = appendDirectoryIndexes(append(dst, 0x01, 0x13), d, indexes); err != nil {
 			return nil, err
 		}
 	}
@@ -1306,7 +1338,7 @@ func (d *DirectoryNode) appendBinary(dst []byte) ([]byte, error) {
 
 // encodedSizeHint is the encoded length of the receiver, short only by the
 // nested objects and arrays it does not estimate.
-func (d *DirectoryNode) encodedSizeHint() int {
+func (d *DirectoryNode) encodedSizeHint(indexes *Vector256Value) int {
 	size := 3
 	if d.present&directorynodeBitFlags != 0 {
 		size += 5
@@ -1357,7 +1389,7 @@ func (d *DirectoryNode) encodedSizeHint() int {
 		size += 22
 	}
 	if d.present&directorynodeBitIndexes != 0 {
-		size += 2 + vector256EncodedLen(d.Indexes)
+		size += 2 + directoryIndexesEncodedLen(d, indexes)
 	}
 	if d.present&directorynodeBitTakerPaysMPT != 0 {
 		size += 26
