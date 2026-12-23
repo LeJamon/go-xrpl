@@ -65,16 +65,21 @@ func FormatResult(txJSON map[string]any, txBlob, hash string, apiVersion int, pa
 	return response
 }
 
-// ProjectRaw applies the API-specific transaction projection to raw JSON
-// without mutating the source document.
-func ProjectRaw(raw json.RawMessage, hash string, apiVersion int) (json.RawMessage, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var txJSON map[string]any
-	if err := decoder.Decode(&txJSON); err != nil {
-		return nil, err
+// RawProjector decodes the transaction on first use. The returned function
+// is for sequential use within one publication.
+func RawProjector(raw json.RawMessage, hash string) func(int) (json.RawMessage, error) {
+	var fields map[string]any
+	return func(apiVersion int) (json.RawMessage, error) {
+		if fields == nil {
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.UseNumber()
+			if err := decoder.Decode(&fields); err != nil {
+				fields = nil
+				return nil, err
+			}
+		}
+		return json.Marshal(ProjectJSON(fields, hash, apiVersion))
 	}
-	return json.Marshal(ProjectJSON(txJSON, hash, apiVersion))
 }
 
 // InjectDeliverMax adds DeliverMax to Payment transaction JSON. API v1 keeps

@@ -19,6 +19,7 @@ type Manager struct {
 	connectionLimitRejections uint64
 	globalLimitRejections     uint64
 	nextGeneration            uint64
+	subscriptionRevision      atomic.Uint64
 	deliveriesQueued          atomic.Uint64
 	deliveriesDropped         atomic.Uint64
 	deliveryDisconnects       atomic.Uint64
