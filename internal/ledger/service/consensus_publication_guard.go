@@ -22,7 +22,8 @@ func (s *Service) AcceptConsensusResultWithPublicationGuard(
 	txBlobs, disputedBlobs [][]byte,
 	closeTime time.Time,
 	closeTimeCorrect bool,
+	roundTime time.Duration,
 	guard func(*ledger.Ledger) (func(), error),
 ) (uint32, error) {
-	return s.acceptConsensusResult(ctx, parent, txBlobs, disputedBlobs, closeTime, closeTimeCorrect, guard)
+	return s.acceptConsensusResult(ctx, parent, txBlobs, disputedBlobs, closeTime, closeTimeCorrect, roundTime, guard)
 }

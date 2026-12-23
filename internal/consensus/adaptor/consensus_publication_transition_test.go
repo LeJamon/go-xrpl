@@ -69,7 +69,7 @@ func testProductionAdaptorRetainsQuorumConflict(t *testing.T, depth int) {
 	require.NoError(t, err)
 	seq := parent.Seq() + 1
 	for range depth {
-		parent, err = a.BuildLedger(t.Context(), parent, txSet, a.Now(), true, nil)
+		parent, err = a.BuildLedger(t.Context(), parent, txSet, a.Now(), true, nil, 0)
 		require.NoError(t, err)
 	}
 	require.Equal(t, validated.Hash(), a.ledgerService.GetValidatedLedger().Hash())
@@ -87,7 +87,7 @@ func testProductionAdaptorRetainsQuorumConflict(t *testing.T, depth int) {
 	})
 	buildResult := make(chan error, 1)
 	go func() {
-		_, err := blocked.BuildLedger(t.Context(), parent, txSet, a.Now(), true, nil)
+		_, err := blocked.BuildLedger(t.Context(), parent, txSet, a.Now(), true, nil, 0)
 		buildResult <- err
 	}()
 	select {

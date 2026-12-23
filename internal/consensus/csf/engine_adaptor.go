@@ -1071,6 +1071,7 @@ func (p *Peer) BuildLedger(
 	closeTime time.Time,
 	closeTimeCorrect bool,
 	_ [][]byte,
+	_ time.Duration,
 ) (consensus.Ledger, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

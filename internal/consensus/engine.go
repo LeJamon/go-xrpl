@@ -391,7 +391,8 @@ type ledgerProvider interface {
 	// engine lifecycle context and is canceled when the engine shuts down.
 	// disputedTxs are the raw blobs of the round's disputed txs we voted NO
 	// on; they are replayed into the next open ledger ahead of the queue.
-	BuildLedger(ctx context.Context, parent Ledger, txSet TxSet, closeTime time.Time, closeTimeCorrect bool, disputedTxs [][]byte) (Ledger, error)
+	// roundTime is how long the round took to converge, excluding this build.
+	BuildLedger(ctx context.Context, parent Ledger, txSet TxSet, closeTime time.Time, closeTimeCorrect bool, disputedTxs [][]byte, roundTime time.Duration) (Ledger, error)
 
 	ValidateLedger(ledger Ledger) error
 
@@ -568,7 +569,7 @@ type statusEvents interface {
 
 	// OnConsensusReached fires when a round completes locally — NOT network
 	// agreement (see OnLedgerFullyValidated). roundTime is the round's
-	// wall-clock duration, driving the TxQ slow-consensus timeLeap flag.
+	// wall-clock duration.
 	OnConsensusReached(ledger Ledger, validations []*Validation, roundTime time.Duration)
 
 	// OnLedgerFullyValidated fires once per ledger, when trusted validations

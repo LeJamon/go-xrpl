@@ -10,8 +10,10 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
+	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/stretchr/testify/require"
 )
 
@@ -77,10 +79,11 @@ func (a *blockedBuildAdaptor) BuildLedger(
 	closeTime time.Time,
 	closeTimeCorrect bool,
 	disputedTxs [][]byte,
+	roundTime time.Duration,
 ) (consensus.Ledger, error) {
 	a.enteredOnce.Do(func() { close(a.entered) })
 	<-a.release
-	ledger, err := a.Adaptor.BuildLedger(ctx, parent, txSet, closeTime, closeTimeCorrect, disputedTxs)
+	ledger, err := a.Adaptor.BuildLedger(ctx, parent, txSet, closeTime, closeTimeCorrect, disputedTxs, roundTime)
 	a.completedOnce.Do(func() { close(a.completed) })
 	return ledger, err
 }
@@ -193,6 +196,68 @@ func TestProductionAdaptorAcceptanceKeepsTimerResponsiveDuringBlockedBuild(t *te
 	accepted := base.ledgerService.GetClosedLedger()
 	require.NotNil(t, accepted)
 	require.Equal(t, consensus.LedgerID(accepted.Hash()), validations[0].LedgerID)
+}
+
+func TestAcceptedLedgerFeeMetricsUseItsOwnRoundTime(t *testing.T) {
+	const txsPerLedger = 10
+	queue := txq.DefaultConfig()
+	queue.Standalone = true
+	queue.MinimumTxnInLedgerStandalone = 5
+	queue.TargetTxnInLedger = 5
+	base, svc := newTestAdaptorWithService(t, func(cfg *service.Config) { cfg.TxQ = &queue })
+	base.sender = &fakeNetwork{}
+	base.SetOperatingMode(consensus.OpModeFull)
+
+	config := rcl.DefaultConfig()
+	config.ManualTick = true
+	clock := jtx.NewManualClock()
+	clock.Set(time.Now())
+	config.Clock = clock.Now
+	config.Timing.LedgerMinClose = 0
+	config.Timing.LedgerIdleInterval = 0
+	config.Timing.LedgerMinConsensus = 0
+	config.Timing.LedgerMaxConsensus = time.Millisecond
+	engine := rcl.NewEngine(base, config)
+	require.NoError(t, engine.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, engine.Stop()) })
+	parent := svc.GetClosedLedger()
+	require.NoError(t, engine.StartRound(consensus.RoundID{
+		Seq:        parent.Sequence() + 1,
+		ParentHash: consensus.LedgerID(parent.Hash()),
+	}, true))
+
+	env := jtx.NewTestEnv(t)
+	destination := jtx.NewAccount("round-time-destination")
+	sequence := uint32(1)
+	for _, round := range []struct {
+		name            string
+		duration        time.Duration
+		wantTxPerLedger uint64
+	}{
+		{name: "fast", duration: 2 * time.Second, wantTxPerLedger: 12},
+		{name: "slow", duration: 10 * time.Second, wantTxPerLedger: 5},
+	} {
+		for range txsPerLedger {
+			blob := routerSignedPaymentWithFee(t, env, jtx.MasterAccount(), destination, 1_000_000, sequence)
+			result, err := svc.SubmitOpenLedgerTx(blob, false)
+			require.NoError(t, err)
+			require.Equal(t, openledger.ResultSuccess, result)
+			sequence++
+		}
+		require.Eventually(t, func() bool {
+			engine.TimerEntry()
+			return engine.Phase() == consensus.PhaseEstablish
+		}, progressTimeout, time.Millisecond)
+		wantSeq := svc.GetClosedLedgerIndex() + 1
+		clock.Advance(round.duration)
+		engine.TimerEntry()
+		require.Eventually(t, func() bool {
+			return svc.GetClosedLedgerIndex() == wantSeq && engine.BuildingLedgerSeq() == 0
+		}, progressTimeout, time.Millisecond)
+
+		require.Equal(t, uint32(txsPerLedger), svc.GetClosedLedger().TxCount())
+		require.Equal(t, round.wantTxPerLedger, svc.TxQMetrics().TxPerLedger, "expected ledger size after the %s round", round.name)
+	}
 }
 
 func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *testing.T) {

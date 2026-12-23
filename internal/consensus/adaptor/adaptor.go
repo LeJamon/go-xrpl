@@ -330,13 +330,12 @@ type adaptorLedgers interface {
 	TransactionRules() *amendment.Rules
 	MaxPersistedLedgerSeq(ctx context.Context) uint32
 
-	AcceptConsensusResultWithPublicationGuard(ctx context.Context, parent *ledger.Ledger, txBlobs, disputedBlobs [][]byte, closeTime time.Time, closeTimeCorrect bool, guard func(*ledger.Ledger) (func(), error)) (uint32, error)
+	AcceptConsensusResultWithPublicationGuard(ctx context.Context, parent *ledger.Ledger, txBlobs, disputedBlobs [][]byte, closeTime time.Time, closeTimeCorrect bool, roundTime time.Duration, guard func(*ledger.Ledger) (func(), error)) (uint32, error)
 	PreparePreferredLedger(ctx context.Context, parent *ledger.Ledger) (*service.PreparedPreferredLedger, error)
 	SwitchToPreferredLedger(parent *ledger.Ledger) error
 	SetValidatedLedgerAt(seq uint32, expectedHash [32]byte, signTime time.Time)
 	AuthenticateReplayFault(seq uint32, hash [32]byte)
 	WithValidatorDuty(fn func() error) error
-	SetLastConsensusRoundTime(d time.Duration)
 	SetValidatedLedgerAgeClock(now func() time.Time)
 	SetOnValidatedLedger(handler func(seq uint32, hash, parentHash [32]byte))
 
@@ -847,7 +846,7 @@ func (a *Adaptor) GetMaxDisallowedLedgerSeq() uint32 {
 	return a.maxDisallowedSeq
 }
 
-func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSet consensus.TxSet, closeTime time.Time, closeTimeCorrect bool, disputedTxs [][]byte) (consensus.Ledger, error) {
+func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSet consensus.TxSet, closeTime time.Time, closeTimeCorrect bool, disputedTxs [][]byte, roundTime time.Duration) (consensus.Ledger, error) {
 	var parentLedger *ledger.Ledger
 	if w, ok := parent.(*LedgerWrapper); ok {
 		parentLedger = w.Unwrap()
@@ -862,6 +861,7 @@ func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSe
 		disputedTxs,
 		closeTime,
 		closeTimeCorrect,
+		roundTime,
 		func(candidate *ledger.Ledger) (func(), error) {
 			return consensusPublicationGuard(historian, candidate)
 		},

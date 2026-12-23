@@ -1032,7 +1032,7 @@ func TestAdaptorBuildLedger(t *testing.T) {
 	txSet, err := a.BuildTxSet(nil)
 	require.NoError(t, err)
 
-	built, err := a.BuildLedger(context.Background(), lcl, txSet, time.Now(), true, nil)
+	built, err := a.BuildLedger(context.Background(), lcl, txSet, time.Now(), true, nil, 0)
 	require.NoError(t, err)
 	require.NotNil(t, built)
 	assert.Equal(t, lcl.Seq()+1, built.Seq())
@@ -1047,7 +1047,7 @@ func TestAdaptorBuildLedgerPropagatesCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = a.BuildLedger(ctx, lcl, txSet, time.Now(), true, nil)
+	_, err = a.BuildLedger(ctx, lcl, txSet, time.Now(), true, nil, 0)
 	require.ErrorIs(t, err, context.Canceled)
 	closed := a.ledgerService.GetClosedLedger()
 	require.NotNil(t, closed)
@@ -1065,18 +1065,18 @@ func TestOnLedgerSwitchedMovesCanonicalFrontierBeforeBuild(t *testing.T) {
 	frontier := preferred
 	for range 2 {
 		closeTime = closeTime.Add(2 * time.Second)
-		frontier, err = a.BuildLedger(context.Background(), frontier, txSet, closeTime, true, nil)
+		frontier, err = a.BuildLedger(context.Background(), frontier, txSet, closeTime, true, nil, 0)
 		require.NoError(t, err)
 	}
 
-	_, err = a.BuildLedger(context.Background(), preferred, txSet, closeTime.Add(2*time.Second), true, nil)
+	_, err = a.BuildLedger(context.Background(), preferred, txSet, closeTime.Add(2*time.Second), true, nil, 0)
 	require.ErrorIs(t, err, service.ErrConsensusParentMismatch)
 	assert.Equal(t, frontier.ID(), consensus.LedgerID(a.ledgerService.GetClosedLedger().Hash()))
 
 	a.OnLedgerSwitched(preferred)
 	assert.Equal(t, preferred.ID(), consensus.LedgerID(a.ledgerService.GetClosedLedger().Hash()))
 	assert.Equal(t, preferred.Seq()+1, svc.GetCurrentLedgerIndex())
-	built, err := a.BuildLedger(context.Background(), preferred, txSet, closeTime.Add(4*time.Second), true, nil)
+	built, err := a.BuildLedger(context.Background(), preferred, txSet, closeTime.Add(4*time.Second), true, nil, 0)
 	require.NoError(t, err)
 	assert.Equal(t, preferred.Seq()+1, built.Seq())
 	assert.Equal(t, preferred.ID(), built.ParentID())

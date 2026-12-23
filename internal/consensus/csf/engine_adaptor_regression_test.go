@@ -62,7 +62,7 @@ func TestPeerInjectionSequenceNamesParentLedger(t *testing.T) {
 	peer.InjectTx(parent.Seq(), next)
 	peer.InjectTx(parent.Seq()+1, following)
 
-	child, err := peer.BuildLedger(context.Background(), parent, NewTxSet(), parent.CloseTime().Add(time.Second), true, nil)
+	child, err := peer.BuildLedger(context.Background(), parent, NewTxSet(), parent.CloseTime().Add(time.Second), true, nil, 0)
 	if err != nil {
 		t.Fatalf("BuildLedger(child): %v", err)
 	}
@@ -74,7 +74,7 @@ func TestPeerInjectionSequenceNamesParentLedger(t *testing.T) {
 		t.Fatal("child-sequence injection was added one ledger too early")
 	}
 
-	grandchild, err := peer.BuildLedger(context.Background(), child, NewTxSet(), child.CloseTime().Add(time.Second), true, nil)
+	grandchild, err := peer.BuildLedger(context.Background(), child, NewTxSet(), child.CloseTime().Add(time.Second), true, nil, 0)
 	if err != nil {
 		t.Fatalf("BuildLedger(grandchild): %v", err)
 	}
@@ -93,7 +93,7 @@ func TestPeerAncestryAcquiresOnlyFromLocalNetwork(t *testing.T) {
 	t.Cleanup(func() { _ = sim.Stop() })
 
 	set := NewTxSetFrom([]Tx{{ID: 7}})
-	ledger, err := source.BuildLedger(context.Background(), source.LastClosedLedger(), set, source.Now(), true, nil)
+	ledger, err := source.BuildLedger(context.Background(), source.LastClosedLedger(), set, source.Now(), true, nil, 0)
 	if err != nil {
 		t.Fatalf("BuildLedger: %v", err)
 	}
@@ -218,6 +218,7 @@ func TestPeerAcquisitionAcceptsSlowReplyAfterRetryWindow(t *testing.T) {
 		slow.Now(),
 		true,
 		nil,
+		0,
 	)
 	if err != nil {
 		t.Fatalf("BuildLedger: %v", err)
@@ -881,7 +882,7 @@ func TestPeerSuppressesTransactionAlreadyInLCL(t *testing.T) {
 	sim := NewSim()
 	peer := sim.CreateGroup(1).Get(0)
 	tx := Tx{ID: 73}
-	ledger, err := peer.BuildLedger(context.Background(), peer.LastClosedLedger(), NewTxSetFrom([]Tx{tx}), peer.Now(), true, nil)
+	ledger, err := peer.BuildLedger(context.Background(), peer.LastClosedLedger(), NewTxSetFrom([]Tx{tx}), peer.Now(), true, nil, 0)
 	if err != nil {
 		t.Fatalf("BuildLedger: %v", err)
 	}
@@ -906,11 +907,11 @@ func TestPeerBuildLedgerUsesCumulativeTxSetIdentity(t *testing.T) {
 	)
 	closeTime := parent.CloseTime().Add(time.Second)
 
-	first, err := peer.BuildLedger(context.Background(), parent, NewTxSet(), closeTime, true, nil)
+	first, err := peer.BuildLedger(context.Background(), parent, NewTxSet(), closeTime, true, nil, 0)
 	if err != nil {
 		t.Fatalf("BuildLedger(empty): %v", err)
 	}
-	second, err := peer.BuildLedger(context.Background(), parent, NewTxSetFrom([]Tx{tx}), closeTime, true, nil)
+	second, err := peer.BuildLedger(context.Background(), parent, NewTxSetFrom([]Tx{tx}), closeTime, true, nil, 0)
 	if err != nil {
 		t.Fatalf("BuildLedger(duplicate): %v", err)
 	}
@@ -988,7 +989,7 @@ func TestPeerBuildLedgerUsesExplicitParentResolution(t *testing.T) {
 		resolution: 20 * time.Second,
 	}
 
-	built, err := peer.BuildLedger(context.Background(), parent, NewTxSet(), parent.CloseTime().Add(time.Second), true, nil)
+	built, err := peer.BuildLedger(context.Background(), parent, NewTxSet(), parent.CloseTime().Add(time.Second), true, nil, 0)
 	if err != nil {
 		t.Fatalf("BuildLedger: %v", err)
 	}

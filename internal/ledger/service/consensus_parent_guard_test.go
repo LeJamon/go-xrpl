@@ -66,7 +66,7 @@ func TestAcceptConsensusResultPublicationGuardRunsBeforeMutation(t *testing.T) {
 	openBefore := svc.GetOpenLedger()
 	guardCalled := false
 	_, err := svc.AcceptConsensusResultWithPublicationGuard(
-		context.Background(), parent, nil, nil, parent.CloseTime().Add(time.Second), true,
+		context.Background(), parent, nil, nil, parent.CloseTime().Add(time.Second), true, 0,
 		func(candidate *ledger.Ledger) (func(), error) {
 			guardCalled = true
 			if candidate == nil {
@@ -94,7 +94,7 @@ func TestAcceptConsensusResultPublicationGuardReleasesAtFrontierCommit(t *testin
 	parent := svc.GetClosedLedger()
 	released := false
 	_, err := svc.AcceptConsensusResultWithPublicationGuard(
-		context.Background(), parent, nil, nil, parent.CloseTime().Add(time.Second), true,
+		context.Background(), parent, nil, nil, parent.CloseTime().Add(time.Second), true, 0,
 		func(candidate *ledger.Ledger) (func(), error) {
 			if candidate == nil {
 				t.Fatal("publication guard received nil candidate")

@@ -12,7 +12,7 @@ import (
 
 type cancelingBuildAdaptor struct {
 	*mockAdaptor
-	build func(context.Context, consensus.Ledger, consensus.TxSet, time.Time, bool, [][]byte) (consensus.Ledger, error)
+	build func(context.Context, consensus.Ledger, consensus.TxSet, time.Time, bool, [][]byte, time.Duration) (consensus.Ledger, error)
 }
 
 func (a *cancelingBuildAdaptor) BuildLedger(
@@ -22,8 +22,9 @@ func (a *cancelingBuildAdaptor) BuildLedger(
 	closeTime time.Time,
 	closeTimeCorrect bool,
 	disputedTxs [][]byte,
+	roundTime time.Duration,
 ) (consensus.Ledger, error) {
-	return a.build(ctx, parent, txSet, closeTime, closeTimeCorrect, disputedTxs)
+	return a.build(ctx, parent, txSet, closeTime, closeTimeCorrect, disputedTxs, roundTime)
 }
 
 // fakeClock is a deterministic, advance-on-demand test clock.
@@ -278,7 +279,7 @@ func TestEngine_StopCancelsInFlightBuild(t *testing.T) {
 	started := make(chan struct{})
 	adaptor := &cancelingBuildAdaptor{
 		mockAdaptor: base,
-		build: func(ctx context.Context, _ consensus.Ledger, _ consensus.TxSet, _ time.Time, _ bool, _ [][]byte) (consensus.Ledger, error) {
+		build: func(ctx context.Context, _ consensus.Ledger, _ consensus.TxSet, _ time.Time, _ bool, _ [][]byte, _ time.Duration) (consensus.Ledger, error) {
 			close(started)
 			<-ctx.Done()
 			return nil, ctx.Err()
@@ -338,8 +339,8 @@ func TestEngine_AcceptLedger_CommitsWhenBuildCancelsLifecycle(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	adaptor := &cancelingBuildAdaptor{
 		mockAdaptor: base,
-		build: func(ctx context.Context, parent consensus.Ledger, txSet consensus.TxSet, closeTime time.Time, closeTimeCorrect bool, disputedTxs [][]byte) (consensus.Ledger, error) {
-			ledger, err := base.BuildLedger(ctx, parent, txSet, closeTime, closeTimeCorrect, disputedTxs)
+		build: func(ctx context.Context, parent consensus.Ledger, txSet consensus.TxSet, closeTime time.Time, closeTimeCorrect bool, disputedTxs [][]byte, roundTime time.Duration) (consensus.Ledger, error) {
+			ledger, err := base.BuildLedger(ctx, parent, txSet, closeTime, closeTimeCorrect, disputedTxs, roundTime)
 			cancel()
 			return ledger, err
 		},
