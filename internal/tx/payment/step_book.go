@@ -169,8 +169,7 @@ type bookCache struct {
 // running total to a 16-significant-digit mantissa, the order in which the
 // per-offer amounts are added changes the final 1-ULP rounding: summing
 // smallest-first (rippled) can land on a different last digit than summing in
-// consumption order. Recomputing the total as the ascending sum on every take
-// reproduces rippled's result exactly.
+// consumption order.
 type amountMultiset struct {
 	elems []EitherAmount
 }
@@ -178,13 +177,18 @@ type amountMultiset struct {
 // insert adds an amount to the multiset, keeping the slice sorted ascending so a
 // later sum() folds smallest-first. Duplicates are retained (multiset).
 func (m *amountMultiset) insert(a EitherAmount) {
+	i := m.insertionIndex(a)
+	m.elems = append(m.elems, EitherAmount{})
+	copy(m.elems[i+1:], m.elems[i:])
+	m.elems[i] = a
+}
+
+func (m *amountMultiset) insertionIndex(a EitherAmount) int {
 	i := 0
 	for i < len(m.elems) && m.elems[i].Compare(a) < 0 {
 		i++
 	}
-	m.elems = append(m.elems, EitherAmount{})
-	copy(m.elems[i+1:], m.elems[i:])
-	m.elems[i] = a
+	return i
 }
 
 // erase removes one element equal to a, mirroring rippled's
@@ -218,6 +222,29 @@ func (m *amountMultiset) sum(
 
 func (m amountMultiset) clone() amountMultiset {
 	return amountMultiset{elems: slices.Clone(m.elems)}
+}
+
+// stage leaves the committed elements intact until the offer is consumed.
+// An insertion before identical amounts has the same fold order as an
+// append. Any other change to the prefix requires rounding the full sum again.
+func (m amountMultiset) stage(a, total EitherAmount, ctx state.NumberContext) (amountMultiset, EitherAmount) {
+	if len(m.elems) == 0 {
+		m.elems = append(m.elems, a)
+		return m, a
+	}
+	i := m.insertionIndex(a)
+	for _, e := range m.elems[i:] {
+		if e != a {
+			elems := make([]EitherAmount, len(m.elems)+1)
+			copy(elems, m.elems[:i])
+			elems[i] = a
+			copy(elems[i+1:], m.elems[i:])
+			m.elems = elems
+			return m, m.sum(EitherAmount{}, ctx)
+		}
+	}
+	m.elems = append(m.elems, a)
+	return m, total.AddWithNumberContext(a, ctx)
 }
 
 func catchesMPTOverflow(sb *PaymentSandbox, book Book) bool {
@@ -885,9 +912,7 @@ func (s *BookStep) Rev(
 
 	// savedIns/savedOuts accumulate the per-offer step amounts and are summed
 	// smallest-first, matching rippled's flat_multiset<TIn>/<TOut> + sum() in
-	// revImp (BookStep.cpp:1026-1072). Re-summing in ascending order on each take
-	// reproduces rippled's 16-digit intermediate rounding, which differs from a
-	// running consumption-order accumulation.
+	// revImp (BookStep.cpp:1026-1072).
 	var savedIns, savedOuts amountMultiset
 
 	// revImp callback: decide full vs partial take, consume, and update accumulators.
@@ -901,12 +926,8 @@ func (s *BookStep) Rev(
 		if e.stpOut.Compare(remainingOut) <= 0 {
 			// Full take
 			// Stage both accumulation sets until the offer is consumed.
-			savedInsAdj := savedIns.clone()
-			savedOutsAdj := savedOuts.clone()
-			savedInsAdj.insert(e.stpIn)
-			savedOutsAdj.insert(e.stpOut)
-			totalInAdj := savedInsAdj.sum(s.zeroIn(), sb.NumberContext())
-			totalOutAdj := savedOutsAdj.sum(s.zeroOut(), sb.NumberContext())
+			savedInsAdj, totalInAdj := savedIns.stage(e.stpIn, totalIn, sb.NumberContext())
+			savedOutsAdj, totalOutAdj := savedOuts.stage(e.stpOut, totalOut, sb.NumberContext())
 			remainingOutAdj := out.SubWithNumberContext(totalOutAdj, sb.NumberContext())
 
 			s.tryConsumeOffer(sb, e, e.stpIn, e.ofrIn, e.stpOut, e.ownerGives)
@@ -934,15 +955,11 @@ func (s *BookStep) Rev(
 
 			// rippled inserts stpAdjAmt.in into savedIns and sets result.in =
 			// sum(savedIns); result.out = out (BookStep.cpp:1069-1072).
-			savedInsAdj := savedIns.clone()
-			savedOutsAdj := savedOuts.clone()
-			savedInsAdj.insert(stpAdjIn)
-			totalInAdj := savedInsAdj.sum(s.zeroIn(), sb.NumberContext())
+			savedInsAdj, totalInAdj := savedIns.stage(stpAdjIn, totalIn, sb.NumberContext())
 			totalOutAdj := out
 
 			s.tryConsumeOffer(sb, e, stpAdjIn, ofrAdjIn, stpAdjOut, ownerGivesAdj)
 			savedIns = savedInsAdj
-			savedOuts = savedOutsAdj
 			totalIn = totalInAdj
 			totalOut = totalOutAdj
 			remainingOut = s.zeroOut()
