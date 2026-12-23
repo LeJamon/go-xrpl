@@ -39,17 +39,46 @@ func TestImageCacheDecodesEachImageOnce(t *testing.T) {
 	}
 }
 
+func TestImageCacheSeparatesDeletedAccountImages(t *testing.T) {
+	before := mustSerializeAccount(t, &state.AccountRoot{Account: addrHolderA, Balance: 10, Sequence: 1})
+	final := mustSerializeAccount(t, &state.AccountRoot{Account: addrHolderA, Balance: 0, Sequence: 2})
+	e := withImageCaches([]InvariantEntry{{
+		EntryType: entry.TypeAccountRoot, Before: before, DeleteFinal: final, IsDelete: true,
+	}})[0]
+
+	original, err := e.accountRoot(e.Before)
+	if err != nil || original == nil || original.Balance != 10 {
+		t.Fatalf("Before = %+v, %v", original, err)
+	}
+	deleted, err := e.accountRoot(e.DeleteFinal)
+	if err != nil || deleted == nil || deleted.Balance != 0 || deleted == original {
+		t.Fatalf("DeleteFinal = %+v, %v", deleted, err)
+	}
+	again, err := e.accountRoot(e.Before)
+	if err != nil || again != original {
+		t.Fatal("decoding DeleteFinal displaced the original account")
+	}
+}
+
 func TestImageCacheMemoisesDecodeErrors(t *testing.T) {
 	bad := []byte{0x11, 0x00, 0x61, 0xFF}
-	_, wantErr := state.ParseAccountRoot(bad)
-	if wantErr == nil {
-		t.Fatal("expected the malformed image to fail to decode")
+	_, wantLine := state.ParseRippleState(bad)
+	_, wantAccount := state.ParseAccountRoot(bad)
+	if wantLine == nil || wantAccount == nil {
+		t.Fatal("expected malformed image to fail both parses")
 	}
 	e := withImageCaches([]InvariantEntry{{EntryType: entry.TypeAccountRoot, After: bad}})[0]
-	for range 2 {
-		if _, err := e.accountRoot(e.After); err == nil || err.Error() != wantErr.Error() {
-			t.Fatalf("error = %v, want %v", err, wantErr)
-		}
+	line, err := e.rippleState(e.After)
+	if line != nil || err == nil || err.Error() != wantLine.Error() {
+		t.Fatalf("RippleState error = %v, want %v", err, wantLine)
+	}
+	account, err := e.accountRoot(e.After)
+	if account != nil || err == nil || err.Error() != wantAccount.Error() {
+		t.Fatalf("AccountRoot error = %v, want %v", err, wantAccount)
+	}
+	again, cachedErr := e.accountRoot(e.After)
+	if again != nil || cachedErr != err {
+		t.Fatal("AccountRoot decode error was not memoised")
 	}
 }
 
@@ -124,8 +153,13 @@ func TestImageCacheDerivesParsedFormsFromOneModelDecode(t *testing.T) {
 		if _, err := e.rippleState(e.After); err == nil || err.Error() != wantErr.Error() {
 			t.Fatalf("error = %v, want %v", err, wantErr)
 		}
-		if got, err := e.accountRoot(e.After); err != nil || got.Balance != 10 {
+		got, err := e.accountRoot(e.After)
+		if err != nil || got == nil || got.Balance != 10 {
 			t.Fatalf("AccountRoot form after a mismatched request: %+v, %v", got, err)
+		}
+		again, err := e.accountRoot(e.After)
+		if err != nil || again != got {
+			t.Fatal("AccountRoot form was not memoised after a mismatched request")
 		}
 	})
 }

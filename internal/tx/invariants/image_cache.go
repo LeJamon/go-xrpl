@@ -13,24 +13,20 @@ import (
 type imageCache [3]decodedImage
 
 type decodedImage struct {
-	model    decodeResult[decodedLendingEntry]
-	account  decodeResult[*state.AccountRoot]
-	line     decodeResult[*state.RippleState]
-	token    decodeResult[*state.MPTokenData]
-	issuance decodeResult[*state.MPTokenIssuanceData]
-	dir      decodeResult[*state.DirectoryNode]
-	offer    decodeResult[*state.LedgerOffer]
+	model    cachedModel
+	parsed   any
+	parseErr error
 }
 
-type decodeResult[T any] struct {
-	value T
+type cachedModel struct {
+	value decodedLendingEntry
 	err   error
 	done  bool
 }
 
-func (r *decodeResult[T]) get(data []byte, decode func([]byte) (T, error)) (T, error) {
+func (r *cachedModel) get(data []byte) (decodedLendingEntry, error) {
 	if !r.done {
-		r.value, r.err = decode(data)
+		r.value, r.err = decodeEntry(data)
 		r.done = true
 	}
 	return r.value, r.err
@@ -62,57 +58,55 @@ func (e InvariantEntry) image(data []byte) *decodedImage {
 	return nil
 }
 
-// parsed returns the parsed form of data kept in slot. On e's own images it is
-// built from the shared model; when the model does not decode as M, parse
-// decodes the image itself so the error is the one parse reports.
-func parsed[M entry.Entry, T any](e InvariantEntry, data []byte, slot func(*decodedImage) *decodeResult[T], fromModel func(M) (T, error), parse func([]byte) (T, error)) (T, error) {
+// A failed parse stores a typed nil, so only requests for the same type
+// reuse its error. Other types must see their own parser's result.
+func parsed[M entry.Entry, T any](e InvariantEntry, data []byte, fromModel func(M) (T, error), parse func([]byte) (T, error)) (T, error) {
 	img := e.image(data)
 	if img == nil {
 		return parse(data)
 	}
-	return slot(img).get(data, func(data []byte) (T, error) {
-		if m, err := img.model.get(data, decodeEntry); err == nil {
-			if model, ok := m.model.(M); ok {
-				return fromModel(model)
-			}
-		}
-		return parse(data)
-	})
+	if value, ok := img.parsed.(T); ok {
+		return value, img.parseErr
+	}
+	var value T
+	var parseErr error
+	m, err := img.model.get(data)
+	if model, ok := m.model.(M); err == nil && ok {
+		value, parseErr = fromModel(model)
+	} else {
+		value, parseErr = parse(data)
+	}
+	img.parsed, img.parseErr = value, parseErr
+	return value, parseErr
 }
 
 func (e InvariantEntry) accountRoot(data []byte) (*state.AccountRoot, error) {
-	return parsed(e, data, func(img *decodedImage) *decodeResult[*state.AccountRoot] { return &img.account },
-		state.AccountRootFromEntry, state.ParseAccountRoot)
+	return parsed(e, data, state.AccountRootFromEntry, state.ParseAccountRoot)
 }
 
 func (e InvariantEntry) rippleState(data []byte) (*state.RippleState, error) {
-	return parsed(e, data, func(img *decodedImage) *decodeResult[*state.RippleState] { return &img.line },
-		state.RippleStateFromEntry, state.ParseRippleState)
+	return parsed(e, data, state.RippleStateFromEntry, state.ParseRippleState)
 }
 
 func (e InvariantEntry) mpToken(data []byte) (*state.MPTokenData, error) {
-	return parsed(e, data, func(img *decodedImage) *decodeResult[*state.MPTokenData] { return &img.token },
-		state.MPTokenFromEntry, state.ParseMPToken)
+	return parsed(e, data, state.MPTokenFromEntry, state.ParseMPToken)
 }
 
 func (e InvariantEntry) mpTokenIssuance(data []byte) (*state.MPTokenIssuanceData, error) {
-	return parsed(e, data, func(img *decodedImage) *decodeResult[*state.MPTokenIssuanceData] { return &img.issuance },
-		state.MPTokenIssuanceFromEntry, state.ParseMPTokenIssuance)
+	return parsed(e, data, state.MPTokenIssuanceFromEntry, state.ParseMPTokenIssuance)
 }
 
 func (e InvariantEntry) directoryNode(data []byte) (*state.DirectoryNode, error) {
-	return parsed(e, data, func(img *decodedImage) *decodeResult[*state.DirectoryNode] { return &img.dir },
-		state.DirectoryNodeFromEntry, state.ParseDirectoryNode)
+	return parsed(e, data, state.DirectoryNodeFromEntry, state.ParseDirectoryNode)
 }
 
 func (e InvariantEntry) ledgerOffer(data []byte) (*state.LedgerOffer, error) {
-	return parsed(e, data, func(img *decodedImage) *decodeResult[*state.LedgerOffer] { return &img.offer },
-		state.LedgerOfferFromEntry, state.ParseLedgerOffer)
+	return parsed(e, data, state.LedgerOfferFromEntry, state.ParseLedgerOffer)
 }
 
 func (e InvariantEntry) model(data []byte) (decodedLendingEntry, error) {
 	if img := e.image(data); img != nil {
-		return img.model.get(data, decodeEntry)
+		return img.model.get(data)
 	}
 	return decodeEntry(data)
 }
