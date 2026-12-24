@@ -2,6 +2,8 @@ package adaptor
 
 import (
 	"encoding/hex"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,6 +15,9 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus/feevote"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
+	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
+	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -305,13 +310,6 @@ func TestGenerateFlagLedgerPseudoTxs_AmendmentVoteSeedsGotMajority(t *testing.T)
 	require.NotNil(t, prev)
 	wrapped := WrapLedger(prev)
 
-	// runAmendmentVote restricts the vote walk to
-	// amendment.SupportedFeatures() (mirroring rippled's amendmentMap_,
-	// seeded from the Supported::yes set), so the target must be a real,
-	// server-SUPPORTED amendment — a synthetic hash, or a known-but-
-	// unsupported amendment, is correctly dropped. Pick one neither
-	// already enabled nor mid-majority on the parent ledger so the
-	// GotMajority branch is the one that fires.
 	enabled, majorities, ok := a.readAmendmentsSLE(prev)
 	require.True(t, ok)
 	var target [32]byte
@@ -359,72 +357,89 @@ func TestGenerateFlagLedgerPseudoTxs_AmendmentVoteSeedsGotMajority(t *testing.T)
 		"expected EnableAmendment(known target, GotMajority) when our single trusted validator votes for it")
 }
 
-// TestGenerateFlagLedgerPseudoTxs_UnsupportedAmendmentNotWalked pins the
-// walk-domain restriction to SUPPORTED amendments. rippled's doVoting
-// iterates amendmentMap_, which is seeded only from the Supported::yes set
-// (Table.cpp:556); an amendment the binary knows about but does
-// not support is never voted on. With the walk built from
-// amendment.AllFeatures() instead, a known-but-unsupported amendment that
-// reaches ledger majority and loses validator support would emit a
-// spurious LostMajority pseudo-tx (and, as forced here, a GotMajority),
-// injecting an EnableAmendment rippled never would and forking the
-// flag-ledger tx set. Even a forced VoteUp stance plus a trusted
-// validation must not pull an unsupported amendment into the pseudo-tx set.
-func TestGenerateFlagLedgerPseudoTxs_UnsupportedAmendmentNotWalked(t *testing.T) {
-	a := newTestAdaptorWithConfig(t, FeeVoteStance{}, nil)
+func TestGenerateFlagLedgerPseudoTxs_UnsupportedAmendmentCanOnlyLoseMajority(t *testing.T) {
+	const day = 24 * time.Hour
+	all := amendment.AllFeatures()
+	i := slices.IndexFunc(all, func(f *amendment.Feature) bool {
+		return f.Supported != amendment.SupportedYes && f.Vote != amendment.VoteObsolete
+	})
+	require.GreaterOrEqual(t, i, 0)
+	registered, unknown := all[i].ID, [32]byte{0xAB, 0xCD}
 
-	prev := a.ledgerService.GetClosedLedger()
-	require.NotNil(t, prev)
-	wrapped := WrapLedger(prev)
+	for _, tc := range []struct {
+		name        string
+		target      [32]byte
+		voted       bool
+		majorityAge time.Duration
+		want        []uint32
+	}{
+		{name: "registered, majority lost", target: registered, majorityAge: day, want: []uint32{amendmentvote.TfLostMajority}},
+		{name: "unknown, majority lost", target: unknown, majorityAge: day, want: []uint32{amendmentvote.TfLostMajority}},
+		{name: "registered, majority reached", target: registered, voted: true},
+		{name: "unknown, majority reached", target: unknown, voted: true},
+		{name: "registered, majority held past the timeout", target: registered, voted: true, majorityAge: 15 * day},
+		{name: "unknown, majority held past the timeout", target: unknown, voted: true, majorityAge: 15 * day},
+	} {
+		for _, live := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/live table=%t", tc.name, live), func(t *testing.T) {
+				identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
+				require.NoError(t, err)
+				cfg := Config{
+					LedgerService: newTestService(t),
+					Identity:      identity,
+					Validators:    []consensus.NodeID{identity.NodeID},
+					AmendmentVote: []string{all[i].Name},
+				}
+				if live {
+					cfg.Table = amendment.NewTable()
+					cfg.Table.UpVote(tc.target)
+				}
+				a := New(cfg)
+				closed := ledgerWithMajority(t, a.ledgerService.GetClosedLedger(), tc.target, tc.majorityAge)
+				require.NoError(t, a.ledgerService.SwitchToPreferredLedger(closed))
+				prev := WrapLedger(closed)
+				val := &consensus.Validation{
+					LedgerID:  prev.ParentID(),
+					LedgerSeq: prev.Seq() - 1,
+					NodeID:    identity.NodeID,
+					SignTime:  time.Now(),
+					Full:      true,
+				}
+				if tc.voted {
+					val.Amendments = [][32]byte{tc.target}
+				}
 
-	enabled, majorities, ok := a.readAmendmentsSLE(prev)
-	require.True(t, ok)
-
-	supported := make(map[[32]byte]bool)
-	for _, f := range amendment.SupportedFeatures() {
-		supported[f.ID] = true
-	}
-	var target [32]byte
-	found := false
-	for _, f := range amendment.AllFeatures() {
-		if supported[f.ID] {
-			continue // we deliberately want an UNsupported amendment
+				var got []uint32
+				for _, blob := range a.GenerateFlagLedgerPseudoTxs(prev, []*consensus.Validation{val}) {
+					stx := decodeTx(t, blob)
+					if stx["TransactionType"] == "EnableAmendment" && stringFold(stx["Amendment"]) == hex.EncodeToString(tc.target[:]) {
+						got = append(got, uint32(asUint(stx["Flags"])))
+					}
+				}
+				require.Equal(t, tc.want, got)
+			})
 		}
-		if enabled[f.ID] {
-			continue
-		}
-		if _, inMaj := majorities[f.ID]; inMaj {
-			continue
-		}
-		target = f.ID
-		found = true
-		break
 	}
-	require.True(t, found, "need an unsupported amendment not yet enabled on the test ledger")
+}
 
-	// Force a VoteUp stance and a trusted validation for the unsupported
-	// amendment — the walk-domain restriction is the only thing that should
-	// keep it out of the pseudo-tx set.
-	a.amendmentStances = map[[32]byte]amendmentvote.Stance{target: amendmentvote.VoteUp}
-	val := &consensus.Validation{
-		LedgerID:   wrapped.ParentID(),
-		LedgerSeq:  wrapped.Seq() - 1,
-		NodeID:     a.identity.NodeID,
-		SignTime:   time.Now(),
-		Full:       true,
-		Amendments: [][32]byte{target},
+func ledgerWithMajority(t *testing.T, genesis *ledger.Ledger, target [32]byte, age time.Duration) *ledger.Ledger {
+	t.Helper()
+	parentClose := genesis.CloseTime().Add(30 * 24 * time.Hour)
+	parent, err := ledger.NewOpen(genesis, parentClose)
+	require.NoError(t, err)
+	require.NoError(t, parent.Close(parentClose, 0))
+	next, err := ledger.NewOpen(parent, parentClose.Add(10*time.Second))
+	require.NoError(t, err)
+	if age > 0 {
+		data, err := pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{Majorities: []pseudo.MajorityEntry{{
+			Amendment: target,
+			CloseTime: protocol.ToRippleTime(parentClose.Add(-age)),
+		}}})
+		require.NoError(t, err)
+		require.NoError(t, next.Insert(keylet.Amendments(), data))
 	}
-
-	blobs := a.GenerateFlagLedgerPseudoTxs(wrapped, []*consensus.Validation{val})
-
-	for _, blob := range blobs {
-		stx := decodeTx(t, blob)
-		if stx["TransactionType"] != "EnableAmendment" {
-			continue
-		}
-		assert.NotEqual(t, hex.EncodeToString(target[:]), stringFold(stx["Amendment"]),
-			"an unsupported amendment must never produce an EnableAmendment pseudo-tx")
-	}
+	require.NoError(t, next.Close(parentClose.Add(10*time.Second), 0))
+	return next
 }
 
 // TestAmendmentStances_SeededFromRegistry verifies the constructor

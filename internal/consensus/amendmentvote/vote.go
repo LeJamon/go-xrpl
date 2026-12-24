@@ -64,12 +64,6 @@ type Inputs struct {
 
 	// this server's per-amendment stance; absent defaults to VoteAbstain
 	Stances map[Amendment]Stance
-
-	// amendments this server supports — the walk domain for Decide.
-	// Includes DefaultYes/DefaultNo/Obsolete but not unsupported, so a
-	// supported-but-down amendment can still emit LostMajority. Nil walks
-	// the union of Stances/Votes/Majority (test-only; inputs assumed known).
-	Known map[Amendment]bool
 }
 
 // Decision is one voting outcome; Flags is 0 (enable), TfGotMajority, or TfLostMajority.
@@ -102,24 +96,13 @@ func passes(votes, threshold, trustedValidations int) bool {
 func Decide(in Inputs) []Decision {
 	threshold := Threshold(in.TrustedValidations)
 
-	// Walk domain: Known when supplied, else the union of the input maps.
-	var seen map[Amendment]struct{}
-	if in.Known != nil {
-		seen = make(map[Amendment]struct{}, len(in.Known))
-		for k := range in.Known {
-			seen[k] = struct{}{}
-		}
-	} else {
-		seen = make(map[Amendment]struct{}, len(in.Stances)+len(in.Votes)+len(in.Majority))
-		for k := range in.Stances {
-			seen[k] = struct{}{}
-		}
-		for k := range in.Votes {
-			seen[k] = struct{}{}
-		}
-		for k := range in.Majority {
-			seen[k] = struct{}{}
-		}
+	// Every outcome needs a ledger majority or an up vote.
+	seen := make(map[Amendment]struct{}, len(in.Stances)+len(in.Majority))
+	for k := range in.Stances {
+		seen[k] = struct{}{}
+	}
+	for k := range in.Majority {
+		seen[k] = struct{}{}
 	}
 
 	var out []Decision
