@@ -65,8 +65,24 @@ type blobJSON struct {
 // manifest STObject (base64-encoded) — peers without it would otherwise
 // be unable to translate the ephemeral signing key back to the master.
 type blobEntryJS struct {
-	ValidationPublicKey string `json:"validation_public_key"`
-	Manifest            string `json:"manifest,omitempty"`
+	ValidationPublicKey string
+	Manifest            string
+}
+
+// UnmarshalJSON leaves a malformed entry empty so the rest of the list still applies.
+func (e *blobEntryJS) UnmarshalJSON(data []byte) error {
+	*e = blobEntryJS{}
+	var fields map[string]envelopeString
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil
+	}
+	key := fields["validation_public_key"]
+	if !key.Valid {
+		return nil
+	}
+	e.ValidationPublicKey = key.Value
+	e.Manifest = fields["manifest"].Value
+	return nil
 }
 
 // parseBlob decodes the base64-encoded blob, JSON-unmarshals the inner
@@ -117,6 +133,9 @@ func parseBlob(rawBlob []byte) (*blobJSON, Disposition, error) {
 	}
 	if err := json.Unmarshal(valsRaw, &b.Validators); err != nil {
 		return nil, Invalid, fmt.Errorf("blob validators not array: %w", err)
+	}
+	if b.Validators == nil {
+		return nil, Invalid, errors.New("blob validators not array: null")
 	}
 	if b.Expiration <= b.Effective {
 		return nil, Invalid, fmt.Errorf("blob expiration %d <= effective %d", b.Expiration, b.Effective)
