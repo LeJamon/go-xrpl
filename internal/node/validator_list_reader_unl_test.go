@@ -12,7 +12,7 @@ import (
 func TestListedValidatorsCombinesTrustSources(t *testing.T) {
 	local, publisher, revoked, belowThreshold := [33]byte{0xed, 1}, [33]byte{0xed, 2}, [33]byte{0xed, 3}, [33]byte{0xed, 4}
 	publishers := []validatorlist.PublisherInfo{{Validators: [][33]byte{belowThreshold, publisher, revoked}}}
-	got := projectListedValidators(publishers, [][33]byte{local, publisher, revoked}, func(k [33]byte) bool { return k == revoked })
+	got := projectListedValidators(publishers, [][33]byte{local, publisher, revoked}, [][33]byte{local, publisher})
 	require.Equal(t, []rpctypes.ListedValidator{
 		{MasterKey: local, Trusted: true},
 		{MasterKey: publisher, Trusted: true},
@@ -22,14 +22,16 @@ func TestListedValidatorsCombinesTrustSources(t *testing.T) {
 }
 
 func TestUnlListRPCWithoutPublishers(t *testing.T) {
-	var trusted [][33]byte
-	reader := &validatorListReader{trustedMasterKeys: func() [][33]byte { return trusted }}
+	var listed, trusted [][33]byte
+	reader := &validatorListReader{
+		listedMasterKeys:  func() [][33]byte { return listed },
+		trustedMasterKeys: func() [][33]byte { return trusted },
+	}
 	require.JSONEq(t, `{"unl":null}`, string(validatorListRPCJSON(t, "unl_list", reader)))
 
 	static, local := [33]byte{0xed, 1}, [33]byte{0xed, 2}
-	trusted = [][33]byte{static, local}
-	reader.revokedMasterKey = func(key [33]byte) bool { return key == static }
-	keys := validatorKeysBase58(trusted)
+	listed, trusted = [][33]byte{static, local}, [][33]byte{local}
+	keys := validatorKeysBase58(listed)
 	require.Len(t, keys, 2)
 	want, err := json.Marshal(map[string]any{"unl": []map[string]any{
 		{"pubkey_validator": keys[0], "trusted": false},

@@ -463,9 +463,10 @@ type ServiceContainer struct {
 	// the cleaner, so the wiring in cmd/server translates between the two.
 	LedgerCleanerConfigure func(LedgerCleanerParams) LedgerCleanerStatus
 
-	// UNLBlocked reports whether the node's UNL is blocked (the configured
-	// validator list has expired), driving the rpcEXPIRED_VALIDATOR_LIST
-	// branch of conditionMet (mirrors rippled NetworkOPs::isUNLBlocked).
+	// UNLBlocked reports whether the node's UNL is blocked (the validator
+	// list expired or lost every trusted key), driving the
+	// rpcEXPIRED_VALIDATOR_LIST branch of conditionMet (mirrors rippled
+	// NetworkOPs::isUNLBlocked).
 	// Nil in standalone / RPC-only configurations (no validator list) — the
 	// gate then treats the node as not blocked.
 	UNLBlocked func() bool

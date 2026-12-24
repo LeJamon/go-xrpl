@@ -832,8 +832,8 @@ func (a *Aggregator) handleRevocation(pubKey PublisherKey, asyncDispatch bool) {
 	a.recomputeAndEmitLocked()
 }
 
-// computeValidatorCountsLocked counts, per validator master key, how many
-// publishers with a live (available, effective, unexpired) list carry
+// computeValidatorCountsLocked counts, per unrevoked validator master key, how
+// many publishers with a live (available, effective, unexpired) list carry
 // it. Caller must hold a.mu and filters by threshold afterwards. As a
 // side effect the listed-NodeID snapshot is republished, so IsListed
 // tracks every count recompute (ingest, Tick, trusted-set reads).
@@ -861,6 +861,9 @@ func (a *Aggregator) computeValidatorCountsLocked(now time.Time) map[[33]byte]in
 				continue
 			}
 			seen[k] = struct{}{}
+			if a.validatorManifests != nil && a.validatorManifests.Revoked(k) {
+				continue
+			}
 			counts[k]++
 		}
 	}

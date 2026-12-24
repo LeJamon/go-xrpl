@@ -1,0 +1,102 @@
+package adaptor
+
+import (
+	"testing"
+	"testing/synctest"
+
+	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/manifest"
+	"github.com/stretchr/testify/require"
+)
+
+func validatorsWithRevocable(t *testing.T, others byte) (*manifest.Manifest, []consensus.NodeID, [][33]byte) {
+	t.Helper()
+	revocation := revokedManifest(t, 0x43)
+	masters := make([][33]byte, 1, 1+int(others))
+	masters[0] = revocation.MasterKey()
+	for i := range others {
+		masters = append(masters, [33]byte{0xED, i + 1})
+	}
+	nodes := make([]consensus.NodeID, len(masters))
+	for i, master := range masters {
+		nodes[i] = consensus.CalcNodeID(master)
+	}
+	return revocation, nodes, masters
+}
+
+func TestRevokedValidatorLeavesTrustedSetAtUNLRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		revocation, nodes, masters := validatorsWithRevocable(t, 5)
+		cache := manifest.NewCache()
+		a := New(Config{ValidatorManifests: cache, Validators: nodes, ValidatorMasterKeys: masters})
+		published := 0
+		a.OnTrustSettled(func() { published++ })
+		published = 0
+		refresh := func() {
+			a.RefreshUNLState()
+			synctest.Wait()
+		}
+
+		refresh()
+		require.Zero(t, published, "an unchanged set is not published")
+		require.Equal(t, 5, a.GetQuorum())
+
+		require.Equal(t, manifest.Accepted, cache.ApplyManifest(revocation, manifest.Uncapped))
+		require.True(t, a.IsTrusted(nodes[0]), "trust ends at the next refresh, not at manifest intake")
+		refresh()
+		refresh()
+		require.Equal(t, 1, published)
+
+		require.Equal(t, masters[1:], a.GetTrustedMasterKeys())
+		require.Equal(t, nodes[1:], a.GetTrustedValidators())
+		require.Equal(t, 4, a.GetQuorum())
+		require.False(t, a.IsTrusted(nodes[0]))
+		require.True(t, a.IsListed(nodes[0]))
+		require.Equal(t, masters, a.GetListedMasterKeys())
+		require.False(t, a.IsUNLBlocked())
+	})
+}
+
+func TestRevokedValidatorIsNeverAddedToTrustedSet(t *testing.T) {
+	revocation, nodes, masters := validatorsWithRevocable(t, 5)
+	cache := manifest.NewCache()
+	require.Equal(t, manifest.Accepted, cache.ApplyManifest(revocation, manifest.Uncapped))
+
+	check := func(t *testing.T, a *Adaptor) {
+		t.Helper()
+		trusted, quorum := a.GetTrustedValidatorsAndQuorum()
+		require.ElementsMatch(t, nodes[1:], trusted)
+		require.Equal(t, 4, quorum)
+	}
+	t.Run("at startup", func(t *testing.T) {
+		check(t, New(Config{ValidatorManifests: cache, Validators: nodes, ValidatorMasterKeys: masters}))
+	})
+	t.Run("static reload", func(t *testing.T) {
+		c := &Components{Adaptor: New(Config{ValidatorManifests: cache})}
+		c.ReloadStaticValidators(nodes, masters)
+		check(t, c.Adaptor)
+	})
+	t.Run("publisher update", func(t *testing.T) {
+		c := &Components{Adaptor: New(Config{ValidatorManifests: cache})}
+		c.updatePublisherTrust(nodes, masters)
+		check(t, c.Adaptor)
+	})
+}
+
+func TestUNLIsBlockedWhileEveryValidatorIsRevoked(t *testing.T) {
+	revocation, nodes, masters := validatorsWithRevocable(t, 0)
+	cache := manifest.NewCache()
+	a := New(Config{ValidatorManifests: cache, Validators: nodes, ValidatorMasterKeys: masters})
+	a.SetOperatingMode(consensus.OpModeFull)
+	require.False(t, a.IsUNLBlocked())
+
+	require.Equal(t, manifest.Accepted, cache.ApplyManifest(revocation, manifest.Uncapped))
+	a.SetTrustedValidators(nodes, masters)
+	require.True(t, a.IsUNLBlocked())
+	require.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
+	require.True(t, New(Config{ValidatorManifests: cache, Validators: nodes, ValidatorMasterKeys: masters}).IsUNLBlocked())
+
+	replacement := [33]byte{0xED, 0x01}
+	a.SetTrustedValidators([]consensus.NodeID{consensus.CalcNodeID(replacement)}, [][33]byte{replacement})
+	require.False(t, a.IsUNLBlocked())
+}

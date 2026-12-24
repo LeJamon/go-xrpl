@@ -3,6 +3,7 @@ package adaptor
 import (
 	"bytes"
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -11,6 +12,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/version"
@@ -104,10 +106,16 @@ func (a *Adaptor) IsTrusted(node consensus.NodeID) bool {
 	return ok
 }
 
-// IsListed implements consensus.ListedOracle: whether node appears in at
-// least one live publisher list without (necessarily) being trusted.
+// IsListed implements consensus.ListedOracle: a configured or
+// publisher-listed validator, trusted or not.
 func (a *Adaptor) IsListed(node consensus.NodeID) bool {
-	return a.listedFn != nil && a.listedFn(node)
+	if a.listedFn != nil && a.listedFn(node) {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.listedSet[node]
+	return ok
 }
 
 // RelayUntrustedValidations implements consensus.ValidationRelayPolicy:
@@ -211,7 +219,15 @@ func (a *Adaptor) GetTrustedMasterKeys() [][33]byte {
 	return result
 }
 
+// GetListedMasterKeys returns the UNL master keys, revoked ones included.
+func (a *Adaptor) GetListedMasterKeys() [][33]byte {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.listedMasterKeys)
+}
+
 // SetTrustedValidators atomically replaces the operator-trusted validator set.
+// Validators whose master key is revoked stay listed but are not trusted.
 //
 // validators and masterKeys are index-aligned and MUST be the same length; a
 // mismatch is logged at WARN and the longer slice truncated (defensive only).
@@ -228,20 +244,60 @@ func (a *Adaptor) SetTrustedValidators(validators []consensus.NodeID, masterKeys
 		masterKeys = masterKeys[:n]
 	}
 
-	vCopy := make([]consensus.NodeID, len(validators))
-	copy(vCopy, validators)
-	newSet := make(map[consensus.NodeID]struct{}, len(validators))
-	for _, v := range validators {
-		newSet[v] = struct{}{}
-	}
-	var mkCopy [][33]byte
-	if len(masterKeys) > 0 {
-		mkCopy = make([][33]byte, len(masterKeys))
-		copy(mkCopy, masterKeys)
-	}
-
 	a.trustTransitionMu.Lock()
 	defer a.trustTransitionMu.Unlock()
+
+	a.mu.Lock()
+	a.listedValidators = slices.Clone(validators)
+	a.listedSet = nodeSet(validators)
+	a.listedMasterKeys = slices.Clone(masterKeys)
+	a.mu.Unlock()
+	a.publishTrustLocked(withoutRevoked(a.validatorManifests, validators, masterKeys))
+}
+
+// dropRevokedValidators republishes the trusted set when a revocation shrinks it.
+func (a *Adaptor) dropRevokedValidators() {
+	a.trustTransitionMu.Lock()
+	defer a.trustTransitionMu.Unlock()
+
+	a.mu.Lock()
+	validators, masterKeys, trusted := a.listedValidators, a.listedMasterKeys, len(a.trustedMasterKeys)
+	a.mu.Unlock()
+	validators, masterKeys = withoutRevoked(a.validatorManifests, validators, masterKeys)
+	// A revocation is final, so an equal count means an equal set.
+	if len(masterKeys) != trusted {
+		a.publishTrustLocked(validators, masterKeys)
+	}
+}
+
+// withoutRevoked copies the index-aligned slices without the revoked keys.
+func withoutRevoked(manifests *manifest.Cache, validators []consensus.NodeID, masterKeys [][33]byte) ([]consensus.NodeID, [][33]byte) {
+	if manifests == nil || len(masterKeys) != len(validators) {
+		return slices.Clone(validators), slices.Clone(masterKeys)
+	}
+	kept := make([]consensus.NodeID, 0, len(validators))
+	keptMasterKeys := make([][33]byte, 0, len(masterKeys))
+	for i, masterKey := range masterKeys {
+		if manifests.Revoked(masterKey) {
+			continue
+		}
+		kept = append(kept, validators[i])
+		keptMasterKeys = append(keptMasterKeys, masterKey)
+	}
+	return kept, keptMasterKeys
+}
+
+func nodeSet(nodes []consensus.NodeID) map[consensus.NodeID]struct{} {
+	set := make(map[consensus.NodeID]struct{}, len(nodes))
+	for _, n := range nodes {
+		set[n] = struct{}{}
+	}
+	return set
+}
+
+// publishTrustLocked takes ownership of its inputs. Caller holds trustTransitionMu.
+func (a *Adaptor) publishTrustLocked(validators []consensus.NodeID, masterKeys [][33]byte) {
+	newSet := nodeSet(validators)
 
 	a.trustUpdateMu.Lock()
 	a.trustTransitioning.Store(true)
@@ -254,15 +310,16 @@ func (a *Adaptor) SetTrustedValidators(validators []consensus.NodeID, masterKeys
 	}()
 
 	negUNL := a.GetNegativeUNL()
-	quorum := quorumForTrustedSet(newSet, len(vCopy), negUNL)
+	quorum := quorumForTrustedSet(newSet, len(validators), negUNL)
 	if a.publisherQuorumUnavailable() {
 		quorum = math.MaxInt
 	}
 
 	a.mu.Lock()
-	a.trustedValidators = vCopy
+	a.trustedValidators = validators
 	a.trustedSet = newSet
-	a.trustedMasterKeys = mkCopy
+	a.trustedMasterKeys = masterKeys
+	a.unlRevoked.Store(len(a.listedMasterKeys) > 0 && len(masterKeys) == 0)
 	onTrustChanged := a.onTrustChanged
 	onTrustSettled := a.onTrustSettled
 	a.mu.Unlock()
@@ -271,7 +328,7 @@ func (a *Adaptor) SetTrustedValidators(validators []consensus.NodeID, masterKeys
 	// unlocked read is safe (trustedVotes has its own mutex). Called after
 	// releasing a.mu to avoid lock nesting.
 	if a.trustedVotes != nil {
-		a.trustedVotes.trustChanged(vCopy)
+		a.trustedVotes.trustChanged(validators)
 	}
 	if a.IsUNLBlocked() && a.GetOperatingMode() > consensus.OpModeConnected {
 		a.SetOperatingMode(consensus.OpModeConnected)
@@ -284,7 +341,7 @@ func (a *Adaptor) SetTrustedValidators(validators []consensus.NodeID, masterKeys
 	a.trustUpdateMu.Unlock()
 	trustLocked = false
 	if onTrustChanged != nil {
-		onTrustChanged(vCopy, quorum)
+		onTrustChanged(validators, quorum)
 	}
 	// The tracker callback is intentionally run while the transition gate is
 	// closed. Recheck once the matching snapshot is installed and the gate is
@@ -627,29 +684,26 @@ func (a *Adaptor) IsStandalone() bool {
 	return a.ledgerService.IsStandalone()
 }
 
-// IsUNLBlocked reports the validator-list UNL lock-down. Always false when
-// no publisher lists are configured.
+// IsUNLBlocked reports the UNL lock-down: an expired publisher list, or no
+// listed validator left to trust.
 func (a *Adaptor) IsUNLBlocked() bool {
-	if a.unlBlocked == nil {
-		return false
-	}
-	return a.unlBlocked()
+	return a.unlRevoked.Load() || (a.unlBlocked != nil && a.unlBlocked())
 }
 
-// RefreshUNLState kicks off a live re-evaluation of the aggregator's trust
-// view (promote rotations, latch/clear the lock-down flag) so the consensus
-// bow-out reacts to an expiring list within a round or two instead of only on
-// the standalone refresh tick. No-op without publisher lists.
+// RefreshUNLState kicks off a live re-evaluation of the trust view (promote
+// rotations, latch/clear the lock-down flag, drop revoked validators) so the
+// consensus bow-out reacts to an expiring list within a round or two instead
+// of only on the standalone refresh tick.
 func (a *Adaptor) RefreshUNLState() {
-	if a.refreshUNL == nil {
-		return
-	}
 	if !a.refreshInFlight.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
 		defer a.refreshInFlight.Store(false)
-		a.refreshUNL()
+		if a.refreshUNL != nil {
+			a.refreshUNL()
+		}
+		a.dropRevokedValidators()
 	}()
 }
 

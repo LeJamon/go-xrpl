@@ -591,8 +591,7 @@ func NewFromConfig(
 		manifests:             validatorManifests,
 		overlay:               overlay,
 		manifestClassify: func(master [33]byte) manifest.ManifestRateLimitCapPolicy {
-			nodeID := consensus.CalcNodeID(master)
-			if adaptor.IsTrusted(nodeID) || adaptor.IsListed(nodeID) {
+			if adaptor.IsListed(consensus.CalcNodeID(master)) {
 				return manifest.Uncapped
 			}
 			return manifest.Capped

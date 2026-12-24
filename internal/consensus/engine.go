@@ -512,13 +512,12 @@ type trustOracle interface {
 	IsStandalone() bool
 
 	// IsUNLBlocked reports the validator-list lock-down: a configured
-	// publisher list expired or the trusted union went empty. Adaptors
-	// without publisher lists return false.
+	// publisher list expired or no listed validator is left to trust.
 	IsUNLBlocked() bool
 
 	// RefreshUNLState re-evaluates the validator-list trust view against the
-	// live clock so IsUNLBlocked reflects an expired list this round. Called
-	// once per round-start; no-op for adaptors without publisher lists.
+	// live clock and the revoked master keys so the trusted set and
+	// IsUNLBlocked reflect both this round. Called once per round-start.
 	RefreshUNLState()
 
 	// GetCookie returns the validator's per-boot sfCookie value.

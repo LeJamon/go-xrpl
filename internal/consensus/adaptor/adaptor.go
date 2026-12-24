@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -56,7 +57,7 @@ type Adaptor struct {
 	// trust set and installing its matching tracker snapshot.
 	trustTransitioning atomic.Bool
 
-	// mu protects trustedValidators / trustedSet / trustedMasterKeys /
+	// mu protects the trusted* and listed* fields and
 	// operatingMode. Plain Mutex: these are mutated rarely and read
 	// a few times per round, so RWMutex isn't justified.
 	mu sync.Mutex
@@ -73,6 +74,12 @@ type Adaptor struct {
 	// trustedValidators; empty when the UNL was supplied as raw NodeIDs
 	// (some tests). Required for NegativeUNL voting.
 	trustedMasterKeys [][33]byte
+	// listed* hold the last UNL set, revoked master keys included.
+	listedValidators []consensus.NodeID
+	listedSet        map[consensus.NodeID]struct{}
+	listedMasterKeys [][33]byte
+	// unlRevoked is atomic because SetOperatingMode reads it under mu.
+	unlRevoked atomic.Bool
 
 	operatingMode consensus.OperatingMode
 	onModeChange  func(consensus.OperatingMode)
@@ -393,7 +400,7 @@ type Config struct {
 	RelayProposals RelayProposalsPolicy
 
 	// Validator-list hooks, all nil when no publisher lists are configured.
-	// UNLBlocked reports the UNL lock-down (nil: never blocked).
+	// UNLBlocked reports the publisher-list lock-down (nil: never blocked).
 	UNLBlocked func() bool
 	// QuorumUnavailable reports that publisher availability makes a safe
 	// validation quorum unachievable (nil: never).
@@ -458,10 +465,11 @@ func New(cfg Config) *Adaptor {
 		sender = &noopSender{}
 	}
 
-	trustedSet := make(map[consensus.NodeID]struct{}, len(cfg.Validators))
-	for _, v := range cfg.Validators {
-		trustedSet[v] = struct{}{}
+	var listedMasterKeys [][33]byte
+	if len(cfg.ValidatorMasterKeys) == len(cfg.Validators) {
+		listedMasterKeys = slices.Clone(cfg.ValidatorMasterKeys)
 	}
+	trustedValidators, trustedMasterKeys := withoutRevoked(cfg.ValidatorManifests, cfg.Validators, listedMasterKeys)
 
 	cookie := generateCookie()
 
@@ -472,7 +480,7 @@ func New(cfg Config) *Adaptor {
 	// recordVotes accepts validations from round one. Re-call
 	// trustChanged whenever the trusted set mutates at runtime.
 	trustedVotes := newTrustedVotes()
-	trustedVotes.trustChanged(cfg.Validators)
+	trustedVotes.trustChanged(trustedValidators)
 
 	feeVote := cfg.FeeVote
 	defaults := defaultFeeVote()
@@ -502,12 +510,7 @@ func New(cfg Config) *Adaptor {
 	// master keys (needed for the local-participation check and the emitted
 	// UNLModify tx). nil otherwise — GenerateNegativeUNLPseudoTx returns no votes.
 	var negUNLVoter *negativeunlvote.Voter
-	var trustedMasterKeys [][33]byte
-	if len(cfg.ValidatorMasterKeys) == len(cfg.Validators) && len(cfg.ValidatorMasterKeys) > 0 {
-		trustedMasterKeys = make([][33]byte, len(cfg.ValidatorMasterKeys))
-		copy(trustedMasterKeys, cfg.ValidatorMasterKeys)
-	}
-	if cfg.Identity != nil && len(trustedMasterKeys) > 0 {
+	if cfg.Identity != nil && len(listedMasterKeys) > 0 {
 		negUNLVoter = negativeunlvote.NewVoter(cfg.Identity.NodeID)
 	}
 	a := &Adaptor{
@@ -515,9 +518,12 @@ func New(cfg Config) *Adaptor {
 		sender:             sender,
 		identity:           cfg.Identity,
 		validatorManifests: cfg.ValidatorManifests,
-		trustedValidators:  cfg.Validators,
-		trustedSet:         trustedSet,
+		trustedValidators:  trustedValidators,
+		trustedSet:         nodeSet(trustedValidators),
 		trustedMasterKeys:  trustedMasterKeys,
+		listedValidators:   slices.Clone(cfg.Validators),
+		listedSet:          nodeSet(cfg.Validators),
+		listedMasterKeys:   listedMasterKeys,
 		operatingMode:      consensus.OpModeDisconnected,
 		stateAcct:          newStateAccounting(consensus.OpModeDisconnected, time.Now),
 		negUNLVoter:        negUNLVoter,
@@ -541,6 +547,7 @@ func New(cfg Config) *Adaptor {
 		logger:             logger,
 		acceptWorker:       newLedgerAcceptWorker(),
 	}
+	a.unlRevoked.Store(len(listedMasterKeys) > 0 && len(trustedMasterKeys) == 0)
 	if cfg.LedgerService != nil {
 		cfg.LedgerService.SetValidatedLedgerAgeClock(a.Now)
 		cfg.LedgerService.SetOnValidatedLedger(a.onValidatedLedger)

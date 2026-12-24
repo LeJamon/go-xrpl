@@ -18,7 +18,8 @@ var _ rpctypes.ValidatorListReader = (*validatorListReader)(nil)
 type validatorListReader struct {
 	agg               *validatorlist.Aggregator
 	trustedMasterKeys func() [][33]byte
-	revokedMasterKey  func([33]byte) bool
+	listedMasterKeys  func() [][33]byte
+	unlBlocked        func() bool
 }
 
 func (r *validatorListReader) HasConfiguredPublishers() bool {
@@ -43,7 +44,7 @@ func (r *validatorListReader) Threshold() int {
 }
 
 func (r *validatorListReader) IsUNLBlocked() bool {
-	return r != nil && r.agg != nil && r.agg.IsUNLBlocked()
+	return r != nil && r.unlBlocked != nil && r.unlBlocked()
 }
 
 func (r *validatorListReader) Publishers() []rpctypes.ValidatorListPublisherInfo {
@@ -71,14 +72,16 @@ func (r *validatorListReader) TrustedMasterKeys() [][33]byte {
 }
 
 // ListedValidators returns the union of every publisher-listed key and every
-// key in the effective trusted set, each tagged with current trust membership.
-// The latter includes static and local validators, matching rippled's
-// keyListings_ entries used by unl_list when no publisher list is configured.
+// static and local key, each tagged with current trust membership. A revoked
+// key stays listed and is not trusted, matching rippled's keyListings_.
 func (r *validatorListReader) ListedValidators() []rpctypes.ListedValidator {
 	if r == nil {
 		return nil
 	}
-	var trustedMasters [][33]byte
+	var listedMasters, trustedMasters [][33]byte
+	if r.listedMasterKeys != nil {
+		listedMasters = r.listedMasterKeys()
+	}
 	if r.trustedMasterKeys != nil {
 		trustedMasters = r.trustedMasterKeys()
 	}
@@ -86,22 +89,24 @@ func (r *validatorListReader) ListedValidators() []rpctypes.ListedValidator {
 	if r.agg != nil {
 		publishers = r.agg.PublisherSnapshot()
 	}
-	return projectListedValidators(publishers, trustedMasters, r.revokedMasterKey)
+	return projectListedValidators(publishers, listedMasters, trustedMasters)
 }
 
 func projectListedValidators(
 	publishers []validatorlist.PublisherInfo,
-	trustedMasters [][33]byte,
-	revokedMasterKey func([33]byte) bool,
+	listedMasters, trustedMasters [][33]byte,
 ) []rpctypes.ListedValidator {
-	listed := make(map[[33]byte]bool, len(trustedMasters))
+	listed := make(map[[33]byte]bool, len(listedMasters))
 	for _, publisher := range publishers {
 		for _, key := range publisher.Validators {
 			listed[key] = false
 		}
 	}
+	for _, key := range listedMasters {
+		listed[key] = false
+	}
 	for _, key := range trustedMasters {
-		listed[key] = revokedMasterKey == nil || !revokedMasterKey(key)
+		listed[key] = true
 	}
 
 	if len(listed) == 0 {
