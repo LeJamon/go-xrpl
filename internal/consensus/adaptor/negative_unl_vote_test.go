@@ -84,6 +84,10 @@ func (s *stubHistorian) PreferredFromValidations(minSeq uint32) (consensus.Ledge
 	return s.preferredID, s.preferredSeq, s.preferredOK
 }
 
+func (s *stubHistorian) ParentOf(consensus.LedgerID, uint32) consensus.LedgerID {
+	return consensus.LedgerID{}
+}
+
 func (s *stubHistorian) SetSeqToKeep(low, high uint32) {
 	s.keepLow, s.keepHigh = low, high
 }

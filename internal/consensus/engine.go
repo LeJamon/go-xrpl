@@ -167,6 +167,9 @@ type ValidationHistorian interface {
 	GetPreferred(largestIssued uint32) (LedgerID, uint32, bool)
 	PreferredFromValidations(minSeq uint32) (LedgerID, uint32, bool)
 
+	// ParentOf returns a ledger's parent from the ancestry of the trusted tips, zero when unknown.
+	ParentOf(ledgerID LedgerID, seq uint32) LedgerID
+
 	// SetSeqToKeep pins the validation range [low, high) against expiry so
 	// the negative-UNL vote's flag-ledger scan window survives a
 	// fast-advancing retention floor.

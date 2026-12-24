@@ -283,6 +283,10 @@ func (a *Adaptor) resolvePreferredVsCurrent(prefID consensus.LedgerID, prefSeq u
 	ourLCL := ledger.ID()
 	ourSeq := ledger.Seq()
 	if prefSeq == ourSeq+1 {
+		if a.validationHistorian.ParentOf(prefID, prefSeq) == ourLCL {
+			return ourLCL, ourSeq
+		}
+		// No tip ancestry when the trie is off or still loading.
 		if l, err := a.GetLedger(prefID); err == nil && l != nil && l.ParentID() == ourLCL {
 			return ourLCL, ourSeq
 		}

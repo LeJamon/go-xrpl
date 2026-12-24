@@ -550,6 +550,10 @@ func (e *Engine) validationPreferredForLedgerLocked(ledger consensus.Ledger) (co
 		return ourID, true
 	}
 	if seq == ourSeq+1 {
+		if e.validationTracker.ParentOf(id, seq) == ourID {
+			return ourID, true
+		}
+		// No tip ancestry when the trie is off or still loading.
 		if l, err := e.adaptor.GetLedger(id); err == nil && l != nil && l.ParentID() == ourID {
 			return ourID, true
 		}

@@ -1155,6 +1155,27 @@ func (vt *ValidationTracker) acquiringMajorityLocked() (consensus.LedgerID, uint
 	return bestKey.id, bestKey.seq, true
 }
 
+// ParentOf returns a ledger's parent from the ancestry of the trusted tips, zero when unknown.
+func (vt *ValidationTracker) ParentOf(ledgerID consensus.LedgerID, seq uint32) consensus.LedgerID {
+	if seq == 0 {
+		return consensus.LedgerID{}
+	}
+	vt.mu.RLock()
+	defer vt.mu.RUnlock()
+	var parent consensus.LedgerID
+	safeTrieCall("ParentOf", func() {
+		for _, tip := range vt.trieTips {
+			if tip.Ancestor(seq) != ledgerID {
+				continue
+			}
+			if parent = tip.Ancestor(seq - 1); parent != (consensus.LedgerID{}) {
+				return
+			}
+		}
+	})
+	return parent
+}
+
 // proposersValidated returns the count of trusted validators whose
 // MOST RECENT (highest-seq) full validation points at ledgerID. This
 // is the peer-pressure signal rippled uses in shouldCloseLedger via
