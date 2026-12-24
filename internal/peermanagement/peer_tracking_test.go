@@ -202,3 +202,70 @@ func TestOverlay_PeersJSON_TrackField(t *testing.T) {
 		})
 	}
 }
+
+func TestOutboundPeerOffTheNetworkIsDropped(t *testing.T) {
+	diverge := func(p *Peer) { p.CheckTracking(1_000, 2_000) }
+	converge := func(p *Peer) { p.CheckTracking(2_000, 2_000) }
+	backdate := func(age time.Duration) func(*Peer) {
+		return func(p *Peer) { p.trackingSince = p.trackingSince.Add(-age) }
+	}
+	for _, tc := range []struct {
+		name    string
+		inbound bool
+		steps   []func(*Peer)
+		after   time.Duration
+		dropped bool
+	}{
+		{name: "unknown within the limit", after: 599 * time.Second},
+		{name: "unknown too long", after: 601 * time.Second, dropped: true},
+		{name: "diverged within the limit", steps: []func(*Peer){diverge}, after: 299 * time.Second},
+		{name: "diverged too long", steps: []func(*Peer){diverge}, after: 301 * time.Second, dropped: true},
+		{name: "still diverged", steps: []func(*Peer){diverge, backdate(200 * time.Second), diverge}, after: 101 * time.Second, dropped: true},
+		{name: "diverged after a long unknown", steps: []func(*Peer){backdate(500 * time.Second), diverge}, after: 299 * time.Second},
+		{name: "diverged again", steps: []func(*Peer){diverge, backdate(200 * time.Second), converge, diverge}, after: 101 * time.Second},
+		{name: "converged", steps: []func(*Peer){converge}, after: time.Hour},
+		{name: "inbound unknown", inbound: true, after: time.Hour},
+		{name: "inbound diverged", inbound: true, steps: []func(*Peer){diverge}, after: time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, tc.inbound, nil, nil)
+			for _, step := range tc.steps {
+				step(p)
+			}
+			err := p.runPingTick(time.Now().Add(tc.after))
+			if tc.dropped {
+				require.ErrorIs(t, err, ErrPeerNotUseful)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestDroppedUselessPeerIsMarkedFailed(t *testing.T) {
+	requirePeerTLSSupported(t)
+	remote := startBootstrapTestOverlay(t)
+	o := newLifecycleTestOverlay(t, WithTrackingTimeouts(time.Minute, 3*time.Minute))
+	o.ctx = t.Context()
+	address := remote.ListenAddr()
+	require.NoError(t, o.Connect(address))
+	require.Len(t, o.peers, 1)
+	var peer *Peer
+	for _, connected := range o.peers {
+		peer = connected
+	}
+
+	now := time.Now()
+	require.ErrorIs(t, peer.runPingTick(now.Add(2*time.Minute)), ErrPeerNotUseful)
+	peer.CheckTracking(1_000, 2_000)
+	err := peer.runPingTick(now.Add(4 * time.Minute))
+	require.ErrorIs(t, err, ErrPeerNotUseful)
+
+	peer.outbound.fatal <- err
+	o.peerWG.Wait()
+
+	entries := o.discovery.bootCache.Endpoints(0)
+	require.Len(t, entries, 1)
+	assert.Equal(t, address, entries[0].Address)
+	assert.Equal(t, 1, entries[0].FailCount)
+}
