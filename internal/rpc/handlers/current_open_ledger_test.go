@@ -332,6 +332,11 @@ func TestClosedLedgerQueriesBehindValidatedLedger(t *testing.T) {
 		require.Nil(t, rpcErr)
 		require.NotNil(t, view)
 		require.Equal(t, closedHash, meta.hash)
+
+		response, rpcErr = (&LedgerMethod{}).Handle(ctx, json.RawMessage(`{"ledger_index":`+strconv.FormatUint(uint64(closed.Sequence()), 10)+`}`))
+		require.Nil(t, response)
+		require.NotNil(t, rpcErr)
+		require.Equal(t, "lgrNotFound", rpcErr.ErrorString)
 	}
 }
 
@@ -385,6 +390,7 @@ func TestLedgerSelectorQueriesBehindValidatedLedger(t *testing.T) {
 	requireLedger(`"ledger_index":`+numeric, "", 2)
 
 	storeLedgerForTest(t, svc, canonical)
+	requireLedger(`"ledger_index":`+numeric, canonicalHash, 1)
 	requireLedger(`"ledger_hash":"`+canonicalHash+`"`, canonicalHash, 1)
 	requireLedger(`"ledger_index":"current"`, "", 2)
 	requireLedger(`"ledger_index":"validated"`, tipHash, 1)

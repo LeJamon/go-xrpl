@@ -1038,6 +1038,36 @@ func TestAdaptorBuildLedger(t *testing.T) {
 	assert.Equal(t, lcl.Seq()+1, built.Seq())
 }
 
+func TestAdaptorBuildLedgerReturnsLocalLedgerBelowValidatedTip(t *testing.T) {
+	a, svc := newTestAdaptorWithService(t)
+	lcl, err := a.GetLastClosedLedger()
+	require.NoError(t, err)
+	txSet, err := a.BuildTxSet(nil)
+	require.NoError(t, err)
+
+	tip := svc.GetClosedLedger()
+	for range 2 {
+		tip, err = ledger.NewOpen(tip, tip.CloseTime().Add(time.Second))
+		require.NoError(t, err)
+		require.NoError(t, tip.Close(tip.CloseTime(), 0))
+	}
+	stateMap, err := tip.StateMapSnapshot()
+	require.NoError(t, err)
+	txMap, err := tip.TxMapSnapshot()
+	require.NoError(t, err)
+	h := tip.Header()
+	require.NoError(t, svc.StoreLedgerWithState(t.Context(), &h, stateMap, txMap))
+	svc.PromoteStoredValidatedLedgerAt(tip.Sequence(), tip.Hash(), tip.CloseTime())
+	require.Equal(t, tip.Hash(), svc.GetValidatedLedger().Hash())
+
+	built, err := a.BuildLedger(t.Context(), lcl, txSet, lcl.CloseTime().Add(time.Minute), true, nil)
+	require.NoError(t, err)
+	require.Equal(t, lcl.Seq()+1, built.Seq())
+	require.Equal(t, lcl.ID(), built.ParentID())
+	require.NotEqual(t, consensus.LedgerID(tip.ParentHash()), built.ID())
+	require.Equal(t, consensus.LedgerID(svc.GetClosedLedger().Hash()), built.ID())
+}
+
 func TestAdaptorBuildLedgerPropagatesCancellation(t *testing.T) {
 	a := newTestAdaptor(t)
 	lcl, err := a.GetLastClosedLedger()

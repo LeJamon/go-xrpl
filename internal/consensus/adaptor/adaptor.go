@@ -870,7 +870,7 @@ func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSe
 		return nil, err
 	}
 
-	l, err := a.ledgerService.GetLedgerBySequence(seq)
+	l, err := a.ledgerService.AdoptedLedgerBySequence(seq)
 	if err != nil {
 		return nil, err
 	}

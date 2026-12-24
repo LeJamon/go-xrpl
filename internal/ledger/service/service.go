@@ -1745,6 +1745,22 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 	if err != nil {
 		return nil, err
 	}
+	if validated := s.GetValidatedLedger(); validated != nil && seq <= validated.Sequence() {
+		if seq == validated.Sequence() {
+			return validated, nil
+		}
+		canonical, ok, err := validated.HashOfSeqContext(ctx, seq)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err == nil && ok && (!complete || hash != canonical) {
+			l, err := s.getLedgerByHash(ctx, canonical)
+			if open != nil && errors.Is(err, svcerr.ErrLedgerNotFound) {
+				return open, nil
+			}
+			return l, err
+		}
+	}
 	if history != nil && (!complete || history.Hash() == hash) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
