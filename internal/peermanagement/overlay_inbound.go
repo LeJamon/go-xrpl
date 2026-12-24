@@ -253,7 +253,7 @@ func (o *Overlay) handleInbound(ctx context.Context, conn net.Conn) {
 	defer func() {
 		if !added {
 			o.releasePeerKey(peer)
-			o.releaseInboundIP(endpoint.Host)
+			o.releaseConnectedIP(endpoint.Host)
 		}
 	}()
 	if err := peer.AcceptConnection(conn); err != nil {
