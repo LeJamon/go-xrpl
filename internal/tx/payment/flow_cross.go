@@ -281,12 +281,17 @@ func FlowCross(
 		}
 	}
 
+	// A successful flow already removed these offers in its own sandbox.
+	removableOffers := result.RemovableOffers
+	if result.Result == ter.TesSUCCESS {
+		removableOffers = nil
+	}
 	return FlowCrossResult{
 		TakerGot:        result.Out,
 		TakerPaid:       takerPaidGross,
 		TakerPaidNet:    takerPaidNet,
 		Sandbox:         sandbox,
-		RemovableOffers: result.RemovableOffers,
+		RemovableOffers: removableOffers,
 		Result:          result.Result,
 	}
 }

@@ -233,14 +233,7 @@ func (o *OfferCreate) takerCross(
 		return crossOutcome{terminated: true, result: result, applyMain: false}
 	}
 
-	// Remove unfunded/self-crossed offers marked during crossing BEFORE reading
-	// the taker's post-cross funds. rippled deletes result.removableOffers from
-	// both sandboxes (CreateOffer.cpp:419-426) ahead of the accountFunds
-	// exhaustion check (431-441): deleting the taker's own stale offer releases
-	// its reserve and changes liquid XRP, so the funds read must observe the
-	// post-deletion state. Deleting into the crossing sandbox (propagated to sb
-	// when applied) plus sbCancel keeps both sandboxes clean regardless of which
-	// one is ultimately applied.
+	// A flow that crossed nothing reports the stale offers it found.
 	if crossResult.Sandbox != nil {
 		if err := removeRemovableOffers(crossResult.Sandbox, sbCancel, crossResult.RemovableOffers); err != nil {
 			return crossOutcome{terminated: true, result: cleanupResult(err), applyMain: false}
@@ -447,17 +440,8 @@ func offerDisallowUnfunded(amount tx.Amount, account [20]byte) bool {
 	return err != nil || account != mptutil.Issuer(id)
 }
 
-// removeRemovableOffers deletes the offers FlowCross groomed away. The full set
-// (offers the cross consumed to zero / drained / found stale) is erased from the
-// crossing sandbox so the applied book matches the post-cross state. Only the
-// perm subset — offers that were already unfunded/tiny/bad/frozen/expired/
-// self-crossed/unauthorized in the pristine view — is erased from the cancel
-// sandbox, mirroring rippled where flowCross erases result.removableOffers (the
-// perm-only set the engine returns) into both psb and psbCancel: a "became
-// unfunded/tiny" offer is deleted only in the crossing sandbox and is rolled
-// back when a FillOrKill/IoC kill applies the cancel sandbox.
-//
-// Reference: rippled CreateOffer.cpp lines 419-426; StrandFlow.h removableOffers.
+// removeRemovableOffers erases the offers a failed flow reported from both
+// sandboxes, so they stay removed whichever one is applied.
 func removeRemovableOffers(sb, sbCancel *payment.PaymentSandbox, removable map[[32]byte]bool) error {
 	for _, offerKey := range state.SortedLedgerKeys(removable) {
 		if err := payment.DeleteOfferAtomically(sb, offerKey); err != nil {
