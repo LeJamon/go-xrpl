@@ -166,3 +166,42 @@ func TestSendEndpointsCarriesOneAddressPerHost(t *testing.T) {
 	o.sendEndpoints()
 	assert.Len(t, queuedEndpoints(t, recipient), 2)
 }
+
+func TestSendEndpointsAnnouncesOurListeningPort(t *testing.T) {
+	const listen = "0.0.0.0:51234"
+	for _, tc := range []struct {
+		name string
+		opts []Option
+		want map[string]uint32
+	}{
+		{"accepts inbound", []Option{WithListenAddr(listen)}, map[string]uint32{"[::]:51234": 0}},
+		{"public IP configured", []Option{WithListenAddr(listen), WithPublicIP(net.ParseIP("198.51.100.9"))}, map[string]uint32{"[::]:51234": 0}},
+		{"private", []Option{WithListenAddr(listen), WithPrivateMode(true)}, map[string]uint32{}},
+		{"no inbound slots", []Option{WithListenAddr(listen), WithMaxInbound(0)}, map[string]uint32{}},
+		{"no peer port", nil, map[string]uint32{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(10_000, 0)
+			o := newHandoutOverlay(t, &now, tc.opts...)
+			recipient := addHandoutPeer(t, o, 1, "203.0.113.1")
+			o.sendEndpoints()
+			assert.Equal(t, tc.want, queuedEndpoints(t, recipient))
+		})
+	}
+}
+
+func TestAnnouncedPortIsStoredWithTheSocketAddress(t *testing.T) {
+	now := time.Unix(10_000, 0)
+	sender := newHandoutOverlay(t, &now, WithListenAddr(":51234"))
+	link := addHandoutPeer(t, sender, 1, "203.0.113.1")
+	sender.sendEndpoints()
+
+	receiver := newHandoutOverlay(t, &now)
+	from := addHandoutPeer(t, receiver, 1, "198.51.100.9")
+	for address, hops := range queuedEndpoints(t, link) {
+		announceEndpoints(t, receiver, from, message.Endpointv2{Endpoint: address, Hops: hops})
+	}
+
+	assert.Equal(t, []string{"198.51.100.9:51234"}, receiver.collectRedirectEndpoints(nil))
+	assert.Zero(t, from.BadDataCount())
+}

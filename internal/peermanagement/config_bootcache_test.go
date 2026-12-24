@@ -2,7 +2,6 @@ package peermanagement
 
 import (
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,11 +16,10 @@ import (
 // TestPrivateMode_SuppressesSelfGossip pins finding 6: peer_private must
 // stop the overlay from advertising its own address in TMEndpoints gossip.
 func TestPrivateMode_SuppressesSelfGossip(t *testing.T) {
-	cfg := Config{PublicIP: net.ParseIP("198.51.100.5"), ListenAddr: ":51235"}
-	o := &Overlay{cfg: cfg}
+	o := &Overlay{cfg: Config{MaxInbound: 1, ListenAddr: ":51235"}}
 
 	_, ok := o.localEndpointForGossip()
-	assert.True(t, ok, "non-private node with PublicIP+ListenAddr advertises itself")
+	assert.True(t, ok, "non-private node with an inbound slot advertises itself")
 
 	o.cfg.PrivateMode = true
 	_, ok = o.localEndpointForGossip()

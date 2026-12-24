@@ -623,7 +623,7 @@ func TestHandleGetObjectsMessage_DropsReplyWithoutOutstandingRequest(t *testing.
 
 // TestSendEndpoints_NoSelfNoDiscovered_DoesNotEmit pins the
 // rippled-faithful "don't gossip an empty handout" rule. When we have
-// neither a self-entry (PublicIP/ListenAddr missing) nor any
+// neither a self-entry (no listening port) nor any
 // discovered endpoints, the per-peer build returns an empty list and
 // the per-peer Send is skipped. Without this guard a fresh node with
 // no peer-finder seed would broadcast TMEndpoints{version=2,

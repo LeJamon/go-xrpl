@@ -40,14 +40,7 @@ const endpointsBroadcastMaxEntries = 32
 // buildEndpointsForPeers, which excludes the slot's own address).
 //
 // We synthesize the handout from two sources:
-//   - hops=0 self-entry: our (PublicIP, ListenAddr-port) when both are
-//     configured. rippled emits this from PeerFinder's wantIncoming
-//     branch (Logic.h:654-669) using an unspecified address that the
-//     receiver overwrites with the socket remote — that fallback
-//     works because the peer wire records the source address on
-//     receive. We emit the explicit value when we have it, matching
-//     the post-PublicIP-known path the same comment block describes
-//     as "the correct solution";
+//   - hops=0 self-entry: our listening port, when we accept inbound peers.
 //   - hops≥1 peers: addresses heard in TMEndpoints within livecacheTTL.
 //
 // Per-peer caps + recipient exclusion are applied before encoding so
@@ -101,31 +94,13 @@ func (o *Overlay) sendEndpoints() {
 	}
 }
 
-// localEndpointForGossip returns the (host, port) string we should
-// advertise as ourselves at hops=0, when we have both. Returns ok=false
-// when either piece is missing — rippled relies on PeerFinder's
-// wantIncoming flag to emit a placeholder, but we'd rather not gossip
-// a stale or empty self-address than have peers cache an unreachable
-// one. The recipient correctly interprets an absent hops=0 entry as
-// "fall back to the socket remote" (PeerImp.cpp:1234-1235).
+// localEndpointForGossip leaves the address unspecified: recipients take the IP from the socket.
 func (o *Overlay) localEndpointForGossip() (message.Endpointv2, bool) {
-	// peer_private: suppress sharing our own address with peers. rippled's
-	// PEER_PRIVATE node does not advertise itself in PeerFinder gossip.
-	if o.cfg.PrivateMode {
-		return message.Endpointv2{}, false
-	}
-	if o.cfg.PublicIP == nil {
-		return message.Endpointv2{}, false
-	}
 	port := listenPortFromAddr(o.cfg.ListenAddr)
-	if port == "" {
+	if o.cfg.PrivateMode || o.cfg.MaxInbound == 0 || port == "" || port == "0" {
 		return message.Endpointv2{}, false
 	}
-	host := o.cfg.PublicIP.String()
-	return message.Endpointv2{
-		Endpoint: net.JoinHostPort(host, port),
-		Hops:     0,
-	}, true
+	return message.Endpointv2{Endpoint: net.JoinHostPort("::", port)}, true
 }
 
 // listenPortFromAddr extracts the port number from a ListenAddr like
