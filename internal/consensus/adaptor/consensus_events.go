@@ -131,6 +131,9 @@ func (a *Adaptor) StateAccounting() StateAccountingSnapshot {
 // Does NOT mark the ledger validated — that only happens at trusted-validation
 // quorum (OnLedgerFullyValidated). Local consensus != network agreement.
 func (a *Adaptor) OnConsensusReached(ledger consensus.Ledger, validations []*consensus.Validation, roundTime time.Duration) {
+	// A peer that has yet to close still reports our parent.
+	a.forgetPeerLCL(ledger.ParentID())
+
 	a.logger.Info("Consensus reached",
 		"ledger_seq", ledger.Seq(),
 		"validations", len(validations),
@@ -206,9 +209,10 @@ func (a *Adaptor) maybePromoteAfterConsensus(ledger consensus.Ledger) {
 
 // networkLedgerDiffers reports whether the network-preferred LCL differs from
 // the one we just closed (the promotion gate's signal). False when the
-// preferred LCL is our own.
+// preferred LCL is our own or its parent, which we never switch back to.
 func (a *Adaptor) networkLedgerDiffers(ledger consensus.Ledger, mode consensus.OperatingMode) bool {
-	return a.preferredLCL(ledger, mode) != ledger.ID()
+	preferred := a.preferredLCL(ledger, mode)
+	return preferred != ledger.ID() && preferred != ledger.ParentID()
 }
 
 // preferredLCL picks the network-preferred last closed ledger, mirroring
