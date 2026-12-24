@@ -718,7 +718,7 @@ func (o *Overlay) handleEndpointsMessage(evt Event) {
 		if e.hops == 0 && peer.Inbound() && !o.checkPeerListeningPort(peer, address) {
 			continue
 		}
-		o.discovery.AddPeer(address, e.hops+1, evt.PeerID)
+		o.discovery.addAnnounced(address, e.hops+1, evt.PeerID)
 	}
 }
 

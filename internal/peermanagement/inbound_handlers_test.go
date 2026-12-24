@@ -651,32 +651,6 @@ func TestSendEndpoints_NoSelfNoDiscovered_DoesNotEmit(t *testing.T) {
 	o.sendEndpoints()
 }
 
-// Only literal IP:port entries are gossipable; hostname entries fail the
-// recipient's IP-endpoint parse (rippled PeerImp.cpp:1213) and must be dropped.
-func TestCollectDiscoveredEndpoints_SkipsHostnames(t *testing.T) {
-	o := &Overlay{
-		cfg:       Config{},
-		peers:     make(map[PeerID]*Peer),
-		events:    make(chan Event, 8),
-		discovery: NewDiscovery(&Config{}, make(chan Event, 1)),
-	}
-	o.discovery.AddPeer("rippled-0:51235", 1, PeerID(1))
-	o.discovery.AddPeer("10.0.0.7:51235", 1, PeerID(1))
-	o.discovery.AddPeer("[2001:db8::1]:51235", 2, PeerID(1))
-
-	eps := o.collectDiscoveredEndpoints()
-	for _, e := range eps {
-		assert.NotEqual(t, "rippled-0:51235", e.Endpoint,
-			"hostname entries must not be gossiped")
-	}
-	got := make(map[string]bool, len(eps))
-	for _, e := range eps {
-		got[e.Endpoint] = true
-	}
-	assert.True(t, got["10.0.0.7:51235"], "IPv4 literal must be gossiped")
-	assert.True(t, got["[2001:db8::1]:51235"], "IPv6 literal must be gossiped")
-}
-
 // newEndpointsTestOverlay builds a minimal Overlay with a single
 // converged peer wired into Discovery, ready to receive a TMEndpoints
 // frame via onMessageReceived.
@@ -817,7 +791,7 @@ func TestHandleEndpoints_DeduplicatesFirstAcceptedEntry(t *testing.T) {
 	assert.Equal(t, peer.ID(), other.Source)
 	assert.Equal(t, 2, peerCount)
 
-	outbound := o.collectDiscoveredEndpoints()
+	outbound := o.discovery.liveEndpoints()
 	var repeatedOutbound *message.Endpointv2
 	for i := range outbound {
 		if outbound[i].Endpoint == "10.0.0.1:51235" {
@@ -1231,7 +1205,7 @@ func TestHandleEndpoints_DropsBeyondHorizon(t *testing.T) {
 		"wire-boundary endpoint becomes the sentinel")
 	assert.Zero(t, peer.BadDataCount(), "over-horizon hop count is dropped, not charged")
 
-	forwarded := o.collectDiscoveredEndpoints()
+	forwarded := o.discovery.liveEndpoints()
 	forwardedByAddress := make(map[string]uint32, len(forwarded))
 	for _, endpoint := range forwarded {
 		forwardedByAddress[endpoint.Endpoint] = endpoint.Hops

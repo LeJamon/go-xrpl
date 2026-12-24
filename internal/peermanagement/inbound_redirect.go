@@ -66,7 +66,7 @@ func (o *Overlay) writeInboundRedirect(tlsConn peertls.PeerConn) {
 }
 
 // collectRedirectEndpoints selects up to redirectEndpointCount alternate
-// addresses for a 503 redirect, drawn from the discovered gossip set.
+// addresses for a 503 redirect, drawn from the announced addresses.
 // Mirrors rippled's RedirectHandouts selection: only literal IP
 // endpoints, never the dialer's own address, deduplicated by IP
 // (port ignored), bounded by the count cap. Selection order follows
@@ -76,7 +76,7 @@ func (o *Overlay) collectRedirectEndpoints(dialer net.IP) []string {
 	out := make([]string, 0, redirectEndpointCount)
 	seen := make(map[string]struct{})
 
-	for _, e := range o.collectDiscoveredEndpoints() {
+	for _, e := range o.discovery.liveEndpoints() {
 		ep, err := ParseEndpoint(e.Endpoint)
 		if err != nil {
 			continue

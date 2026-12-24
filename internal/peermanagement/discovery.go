@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 )
 
 // Discovery constants.
@@ -135,6 +137,7 @@ type Discovery struct {
 	bootstrapEpisode uint64
 	bootCache        *BootCache
 	reservation      *ReservationTable
+	live             livecache // the only addresses handed out to other nodes
 	lookupIP         func(context.Context, string) ([]net.IPAddr, error)
 
 	events   chan<- Event
@@ -364,6 +367,14 @@ func (d *Discovery) AddPeer(address string, hops uint32, source PeerID) {
 	})
 }
 
+// addAnnounced records an address received in TMEndpoints, hops being its distance from us.
+func (d *Discovery) addAnnounced(address string, hops uint32, source PeerID) {
+	if hops <= maxGossipHops {
+		d.live.insert(address, hops, d.now())
+	}
+	d.AddPeer(address, hops, source)
+}
+
 // insertPeerLocked adds p to the peer map and the recency list as the
 // most recently seen entry. Caller holds d.mu.
 func (d *Discovery) insertPeerLocked(p *DiscoveredPeer) {
@@ -540,17 +551,9 @@ func (d *Discovery) SyncConnectedHosts(hosts map[string]struct{}) {
 	}
 }
 
-// ForEachDiscovered calls fn for each currently-known discovered peer
-// (address + last-observed hop count) under the discovery read lock. fn
-// must not block or re-enter Discovery. Lets callers (e.g. the overlay's
-// TMEndpoints gossip) read the discovered set through an accessor instead
-// of reaching into the Discovery internals directly.
-func (d *Discovery) ForEachDiscovered(fn func(address string, hops uint32)) {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	for _, p := range d.peers {
-		fn(p.Address, p.Hops)
-	}
+// liveEndpoints returns the announced addresses that may still be handed out.
+func (d *Discovery) liveEndpoints() []message.Endpointv2 {
+	return d.live.endpoints(d.now())
 }
 
 // ConnectedCount returns the number of connected peers.
@@ -930,10 +933,13 @@ func (d *Discovery) maintenanceLoop(ctx context.Context) {
 }
 
 func (d *Discovery) prune() {
+	now := d.now()
+	d.live.expire(now)
+
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	cutoff := d.now().Add(-1 * time.Hour)
+	cutoff := now.Add(-1 * time.Hour)
 	for addr, peer := range d.peers {
 		if !peer.Connected && !d.persistentPeers[addr] && peer.LastSeen.Before(cutoff) {
 			d.lru.Remove(peer.lruEntry)

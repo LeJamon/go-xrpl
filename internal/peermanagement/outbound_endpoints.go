@@ -48,17 +48,12 @@ const endpointsBroadcastMaxEntries = 32
 //     receive. We emit the explicit value when we have it, matching
 //     the post-PublicIP-known path the same comment block describes
 //     as "the correct solution";
-//   - hops≥1 peers: known discovered endpoints with their last-seen
-//     hop count, drawn from Discovery.
+//   - hops≥1 peers: addresses heard in TMEndpoints within livecacheTTL.
 //
 // Per-peer caps + recipient exclusion are applied before encoding so
 // each Send carries only the bytes that peer can actually use.
 func (o *Overlay) sendEndpoints() {
-	// Build the candidate hops≥1 pool once. Discovery is read-locked
-	// internally and the snapshot is small (capped at MaxCachedEndpoints
-	// entries — see discovery.go), so re-doing the walk per peer would
-	// re-acquire a lock for no benefit.
-	hopsGreaterEntries := o.collectDiscoveredEndpoints()
+	hopsGreaterEntries := o.discovery.liveEndpoints()
 
 	selfEntry, hasSelf := o.localEndpointForGossip()
 
@@ -103,50 +98,6 @@ func (o *Overlay) sendEndpoints() {
 				"t", "Overlay", "peer", id, "err", err)
 		}
 	}
-}
-
-// Connected endpoints remain eligible because the recipient filters its own connections.
-func (o *Overlay) collectDiscoveredEndpoints() []message.Endpointv2 {
-	var out []message.Endpointv2
-	o.discovery.ForEachDiscovered(func(address string, hops uint32) {
-		// Only literal IP:port entries are gossipable: a hostname fails the
-		// recipient's IP-endpoint parse (rippled PeerImp.cpp:1213) and gets
-		// the sender charged "malformed endpoints" every gossip round.
-		if !gossipableEndpoint(address) {
-			return
-		}
-		if hops > maxGossipHops {
-			return
-		}
-		if hops == 0 {
-			// Our discovered entry has no explicit hop count — assume
-			// a single hop. The wire format treats hops==0 as a
-			// self-claim, so we must not propagate it from a third
-			// party (rippled's PeerImp.cpp:1234 overwrites hops==0
-			// with the socket remote — sending hops==0 here would
-			// trick the recipient into believing the address is ours).
-			hops = 1
-		}
-		out = append(out, message.Endpointv2{
-			Endpoint: address,
-			Hops:     hops,
-		})
-	})
-	return out
-}
-
-// gossipableEndpoint reports whether address is a literal IP:port pair — the
-// only shape the TMEndpoints wire format admits. The port must be numeric;
-// SplitHostPort alone accepts service names, which the wire parser rejects.
-func gossipableEndpoint(address string) bool {
-	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		return false
-	}
-	if _, convErr := strconv.Atoi(port); convErr != nil {
-		return false
-	}
-	return net.ParseIP(host) != nil
 }
 
 // localEndpointForGossip returns the (host, port) string we should
