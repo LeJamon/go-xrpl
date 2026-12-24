@@ -93,7 +93,7 @@ func (o *Overlay) onPeerConnectSnapshot() func(PeerID) {
 }
 
 func (o *Overlay) onPeerFailed(evt Event) {
-	if o.discovery.bootCache != nil {
+	if o.discovery.bootCache != nil && !evt.Inbound {
 		o.discovery.bootCache.MarkFailed(evt.Endpoint.String())
 	}
 }

@@ -424,17 +424,16 @@ func TestBootCache(t *testing.T) {
 		t.Errorf("Expected 2 endpoints, got %d", len(endpoints))
 	}
 
-	// Mark success increases valence
-	bc.Insert("192.168.1.1", 51235) // Initial valence = 1
-	bc.MarkSuccess("192.168.1.1")   // valence = 2
+	bc.Insert("192.168.1.1", 51235)
+	bc.MarkSuccess("192.168.1.1")
 
 	bc.mu.RLock()
 	entry := bc.cache["192.168.1.1"]
 	valence := entry.Valence
 	bc.mu.RUnlock()
 
-	if valence != 3 { // 1 initial + 1 from second insert + 1 from MarkSuccess
-		t.Errorf("Expected valence 3, got %d", valence)
+	if valence != 1 {
+		t.Errorf("Expected valence 1, got %d", valence)
 	}
 
 	// Mark failed decreases valence
@@ -445,8 +444,8 @@ func TestBootCache(t *testing.T) {
 	valence = entry.Valence
 	bc.mu.RUnlock()
 
-	if valence != 2 {
-		t.Errorf("Expected valence 2 after fail, got %d", valence)
+	if valence != -1 {
+		t.Errorf("Expected valence -1 after fail, got %d", valence)
 	}
 }
 
@@ -490,13 +489,12 @@ func TestBackoffValenceDecrease(t *testing.T) {
 	// Insert an endpoint
 	bc.Insert("65.0.0.1", 5)
 
-	// Initial valence should be 1
 	bc.mu.RLock()
 	initialValence := bc.cache["65.0.0.1"].Valence
 	bc.mu.RUnlock()
 
-	if initialValence != 1 {
-		t.Errorf("Initial valence = %d, want 1", initialValence)
+	if initialValence != 0 {
+		t.Errorf("Initial valence = %d, want 0", initialValence)
 	}
 
 	// Simulate repeated connection failures
@@ -509,9 +507,8 @@ func TestBackoffValenceDecrease(t *testing.T) {
 	failCount := bc.cache["65.0.0.1"].FailCount
 	bc.mu.RUnlock()
 
-	// Valence should be at minimum (0)
-	if finalValence != 0 {
-		t.Errorf("Final valence = %d, want 0 (minimum)", finalValence)
+	if finalValence != -10 {
+		t.Errorf("Final valence = %d, want -10", finalValence)
 	}
 
 	// Fail count should reflect all failures
@@ -580,9 +577,8 @@ func TestBackoffRecovery(t *testing.T) {
 	failCountAfterFail := bc.cache["65.0.0.1"].FailCount
 	bc.mu.RUnlock()
 
-	// Should have minimum valence and high fail count
-	if valenceAfterFail != 0 {
-		t.Errorf("Valence after failures = %d, want 0", valenceAfterFail)
+	if valenceAfterFail != -5 {
+		t.Errorf("Valence after failures = %d, want -5", valenceAfterFail)
 	}
 	if failCountAfterFail != 5 {
 		t.Errorf("FailCount after failures = %d, want 5", failCountAfterFail)
@@ -596,10 +592,8 @@ func TestBackoffRecovery(t *testing.T) {
 	failCountAfterSuccess := bc.cache["65.0.0.1"].FailCount
 	bc.mu.RUnlock()
 
-	// Valence should increase
-	if valenceAfterSuccess <= valenceAfterFail {
-		t.Errorf("Valence should increase after success. before=%d, after=%d",
-			valenceAfterFail, valenceAfterSuccess)
+	if valenceAfterSuccess != 1 {
+		t.Errorf("Valence after success = %d, want 1", valenceAfterSuccess)
 	}
 
 	// Fail count should be reset to 0

@@ -128,45 +128,56 @@ func (bc *BootCache) Insert(address string, port uint16) {
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
 
-	if entry, exists := bc.cache[address]; exists {
-		entry.LastSeen = time.Now()
-		entry.Valence++
-	} else {
-		bc.cache[address] = &CachedEndpoint{
-			Address:  address,
-			Port:     port,
-			LastSeen: time.Now(),
-			Valence:  1,
-		}
+	if _, exists := bc.cache[address]; exists {
+		return
 	}
+	bc.addLocked(address, port)
 	bc.dirty = true
+}
+
+func (bc *BootCache) addLocked(address string, port uint16) *CachedEndpoint {
+	entry := &CachedEndpoint{Address: address, Port: port, LastSeen: time.Now()}
+	bc.cache[address] = entry
+	return entry
+}
+
+func (bc *BootCache) entryLocked(address string) *CachedEndpoint {
+	if entry, exists := bc.cache[address]; exists {
+		return entry
+	}
+	endpoint, err := ParseEndpoint(address)
+	if err != nil || endpoint.Port == 0 {
+		return nil
+	}
+	return bc.addLocked(address, endpoint.Port)
 }
 
 func (bc *BootCache) MarkFailed(address string) {
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
 
-	if entry, exists := bc.cache[address]; exists {
-		entry.FailCount++
-		entry.LastFailed = time.Now()
-		entry.Valence--
-		if entry.Valence < 0 {
-			entry.Valence = 0
-		}
-		bc.dirty = true
+	entry := bc.entryLocked(address)
+	if entry == nil {
+		return
 	}
+	entry.FailCount++
+	entry.LastFailed = time.Now()
+	entry.Valence = min(entry.Valence, 0) - 1
+	bc.dirty = true
 }
 
 func (bc *BootCache) MarkSuccess(address string) {
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
 
-	if entry, exists := bc.cache[address]; exists {
-		entry.LastSeen = time.Now()
-		entry.Valence++
-		entry.FailCount = 0
-		bc.dirty = true
+	entry := bc.entryLocked(address)
+	if entry == nil {
+		return
 	}
+	entry.LastSeen = time.Now()
+	entry.Valence = max(entry.Valence, 0) + 1
+	entry.FailCount = 0
+	bc.dirty = true
 }
 
 // Endpoints returns endpoints sorted by valence.
@@ -220,8 +231,8 @@ func validateCachedEndpoint(entry *CachedEndpoint) error {
 	if entry.LastSeen.IsZero() {
 		return fmt.Errorf("missing last_seen")
 	}
-	if entry.Valence < 0 || entry.FailCount < 0 {
-		return fmt.Errorf("negative counters")
+	if entry.FailCount < 0 {
+		return fmt.Errorf("negative fail count")
 	}
 	return nil
 }

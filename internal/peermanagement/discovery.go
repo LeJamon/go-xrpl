@@ -412,6 +412,7 @@ func (d *Discovery) AddRedirectCandidate(address string, source PeerID) {
 		return
 	}
 
+	address = endpointKey(ep)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -453,10 +454,7 @@ func (d *Discovery) MarkConnected(address string, peerID PeerID) {
 	// connectable addresses. Lock order d.mu -> bc.mu matches
 	// SelectPeersToConnect.
 	if d.bootCache != nil {
-		if ep, err := ParseEndpoint(address); err == nil {
-			d.bootCache.Insert(address, ep.Port)
-			d.bootCache.MarkSuccess(address)
-		}
+		d.bootCache.MarkSuccess(address)
 	}
 }
 
