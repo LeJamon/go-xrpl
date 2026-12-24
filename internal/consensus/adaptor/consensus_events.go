@@ -137,12 +137,6 @@ func (a *Adaptor) OnConsensusReached(ledger consensus.Ledger, validations []*con
 		"round_time", roundTime,
 	)
 
-	if a.ledgerService != nil {
-		// Feed round duration to the service so TxQ sees the timeLeap flag when
-		// consensus crossed the 5s slow-consensus threshold.
-		a.ledgerService.SetLastConsensusRoundTime(roundTime)
-	}
-
 	a.maybePromoteAfterConsensus(ledger)
 	if a.events.ledgerBuilt != nil {
 		a.events.ledgerBuilt(ledger.Seq(), [32]byte(ledger.ID()))

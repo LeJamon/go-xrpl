@@ -740,6 +740,39 @@ func TestApply_H2_ExpirationGap(t *testing.T) {
 	require.False(t, res.Queued)
 }
 
+func TestApplyAfterExpiredFirstSequence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		seq  uint32
+		want ter.Result
+	}{
+		{name: "fill the gap", seq: 5, want: ter.TerQUEUED},
+		{name: "past the account sequence", seq: 6, want: ter.TerPRE_SEQ},
+		{name: "replace the first entry", seq: 7, want: ter.TerQUEUED},
+		{name: "replace the second entry", seq: 8, want: ter.TerQUEUED},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := mustNew(makeAdmissionConfig())
+			acct := [20]byte{9}
+			aq := NewAccountQueue(acct)
+			q.byAccount[acct] = aq
+			addQueued(q, aq, 7, 8)
+			addQueued(q, aq, 8, 9)
+
+			ctx := &stubApplyCtx{seq: 5, balance: 1_000_000_000, exists: true, baseFee: 10, txInLedger: 100}
+			txID := [32]byte{0xAA}
+			res := q.Apply(ctx, &seqTx{seq: tc.seq, fee: "1000"}, txID, acct)
+
+			require.Equal(t, tc.want, res.Result)
+			candidate, exists := aq.Transactions[NewSeqProxySequence(tc.seq)]
+			require.Equal(t, tc.want == ter.TerQUEUED, exists)
+			if exists {
+				require.Equal(t, txID, candidate.TxID)
+			}
+		})
+	}
+}
+
 // TestApply_H2_TicketCreateHole pins the same rule for a hole left by a
 // TicketCreate. A TicketCreate at seq 5 reserving 3 sequences advances the
 // chain to seq 8; a new seq 6 (inside the hole) is telCAN_NOT_QUEUE, where the

@@ -190,16 +190,19 @@ func (aq *accountQueue) Empty() bool {
 	return len(aq.Transactions) == 0
 }
 
-// PrevTx finds the transaction that precedes the given SeqProxy.
-// Returns nil if there is no preceding transaction.
+// PrevTx returns the last entry before seqProxy, or the first entry when none precedes it.
 func (aq *accountQueue) PrevTx(seqProxy SeqProxy) *candidate {
-	var prev *candidate
+	var first, prev *candidate
 	for sp, c := range aq.Transactions {
-		if sp.Less(seqProxy) {
-			if prev == nil || prev.SeqProxy.Less(sp) {
-				prev = c
-			}
+		if first == nil || sp.Less(first.SeqProxy) {
+			first = c
 		}
+		if sp.Less(seqProxy) && (prev == nil || prev.SeqProxy.Less(sp)) {
+			prev = c
+		}
+	}
+	if prev == nil {
+		return first
 	}
 	return prev
 }

@@ -402,10 +402,6 @@ type Service struct {
 	//   - SetClusterFee: from the Overlay's TMCluster ingress.
 	feeTrack *feetrack.LoadFeeTrack
 
-	// lastConsensusRoundTime is the most recent consensus round duration, fed to
-	// the TxQ's timeLeap flag by processClosedLedgerLocked. Zero in standalone.
-	lastConsensusRoundTime time.Duration
-
 	// configCacheMu guards the memoised open-ledger ApplyConfig below. The config
 	// is a function of the closed ledger and the published open view's rule
 	// snapshot, keeping per-tx ingress off an O(amendments) parse + Rules
@@ -1038,14 +1034,6 @@ func consensusFeeLevels(closed *ledger.Ledger, pending []openledger.PendingTx) [
 // and freezes the fee-escalation window instead of opening it.
 const slowConsensusThreshold = 5 * time.Second
 
-// SetLastConsensusRoundTime records how long the last consensus round took
-// (read during open-ledger acceptance for timeLeap). Never called in standalone.
-func (s *Service) SetLastConsensusRoundTime(d time.Duration) {
-	s.mu.Lock()
-	s.lastConsensusRoundTime = d
-	s.mu.Unlock()
-}
-
 // TickLoadFee updates the local LoadFeeTrack factor from the current overload
 // signal. The node load manager calls this once per second; it is deliberately
 // independent of ledger-close cadence. With no JobQueue, overload is proxied by
@@ -1112,7 +1100,7 @@ func (s *Service) openLedgerAcceptanceForValidatedLocked(
 	if validatedOverride != nil {
 		validatedLedger = validatedOverride
 	}
-	relay, slowRound := s.txRelay, s.lastConsensusRoundTime > slowConsensusThreshold
+	relay := s.txRelay
 	return func(closed *ledger.Ledger, retriableTxs []openledger.PendingTx, anyDisputes bool, publication func(func())) error {
 		if closed == nil {
 			return nil
@@ -1153,7 +1141,7 @@ func (s *Service) openLedgerAcceptanceForValidatedLocked(
 		}
 		processClosed := func() {
 			if queue != nil {
-				queue.ProcessClosedLedger(&closedLedgerCtx{ledger: closed, baseFee: baseFee, reserveBase: reserveBase, reserveIncrement: reserveIncrement}, slowRound)
+				queue.ProcessClosedLedger(&closedLedgerCtx{ledger: closed, baseFee: baseFee, reserveBase: reserveBase, reserveIncrement: reserveIncrement}, false)
 			}
 		}
 		if view == nil {

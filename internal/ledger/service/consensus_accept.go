@@ -22,6 +22,7 @@ func (s *Service) acceptConsensusResult(
 	txBlobs, disputedBlobs [][]byte,
 	closeTime time.Time,
 	closeTimeCorrect bool,
+	roundTime time.Duration,
 	publicationGuard func(*ledger.Ledger) (func(), error),
 ) (uint32, error) {
 	started := time.Now()
@@ -231,7 +232,7 @@ func (s *Service) acceptConsensusResult(
 	}
 	successor, err = s.prepareSuccessor(ctx, closed, successorOptions{
 		admitted: true, deferSpeculation: true, retries: retriableTxs, retrySalt: &salt, anyDisputes: anyDisputes,
-		feeLevels: feeLevels,
+		feeLevels: feeLevels, roundTime: roundTime,
 		check: func(s *Service) error {
 			if s.closedLedger != expectedClosed || s.openLedger != expectedOpen || s.startupReplay != replay {
 				return fmt.Errorf("%w: ledger ownership changed during build", ErrConsensusParentMismatch)

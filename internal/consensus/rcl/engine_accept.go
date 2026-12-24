@@ -204,6 +204,7 @@ func (e *Engine) buildAcceptedLedger(work ledgerAcceptWork) (consensus.Ledger, e
 		work.closeTime,
 		work.closeTimeCorrect,
 		work.disputedNoTxs,
+		work.roundTime,
 	)
 	if err != nil {
 		return nil, err
