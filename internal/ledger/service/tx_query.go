@@ -184,11 +184,18 @@ func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, 
 		}
 		return nil, submitErr
 	}
+	relay := outcome.Applied || (!failHard && outcome.Result == ter.TerQUEUED)
+	// While the node is behind, the failure may only come from its stale ledger.
+	if !relay && !failHard && signatureEligible && !s.isFull() {
+		relay = true
+		s.rememberRelayTransaction(ptx.Hash, blob, false)
+	}
 	currentSeq := current.Sequence()
 	result := &query.SubmitResult{
 		Result:        outcome.Result,
 		Applied:       outcome.Applied,
 		Kept:          kept || outcome.Result == ter.TerQUEUED,
+		Relay:         relay,
 		Fee:           outcome.Fee,
 		Metadata:      outcome.Metadata,
 		Message:       outcome.Message,
@@ -203,6 +210,20 @@ func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, 
 	}
 
 	return result, nil
+}
+
+func (s *Service) isFull() bool {
+	s.mu.RLock()
+	serverStateFunc := s.serverStateFunc
+	s.mu.RUnlock()
+	if serverStateFunc == nil {
+		return true
+	}
+	switch serverStateFunc() {
+	case "full", "proposing", "validating":
+		return true
+	}
+	return false
 }
 
 // submitLedgerState derives the four submit-state fields from the same

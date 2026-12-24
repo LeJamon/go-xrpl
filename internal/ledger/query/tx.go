@@ -17,6 +17,9 @@ type SubmitResult struct {
 	// Kept indicates that submission retained the transaction for retry.
 	Kept bool
 
+	// Relay indicates that the transaction should be sent to peers.
+	Relay bool
+
 	// Fee is the fee charged (in drops)
 	Fee uint64
 

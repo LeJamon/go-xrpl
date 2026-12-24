@@ -125,14 +125,8 @@ func (a *LedgerServiceAdapter) submitTransaction(txJSON []byte, txBlobHex string
 		return internalSubmitResult(), nil
 	}
 
-	// Relay successful, claim, and queued outcomes. Retry/failure outcomes
-	// remain local, and fail-hard suppresses relay for every non-applied result.
 	broadcast := false
-	relayable := result.Applied || result.Result == ter.TerQUEUED
-	if failHard && !result.Applied {
-		relayable = false
-	}
-	if relayable && rawBlob != nil && a.txBroadcaster != nil {
+	if result.Relay && rawBlob != nil && a.txBroadcaster != nil {
 		a.txBroadcaster(rawBlob)
 		broadcast = true
 	}
