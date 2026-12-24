@@ -2,6 +2,7 @@ package amm_test
 
 import (
 	"bytes"
+	"fmt"
 	"strconv"
 	"testing"
 
@@ -225,6 +226,45 @@ func TestAMMWithdrawSupplyGuardLPTokenAndHoldingsPrecedence(t *testing.T) {
 			LPTokenIn(requested).LPToken().Build())
 		requireClaimedSupplyFailure(t, fixture.env.TestEnv, fixture.env.GW, result, "tecAMM_INVALID_TOKENS", before, sequence, balance)
 	})
+}
+
+func TestAMMWithdrawSupplyGuardOneAssetLPTokenCheckOrder(t *testing.T) {
+	cases := []struct {
+		name      string
+		lpTokenIn string
+		minimum   float64
+		wantCode  string
+	}{
+		{name: "AboveRecordedNoMinimum", wantCode: "tecINTERNAL"},
+		{name: "AboveRecordedMinimumMet", minimum: 1_600_000, wantCode: "tecINTERNAL"},
+		{name: "AboveRecordedMinimumNotMet", minimum: 1_700_000, wantCode: "tecAMM_FAILED"},
+		{name: "AboveOwnHoldings", lpTokenIn: "1414.213562373096", minimum: 1_700_000, wantCode: "tecAMM_INVALID_TOKENS"},
+	}
+	for _, fixAMMv13 := range []bool{false, true} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("fixAMMv1_3=%t/%s", fixAMMv13, tc.name), func(t *testing.T) {
+				fixture := newWithdrawSupplyFixture(t, true, "1000")
+				env := fixture.env
+				if fixAMMv13 {
+					env.EnableFeature("fixAMMv1_3")
+					env.Close()
+				}
+				lpTokenIn := fixture.holding
+				if tc.lpTokenIn != "" {
+					var err error
+					lpTokenIn, err = state.NewIssuedAmountFromDecimalString(tc.lpTokenIn, fixture.lptIssue.Currency, fixture.amm.Address)
+					require.NoError(t, err)
+				}
+				sequence := env.Seq(env.GW)
+				balance := env.Balance(env.GW)
+				before := snapshotLedgerState(t, env.TestEnv, fixture.stateKeys)
+				result := env.Submit(amm.AMMWithdraw(env.GW, fixture.asset1, fixture.asset2).
+					Amount(amm.IOUAmount(env.GW, "ABC", tc.minimum)).
+					LPTokenIn(lpTokenIn).OneAssetLPToken().Build())
+				requireClaimedSupplyFailure(t, env.TestEnv, env.GW, result, tc.wantCode, before, sequence, balance)
+			})
+		}
+	}
 }
 
 func TestAMMWithdrawSupplyGuardSingleProviderReconciliation(t *testing.T) {
