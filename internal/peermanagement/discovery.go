@@ -618,7 +618,7 @@ func (d *Discovery) selectPeersToConnect(count int, bootstrap bool) []string {
 		if peer.Connected {
 			host := connectAttemptHost(peer.Address)
 			seenHosts[host] = struct{}{}
-			if !bootstrap && count > 0 {
+			if !bootstrap {
 				d.recentAttempts[host] = now.Add(recentConnectAttempt)
 			}
 		}
