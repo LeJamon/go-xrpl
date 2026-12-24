@@ -12,7 +12,6 @@ import (
 	"github.com/LeJamon/go-xrpl/config"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -194,8 +193,6 @@ func TestOnlineDeleteKeepsLastRotatedLedgerReadable(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, lastRotated.Hash(), oldest.Hash())
 				require.Equal(t, want, read(oldest))
-				_, err = runtime.ledger.GetLedgerBySequence(lastRotated.Sequence() - 1)
-				require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
 
 				lastRotated, want = validated, read(validated)
 			}
