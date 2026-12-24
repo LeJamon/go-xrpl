@@ -762,6 +762,9 @@ type transactionDispatchResult struct {
 	relayed       bool
 }
 
+// maxTransactionLedgerAge is the oldest validated ledger peer transactions are checked against.
+const maxTransactionLedgerAge = 4 * time.Minute
+
 func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch transactionDispatchResult) {
 	jobPhase := false
 	var jobHash [32]byte
@@ -795,6 +798,10 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 			msg.SelectPeerCharge(dispatch.charge, dispatch.chargeContext)
 			return dispatch
 		}
+	}
+
+	if r.peerDiverged(msg.PeerID) || r.needsNetworkLedger() {
+		return dispatch
 	}
 
 	blob := transactionFromMessage(txMsg)
@@ -852,6 +859,9 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 			return dispatch
 		}
 		admittedBad = bad
+	}
+	if r.ledgers != nil && r.ledgers.GetValidatedLedgerAge() > maxTransactionLedgerAge {
+		return dispatch
 	}
 	if admission.hasLastLedgerSequence && r.ledgers != nil &&
 		admission.lastLedgerSequence < r.ledgers.GetValidatedLedgerIndex() {
@@ -972,6 +982,15 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 		)
 	}
 	return dispatch
+}
+
+func (r *Router) peerDiverged(peerID peermanagement.PeerID) bool {
+	view, ok := r.peerSessions.(peerTrackingView)
+	return ok && view.PeerTracking(peerID) == peermanagement.PeerTrackingDiverged
+}
+
+func (r *Router) needsNetworkLedger() bool {
+	return r.ledgers != nil && r.ledgers.NeedsInitialSync()
 }
 
 func transactionHasRoleSignature(transaction tx.Transaction) bool {

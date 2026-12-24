@@ -43,6 +43,7 @@ type routerLedgers interface {
 	GetLedgerBySequenceContext(ctx context.Context, seq uint32) (*ledger.Ledger, error)
 	GetValidatedLedgerIndex() uint32
 	GetValidatedLedgerAge() time.Duration
+	NeedsInitialSync() bool
 	PrewarmSignaturesContext(ctx context.Context, blobs [][]byte)
 	SetReplayHooks(hooks service.ReplayHooks)
 }
@@ -65,6 +66,7 @@ var _ interface {
 	peerSessionView
 	peerCountView
 	peerLedgerHintView
+	peerTrackingView
 	peerBootstrapAcknowledger
 	peerLister
 } = (*peermanagement.Overlay)(nil)
@@ -77,6 +79,10 @@ const networkPeerQuorum = 1
 
 type peerLedgerHintView interface {
 	PeerClosedLedger(peermanagement.PeerID) ([32]byte, bool)
+}
+
+type peerTrackingView interface {
+	PeerTracking(peermanagement.PeerID) peermanagement.PeerTracking
 }
 
 // FastSyncMetrics is a bounded snapshot of finality and recovery outcomes.

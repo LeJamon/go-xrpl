@@ -72,6 +72,8 @@ func TestOverlay_CheckTrackingUsesAdvertisedLastSequence(t *testing.T) {
 	assert.Equal(t, PeerTrackingConverged, near.Tracking())
 	assert.Equal(t, PeerTrackingDiverged, far.Tracking())
 	assert.Equal(t, PeerTrackingUnknown, unknown.Tracking())
+	assert.Equal(t, PeerTrackingDiverged, o.PeerTracking(2))
+	assert.Equal(t, PeerTrackingUnknown, o.PeerTracking(4), "peer not connected")
 }
 
 func TestOverlay_handleStatusChange_UpdatesTracking(t *testing.T) {
