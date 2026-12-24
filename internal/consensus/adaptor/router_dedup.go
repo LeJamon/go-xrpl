@@ -104,7 +104,10 @@ type messageSuppression struct {
 	now     func() time.Time
 }
 
-const transactionProcessInterval = 10 * time.Second
+const (
+	transactionProcessInterval = 10 * time.Second
+	transactionRelayInterval   = 30 * time.Second
+)
 
 type transactionSuppression struct {
 	mu      sync.Mutex
@@ -125,6 +128,7 @@ const (
 type transactionSuppressionEntry struct {
 	processedAt  [signatureContextCount]time.Time
 	touchedAt    time.Time
+	relayedAt    time.Time
 	bad          bool
 	badSignature [signatureSlotCount]bool
 	peers        map[uint64]struct{}
@@ -235,16 +239,20 @@ func addTransactionPeer(entry *transactionSuppressionEntry, peerID uint64) {
 	entry.peers[peerID] = struct{}{}
 }
 
-func (s *transactionSuppression) releasePeers(hash [32]byte) map[uint64]struct{} {
+// shouldRelay claims the relay of hash once per interval and hands over its known holders.
+func (s *transactionSuppression) shouldRelay(hash [32]byte, origin uint64) (map[uint64]struct{}, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entry := s.entries[hash]
-	if entry == nil {
-		return nil
+	now := s.now()
+	s.evictExpiredLocked(now)
+	entry := s.entryLocked(hash, origin, now)
+	if now.Sub(entry.relayedAt) < transactionRelayInterval {
+		return nil, false
 	}
+	entry.relayedAt = now
 	peers := entry.peers
 	entry.peers = nil
-	return peers
+	return peers, true
 }
 
 func (s *transactionSuppression) markBad(hash [32]byte) {

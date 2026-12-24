@@ -381,7 +381,7 @@ type Service struct {
 	// txRelay re-broadcasts a recovered tx blob to peers, threaded into
 	// OpenLedger.Accept's relay callback so post-LCL replayed txs re-propagate.
 	// Nil when overlay broadcast is unwired (tests).
-	txRelay func(blob []byte)
+	txRelay func(hash [32]byte, blob []byte)
 
 	// relayTxCache retains accepted transaction blobs after they leave the
 	// current open ledger or transaction queue. Reduce-relay announcements may
@@ -1148,7 +1148,7 @@ func (s *Service) openLedgerAcceptanceForValidatedLocked(
 		relayCB := func(hash [32]byte, blob []byte) {
 			s.rememberRelayTransaction(hash, blob, false)
 			if relay != nil {
-				relay(blob)
+				relay(hash, blob)
 			}
 		}
 		processClosed := func() {

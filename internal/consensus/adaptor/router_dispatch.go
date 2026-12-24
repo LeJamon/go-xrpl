@@ -958,8 +958,11 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 			"blob_size", len(canonicalBlob),
 			"status", txMsg.Status,
 		)
-		r.relayTransaction(r.transactionRelaySkip(pending.Hash, msg.PeerID), canonicalBlob, outcome.Queued)
-		dispatch.relayed = true
+		dispatch.relayed = r.relayTransactionFrom(msg.PeerID, pending.Hash, &message.Transaction{
+			RawTransaction: canonicalBlob,
+			Status:         message.TxStatusCurrent,
+			Deferred:       outcome.Queued,
+		})
 	} else {
 		r.logger.Debug("inbound tx rejected by pending pool",
 			"t", "consensus",
@@ -983,53 +986,51 @@ func transactionHasRoleSignature(transaction tx.Transaction) bool {
 		common.FieldPresent("SponsorSignature", common.SponsorSignature != nil)
 }
 
-func (r *Router) transactionRelaySkip(
-	hash [32]byte,
-	origin peermanagement.PeerID,
-) map[peermanagement.PeerID]struct{} {
-	toSkip := map[peermanagement.PeerID]struct{}{origin: {}}
-	if r.txSeen == nil {
-		return toSkip
-	}
-	for peerID := range r.txSeen.releasePeers(hash) {
-		toSkip[peermanagement.PeerID(peerID)] = struct{}{}
-	}
-	return toSkip
+// RelaySubmittedTransaction relays a locally submitted transaction and reports whether it was sent.
+func (r *Router) RelaySubmittedTransaction(hash [32]byte, blob []byte, queued bool) bool {
+	return r.relayTransactionFrom(0, hash, &message.Transaction{
+		RawTransaction: blob,
+		Status:         message.TxStatusCurrent,
+		Deferred:       queued,
+	})
 }
 
-// relayTransaction rebroadcasts an accepted peer-originated TMTransaction,
-// excluding peers known to already hold it.
-//
-// The outbound wire shape: status normalized to tsCURRENT (the inbound
-// peer's claimed status is informational only) and receivetimestamp
-// freshly stamped from the local Ripple clock.
+// RelayRecoveredTransaction relays a transaction carried over to the new open ledger.
+func (r *Router) RelayRecoveredTransaction(hash [32]byte, blob []byte) {
+	r.relayTransactionFrom(0, hash, &message.Transaction{
+		RawTransaction: blob,
+		Status:         message.TxStatusNew,
+	})
+}
+
+// relayTransactionFrom sends msg at most once per relay interval, skipping origin and known holders.
 //
 // Overlay.RelayTransactionSkipping applies reduce-relay peer selection: the
 // full frame goes to a subset of peers and the rest learn of the tx via the
 // TMHaveTransactions announce.
-func (r *Router) relayTransaction(toSkip map[peermanagement.PeerID]struct{}, blob []byte, deferred bool) {
-	if r.overlay == nil {
-		return
+func (r *Router) relayTransactionFrom(origin peermanagement.PeerID, hash [32]byte, msg *message.Transaction) bool {
+	peers, ok := r.txSeen.shouldRelay(hash, uint64(origin))
+	if !ok {
+		return false
 	}
-	out := relayTransactionMessage(blob, deferred)
-	frame, err := message.EncodeFrame(out)
+	if r.overlay == nil {
+		return true
+	}
+	msg.ReceiveTimestamp = uint64(protocol.RippleSeconds(time.Now()))
+	frame, err := message.EncodeFrame(msg)
 	if err != nil {
 		r.logger.Warn("relay transaction encode failed", "error", err)
-		return
+		return false
+	}
+	toSkip := make(map[peermanagement.PeerID]struct{}, len(peers))
+	for peerID := range peers {
+		toSkip[peermanagement.PeerID(peerID)] = struct{}{}
 	}
 	// Reduce-relay peer selection derives the transaction ID from the wire
 	// frame itself. If the frame cannot be decoded, the overlay falls back to
 	// full relay rather than announcing an unfulfillable hash.
 	r.overlay.RelayTransactionSkipping(toSkip, frame)
-}
-
-func relayTransactionMessage(blob []byte, deferred bool) *message.Transaction {
-	return &message.Transaction{
-		RawTransaction:   blob,
-		Status:           message.TxStatusCurrent,
-		ReceiveTimestamp: uint64(protocol.RippleSeconds(time.Now())),
-		Deferred:         deferred,
-	}
+	return true
 }
 
 func (r *Router) handleHaveSet(msg *peermanagement.InboundMessage) {

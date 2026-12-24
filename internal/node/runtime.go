@@ -634,14 +634,12 @@ func (r *nodeRuntime) configureConsensus() error {
 		r.consensus = c
 		if c.Router != nil {
 			routerReads = c.Router
+			r.ledgerAdapter.SetTxBroadcaster(c.Router.RelaySubmittedTransaction)
+			r.ledger.SetTxRelay(c.Router.RelayRecoveredTransaction)
 			r.stopLedgerServeMetrics = observability.SetLedgerServeMetrics(c.Router.LedgerServeMetrics)
 		}
 		r.resourceManager = c.Overlay.ResourceManager()
 		r.bindConsensusMaintenance()
-
-		broadcast := newTxBroadcaster(c.Overlay)
-		r.ledgerAdapter.SetTxBroadcaster(broadcast)
-		r.ledger.SetTxRelay(broadcast)
 
 		bindConsensusStatus(r.services, c.Engine, c.Adaptor)
 		bindPeerStatus(r.services, c.Overlay, routerReads)

@@ -55,11 +55,11 @@ func (r *Router) handleTxSetLearnJob(job txSetLearnJob) {
 	// Preserve the acquired-leaf admission path: ordinary gossip suppression
 	// must not swallow a novel acquired transaction merely seen from a peer.
 	if outcome, err := r.adaptor.submitPendingTx(job.blob, false, true); err == nil && outcome.Class == openledger.ResultSuccess {
-		r.relayTransaction(
-			r.transactionRelaySkip(job.id, peermanagement.PeerID(job.peer)),
-			job.blob,
-			outcome.Queued,
-		)
+		r.relayTransactionFrom(peermanagement.PeerID(job.peer), job.id, &message.Transaction{
+			RawTransaction: job.blob,
+			Status:         message.TxStatusCurrent,
+			Deferred:       outcome.Queued,
+		})
 	}
 }
 

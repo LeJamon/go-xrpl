@@ -26,7 +26,7 @@ type speculativeSuccessor struct {
 	salt           *[32]byte
 	anyDisputes    bool
 	networkID      uint32
-	relayFn        func([]byte)
+	relayFn        func(hash [32]byte, blob []byte)
 	ctx            context.Context
 	cancel         context.CancelFunc
 	done           chan struct{}
@@ -212,7 +212,7 @@ func (s *Service) runSpeculativeSuccessors() {
 			"prior", len(j.prior), "retries", len(j.retries), "locals", len(j.locals))
 		if published && j.relayFn != nil {
 			for _, item := range p.relay {
-				j.relayFn(item.blob)
+				j.relayFn(item.hash, item.blob)
 			}
 		}
 	}

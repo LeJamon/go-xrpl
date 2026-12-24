@@ -127,8 +127,7 @@ func (a *LedgerServiceAdapter) submitTransaction(txJSON []byte, txBlobHex string
 
 	broadcast := false
 	if result.Relay && rawBlob != nil && a.txBroadcaster != nil {
-		a.txBroadcaster(rawBlob)
-		broadcast = true
+		broadcast = a.txBroadcaster(result.Hash, rawBlob, result.Result == ter.TerQUEUED)
 	}
 
 	return adaptSubmitResult(result, broadcast), nil

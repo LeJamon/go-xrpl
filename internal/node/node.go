@@ -19,8 +19,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus/adaptor"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/internal/rpc"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
@@ -412,23 +410,6 @@ func setupStorage(
 	}
 
 	return db, repoManager, nil
-}
-
-// newTxBroadcaster returns a callback that wire-encodes a raw transaction blob
-// and broadcasts it to peers. Shared by the RPC-submit relay (SetTxBroadcaster)
-// and the post-LCL recovered-tx relay (SetTxRelay), which are byte-identical.
-func newTxBroadcaster(overlay *peermanagement.Overlay) func([]byte) {
-	return func(txBlob []byte) {
-		txMsg := &message.Transaction{
-			RawTransaction: txBlob,
-			Status:         message.TxStatusCurrent,
-		}
-		frame, err := message.EncodeFrame(txMsg)
-		if err != nil {
-			return
-		}
-		overlay.Broadcast(frame)
-	}
 }
 
 // HTTP transport timeouts. httpWriteTimeout must stay strictly greater than

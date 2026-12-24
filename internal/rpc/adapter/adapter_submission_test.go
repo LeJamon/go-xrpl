@@ -63,7 +63,14 @@ func TestAdaptMalformedSubmission(t *testing.T) {
 func TestAdapterSubmissionSmoke(t *testing.T) {
 	var relayed []byte
 	adapter := NewLedgerServiceAdapter(newStandaloneService(t))
-	adapter.SetTxBroadcaster(func(blob []byte) { relayed = append([]byte(nil), blob...) })
+	var relayedHash [32]byte
+	admitRelay := true
+	adapter.SetTxBroadcaster(func(hash [32]byte, blob []byte, queued bool) bool {
+		require.False(t, queued)
+		relayedHash = hash
+		relayed = append([]byte(nil), blob...)
+		return admitRelay
+	})
 	env := jtx.NewTestEnv(t)
 	env.SetVerifySignatures(true)
 	master := jtx.MasterAccount()
@@ -80,12 +87,25 @@ func TestAdapterSubmissionSmoke(t *testing.T) {
 	require.True(t, result.Broadcast)
 	require.True(t, result.Kept)
 	require.Equal(t, blob, relayed)
+	hash, err := tx.ComputeTransactionHash(txn)
+	require.NoError(t, err)
+	require.Equal(t, hash, relayedHash)
 
 	repeated, err := adapter.SubmitTransaction(txJSON, hex.EncodeToString(blob))
 	require.NoError(t, err)
 	require.Equal(t, ter.TefPAST_SEQ.String(), repeated.EngineResult)
 	require.False(t, repeated.Applied)
 	require.True(t, repeated.Kept)
+
+	admitRelay = false
+	next := accountset.AccountSet(master).Fee(10).Sequence(2).Build()
+	env.SignWith(next, master)
+	nextBlob, err := tx.SerializeTransaction(next)
+	require.NoError(t, err)
+	suppressed, err := adapter.SubmitTransaction(nil, hex.EncodeToString(nextBlob))
+	require.NoError(t, err)
+	require.True(t, suppressed.Applied)
+	require.False(t, suppressed.Broadcast)
 }
 
 func TestAdapterRelaysUnappliedSubmissionUnlessFull(t *testing.T) {
@@ -130,7 +150,11 @@ func TestAdapterRelaysUnappliedSubmissionUnlessFull(t *testing.T) {
 			svc.SetServerStateFunc(func() string { return tc.serverState })
 			adapter := NewLedgerServiceAdapter(svc)
 			var relayed [][]byte
-			adapter.SetTxBroadcaster(func(blob []byte) { relayed = append(relayed, blob) })
+			adapter.SetTxBroadcaster(func(_ [32]byte, blob []byte, queued bool) bool {
+				require.False(t, queued)
+				relayed = append(relayed, blob)
+				return true
+			})
 			env := jtx.NewTestEnv(t)
 			env.SetVerifySignatures(true)
 			txn := tc.build()
@@ -203,7 +227,11 @@ func TestAdapterSubmissionQueueAndFailHardRelayDecisions(t *testing.T) {
 		svc, txJSON, blobHex := build(t)
 		var relayed []byte
 		adapter := NewLedgerServiceAdapter(svc)
-		adapter.SetTxBroadcaster(func(blob []byte) { relayed = append([]byte(nil), blob...) })
+		adapter.SetTxBroadcaster(func(_ [32]byte, blob []byte, queued bool) bool {
+			require.True(t, queued)
+			relayed = append([]byte(nil), blob...)
+			return true
+		})
 		result, err := adapter.SubmitTransaction(txJSON, blobHex)
 		require.NoError(t, err)
 		require.Equal(t, "terQUEUED", result.EngineResult)
@@ -218,7 +246,11 @@ func TestAdapterSubmissionQueueAndFailHardRelayDecisions(t *testing.T) {
 		svc, txJSON, blobHex := build(t)
 		var relayed []byte
 		adapter := NewLedgerServiceAdapter(svc)
-		adapter.SetTxBroadcaster(func(blob []byte) { relayed = append([]byte(nil), blob...) })
+		adapter.SetTxBroadcaster(func(_ [32]byte, blob []byte, queued bool) bool {
+			require.True(t, queued)
+			relayed = append([]byte(nil), blob...)
+			return true
+		})
 		result, err := adapter.SubmitTransactionFailHard(txJSON, blobHex)
 		require.NoError(t, err)
 		require.False(t, result.Applied)
