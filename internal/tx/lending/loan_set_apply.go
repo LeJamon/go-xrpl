@@ -408,7 +408,7 @@ func (l *LoanSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	b.OwnerCount++
 	b.LoanSequence++
 	if b.LoanSequence == 0 {
-		return ter.TecINTERNAL
+		return ter.TecMAX_SEQUENCE_REACHED
 	}
 	associateBrokerAsset(b, asset, ctx.Rules())
 	if r := updateBroker(ctx, brokerKey, b); r != ter.TesSUCCESS {
