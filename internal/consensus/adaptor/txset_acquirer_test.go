@@ -120,7 +120,7 @@ func rootOnlyTxSetLedgerData(t *testing.T, leafCount int) (*message.LedgerData, 
 
 // emptyTxSetLedgerData returns a TMLedgerData for txSetID carrying no
 // nodes at all. Used to drive the non-progress branch once state
-// already exists from a prior reply: rootAccepted stays false and
+// already exists from a prior reply: rootAdded stays false and
 // added stays 0, so the peer's non-progress counter increments.
 func emptyTxSetLedgerData(txSetID consensus.TxSetID) *message.LedgerData {
 	return &message.LedgerData{
@@ -312,12 +312,13 @@ func TestTxSetAcquire_PipelinesOnProgressAtRTT(t *testing.T) {
 
 func TestTxSetAcquire_DormantRetainsMapAndResumes(t *testing.T) {
 	h := newTxSetHarness()
-	ld, txSetID := rootOnlyTxSetLedgerData(t, 8)
+	_, rawID, wireNodes := buildTxSetForTest(t, 8)
+	txSetID := consensus.TxSetID(rawID)
 	h.StillNeeded(txSetID)
 
 	const maxStall = 3
 	withRetryKnobs(h.txSetAcquirer, 0, maxStall, 1_000_000, func() {
-		h.HandleData(ld, 1)
+		h.HandleData(ldFromWire(rawID, wireNodes[:1]), 1)
 		require.Equal(t, 1, len(txSetNodeRequests(h.net)))
 
 		for range maxStall + 1 {
@@ -334,7 +335,7 @@ func TestTxSetAcquire_DormantRetainsMapAndResumes(t *testing.T) {
 		require.Equal(t, nAtDormant, len(txSetNodeRequests(h.net)), "a dormant acquire must not re-request")
 
 		h.StillNeeded(txSetID)
-		h.HandleData(ld, 1)
+		h.HandleData(ldFromWire(rawID, wireNodes[1:2]), 1)
 		require.Greater(t, len(txSetNodeRequests(h.net)), nAtDormant,
 			"a re-armed dormant acquire must resume requesting from its retained partial map")
 
@@ -588,9 +589,9 @@ func TestTxSetAcquire_CleanupReleasesRetainedBytes(t *testing.T) {
 // reply carrying only NON-root nodes for a set we're not yet tracking must NOT
 // complete-empty (the bug: a fresh shamap.New has an empty root, FinishSync on
 // it "succeeds" with zero leaves → a bogus tx_count=0 completion + delete →
-// recreate storm). Instead the acquire is created rootless, the root is
-// requested (unicast to the replying peer), and the entry is RETAINED. Then
-// delivering the root + nodes completes it normally with the right tx_count.
+// recreate storm). Instead the entry is RETAINED rootless and the timer owns the
+// retry. Then delivering the root + nodes completes it normally with the right
+// tx_count.
 func TestTxSetAcquire_RootlessReplyDoesNotCompleteEmpty(t *testing.T) {
 	h := newTxSetHarness()
 	withRetryKnobs(h.txSetAcquirer, time.Hour, 1_000_000, 1_000_000, func() {
@@ -605,15 +606,12 @@ func TestTxSetAcquire_RootlessReplyDoesNotCompleteEmpty(t *testing.T) {
 		require.Empty(t, h.delivered,
 			"a rootless reply must not complete-empty and feed the engine")
 
-		// Acquire retained, rootless, not done, and the root was requested once
-		// (unicast to the replying peer).
+		// Acquire retained, rootless and not done.
 		state, tracked := h.state(txSetID)
 		require.True(t, tracked, "the acquire must be retained, not deleted")
 		require.False(t, state.haveRoot, "no root installed from a non-root-only reply")
 		require.False(t, state.done, "a rootless acquire must not be latched done")
-		require.Equal(t, 1, len(txSetNodeRequests(h.net)), "the root must be requested exactly once")
-		require.Equal(t, uint64(7), lastTxSetNodeRequest(t, h.net).peer,
-			"the root request must be unicast to the replying peer")
+		require.Empty(t, txSetNodeRequests(h.net), "a rootless reply must not ask its sender again")
 
 		// Now deliver root + all nodes → completes normally with the right count.
 		h.HandleData(ldFromWire(rawID, wireNodes), 7)
@@ -663,29 +661,88 @@ func TestTxSetAcquire_StragglerAfterDoneIsDropped(t *testing.T) {
 	})
 }
 
-func TestTxSetAcquire_DuplicateOnlyReplyPipelinesMissingNodes(t *testing.T) {
+func TestTxSetAcquire_DuplicateReplyAsksNobody(t *testing.T) {
+	_, rawID, wireNodes := buildTxSetForTest(t, 16)
+	require.Greater(t, len(wireNodes), 2)
+	id := consensus.TxSetID(rawID)
+	for name, held := range map[string][]shamap.WireNode{
+		"root":     wireNodes[:1],
+		"non-root": wireNodes[1:2],
+		"both":     wireNodes[:2],
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newTxSetHarness()
+			h.StillNeeded(id)
+			h.HandleData(ldFromWire(rawID, wireNodes[:2]), 1)
+			require.Len(t, txSetNodeRequests(h.net), 1)
+			before, _ := h.state(id)
+
+			for peer := uint64(1); peer <= 10; peer++ {
+				h.HandleData(ldFromWire(rawID, held), peer)
+			}
+
+			assert.Len(t, txSetNodeRequests(h.net), 1)
+			after, _ := h.state(id)
+			assert.Equal(t, before.lastRequest, after.lastRequest)
+			assert.Empty(t, buildExcludedPeers(after.peerNonProgress, 1), "a duplicate does not count against its sender")
+		})
+	}
+}
+
+func TestTxSetAcquire_StalledTickAfterDuplicateAsksEveryPeer(t *testing.T) {
+	_, rawID, wireNodes := buildTxSetForTest(t, 16)
+	id := consensus.TxSetID(rawID)
+	const cadence = 250 * time.Millisecond
+	for _, tc := range []struct {
+		name       string
+		duplicates int
+		broadcasts []int
+	}{
+		{name: "silent peers", broadcasts: []int{0, 0, 0, 1, 2}},
+		{name: "one duplicate", duplicates: 1, broadcasts: []int{1, 1, 1, 2, 3}},
+		{name: "a duplicate before every tick", duplicates: 5, broadcasts: []int{1, 2, 3, 4, 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTxSetHarness()
+			clock := time.Unix(1_700_000_000, 0)
+			h.now = func() time.Time { return clock }
+			h.StillNeeded(id)
+			h.HandleData(ldFromWire(rawID, wireNodes[:1]), 1)
+
+			for i, want := range tc.broadcasts {
+				clock = clock.Add(cadence - time.Millisecond)
+				if i < tc.duplicates {
+					h.HandleData(ldFromWire(rawID, wireNodes[:1]), 2)
+				}
+				clock = clock.Add(time.Millisecond)
+				h.Tick(clock)
+				require.Len(t, h.net.calls("RequestTxSetMissingNodes"), want, "tick %d", i+1)
+			}
+			assert.Len(t, h.net.calls("RequestTxSetMissingNodesFromPeer"), 1)
+		})
+	}
+}
+
+func TestTxSetAcquire_DuplicateReplyCompletesFromLocalPool(t *testing.T) {
+	blobs := [][]byte{bytes.Repeat([]byte{1}, 16), bytes.Repeat([]byte{2}, 16)}
+	set, err := newTxSet(blobs)
+	require.NoError(t, err)
+	wireNodes, err := set.shamap().WalkWireNodes()
+	require.NoError(t, err)
+	pool := make(map[consensus.TxID][]byte)
 	h := newTxSetHarness()
-	withRetryKnobs(h.txSetAcquirer, time.Hour, 1_000_000, 1_000_000, func() {
-		_, rawID, wireNodes := buildTxSetForTest(t, 16)
-		require.Greater(t, len(wireNodes), 2, "fixture must have a root and >=2 non-root nodes")
-		root := wireNodes[0]
-		firstNonRoot := wireNodes[1]
-		h.StillNeeded(consensus.TxSetID(rawID))
+	h.localTx = func(id consensus.TxID) ([]byte, error) { return pool[id], nil }
+	h.StillNeeded(set.ID())
+	h.HandleData(ldFromWire(set.ID(), wireNodes[:1]), 1)
+	require.Empty(t, h.delivered)
 
-		// Root reply → progress (installs the root) → pipelines one request.
-		h.HandleData(ldFromWire(rawID, []shamap.WireNode{root}), 1)
-		require.Equal(t, 1, len(txSetNodeRequests(h.net)), "a root reply pipelines one request")
+	require.NoError(t, set.shamap().ForEach(func(item *shamap.Item) bool {
+		pool[consensus.TxID(item.Key())] = item.Data()
+		return true
+	}))
+	h.HandleData(ldFromWire(set.ID(), wireNodes[:1]), 2)
 
-		// A reply carrying one fresh non-root node → progress → one more request.
-		h.HandleData(ldFromWire(rawID, []shamap.WireNode{firstNonRoot}), 1)
-		require.Equal(t, 2, len(txSetNodeRequests(h.net)), "a fresh non-root node pipelines one more request")
-
-		h.HandleData(ldFromWire(rawID, []shamap.WireNode{firstNonRoot}), 1)
-		require.Equal(t, 3, len(txSetNodeRequests(h.net)),
-			"a valid duplicate-only reply must pipeline the current frontier")
-		require.Equal(t, uint64(1), lastTxSetNodeRequest(t, h.net).peer,
-			"duplicate-only pipelining remains unicast to the replying peer")
-	})
+	assert.Equal(t, []consensus.TxSetID{set.ID()}, h.delivered)
 }
 
 // TestTxSetRetry_NoProgressReplyDefersToTimer pins the pipelining-model
@@ -717,13 +774,14 @@ func TestTxSetRetry_InboundProgressNeverGivesUp(t *testing.T) {
 	// MaxStallTicks deliberately small: if the inbound path fed stall
 	// telemetry it would trip and delete the acquire.
 	withRetryKnobs(h.txSetAcquirer, 0, 3, 1_000_000, func() {
-		ld, txSetID := rootOnlyTxSetLedgerData(t, 4)
+		_, rawID, wireNodes := buildTxSetForTest(t, 32)
+		txSetID := consensus.TxSetID(rawID)
 		h.StillNeeded(txSetID)
 		h.acquires[txSetID].stallTicks = 2
 
 		const replies = 25
 		for i := range replies {
-			h.HandleData(ld, uint64(i+1))
+			h.HandleData(ldFromWire(rawID, wireNodes[i:i+1]), uint64(i+1))
 		}
 		require.Equal(t, replies, len(txSetNodeRequests(h.net)),
 			"every progressing inbound reply must pipeline a request — no inbound give-up cap")
@@ -785,22 +843,22 @@ func TestTxSetRetry_ProgressResetsNonProgressCounter(t *testing.T) {
 	h := newTxSetHarness()
 	const threshold = 2
 	withRetryKnobs(h.txSetAcquirer, 0, 1_000_000, threshold, func() {
-		ld, txSetID := rootOnlyTxSetLedgerData(t, 4)
+		_, rawID, wireNodes := buildTxSetForTest(t, 4)
+		txSetID := consensus.TxSetID(rawID)
 		h.StillNeeded(txSetID)
 		noProgressLD := emptyTxSetLedgerData(txSetID)
 		const peer = uint64(11)
 
 		// Root reply creates state (progress).
-		h.HandleData(ld, peer)
+		h.HandleData(ldFromWire(rawID, wireNodes[:1]), peer)
 		require.Equal(t, 1, len(txSetNodeRequests(h.net)))
 
 		// Non-progress reply — counter[peer] = 1.
 		h.HandleData(noProgressLD, peer)
 
-		// Progress reply: same root (ErrRootAlreadySet still counts as
-		// rootAccepted=true) — resets counter[peer] to 0 and pipelines
-		// another request.
-		h.HandleData(ld, peer)
+		// Progress reply: a new node resets counter[peer] to 0 and
+		// pipelines another request.
+		h.HandleData(ldFromWire(rawID, wireNodes[1:2]), peer)
 		require.Equal(t, 2, len(txSetNodeRequests(h.net)))
 
 		// One further non-progress reply — counter[peer] = 1 again (< threshold).
@@ -931,11 +989,12 @@ func TestTxSetRetry_QueryTypeEscalation(t *testing.T) {
 	// MinInterval=0 so neither the inbound throttle nor the timer skip
 	// fires; high attempt cap so nothing is dropped mid-test.
 	withRetryKnobs(h.txSetAcquirer, 0, 1_000_000, 1_000_000, func() {
-		ld, txSetID := rootOnlyTxSetLedgerData(t, 4)
+		_, rawID, wireNodes := buildTxSetForTest(t, 4)
+		txSetID := consensus.TxSetID(rawID)
 		h.StillNeeded(txSetID)
 
 		// First attempt is inbound-driven, before any timeout → direct.
-		h.HandleData(ld, 1)
+		h.HandleData(ldFromWire(rawID, wireNodes[:1]), 1)
 		require.Equal(t, 1, len(txSetNodeRequests(h.net)), "first reply must broadcast once")
 		assert.False(t, txSetNodeRequests(h.net)[0].indirect,
 			"first-attempt request must NOT carry query_type (directly routed)")
@@ -950,7 +1009,7 @@ func TestTxSetRetry_QueryTypeEscalation(t *testing.T) {
 		// Latch: a further inbound-driven request after the timeout stays
 		// indirect (rippled re-triggers with query_type set on every reply
 		// once timeouts_ != 0, not just on the timeout itself).
-		h.HandleData(ld, 1)
+		h.HandleData(ldFromWire(rawID, wireNodes[1:2]), 1)
 		require.Equal(t, 3, len(txSetNodeRequests(h.net)))
 		assert.True(t, txSetNodeRequests(h.net)[2].indirect,
 			"after the acquisition has timed out once, subsequent requests stay indirect (latch)")
@@ -1311,63 +1370,47 @@ func TestTxSetAcquire_RejectedReplies(t *testing.T) {
 	}
 }
 
-// rippled treats bad root data as useful: it re-requests the root without
-// penalising the sender, and a valid root later in the same reply recovers.
-func TestTxSetAcquire_BadRoot(t *testing.T) {
+func TestTxSetAcquire_ReplyWithoutRootAsksNobody(t *testing.T) {
 	_, rawID, wireNodes := buildTxSetForTest(t, 8)
 	require.Greater(t, len(wireNodes), 1)
 	id := consensus.TxSetID(rawID)
+	badRoot := shamap.WireNode{NodeID: make([]byte, shamap.NodeIDSize), Data: mismatchedInnerNode(t)}
 	const peer = uint64(62)
 
-	tests := []struct {
-		name        string
-		trailing    []shamap.WireNode
-		rootRequest bool
-		delivered   bool
-		nonProgress int
+	for _, test := range []struct {
+		name  string
+		nodes []shamap.WireNode
 	}{
-		{name: "alone", rootRequest: true},
-		{name: "then valid root", trailing: wireNodes, delivered: true},
-		{
-			name:        "then non-root",
-			trailing:    wireNodes[1:2],
-			rootRequest: true,
-			nonProgress: 1,
-		},
-	}
-	for _, test := range tests {
+		{name: "bad root", nodes: []shamap.WireNode{badRoot}},
+		{name: "bad root then valid root", nodes: append([]shamap.WireNode{badRoot}, wireNodes...)},
+		{name: "bad root then non-root", nodes: []shamap.WireNode{badRoot, wireNodes[1]}},
+		{name: "non-root", nodes: wireNodes[1:2]},
+	} {
 		t.Run(test.name, func(t *testing.T) {
 			h := newTxSetHarness()
+			clock := time.Unix(1_700_000_000, 0)
+			h.now = func() time.Time { return clock }
 			h.StillNeeded(id)
-			reply := ldFromWire(rawID, test.trailing)
-			reply.Nodes = append([]message.LedgerNode{{
-				NodeID:   make([]byte, shamap.NodeIDSize),
-				NodeData: mismatchedInnerNode(t),
-			}}, reply.Nodes...)
 
-			h.HandleData(reply, peer)
+			for range h.knobs.NormalTimeouts {
+				require.Empty(t, txSetNodeRequests(h.net))
+				clock = clock.Add(h.knobs.MinInterval)
+				h.HandleData(ldFromWire(rawID, test.nodes), peer)
+				h.Tick(clock)
+			}
 
 			assert.Empty(t, h.net.badData())
-			if test.rootRequest {
-				require.Equal(t, 1, len(txSetNodeRequests(h.net)), "a rootless reply must re-request the root")
-				req := lastTxSetNodeRequest(t, h.net)
-				assert.Equal(t, peer, req.peer)
-				require.Len(t, req.nodes, 1)
-				assert.True(t, isShamapRootNodeID(req.nodes[0]))
-			} else {
-				assert.Empty(t, txSetNodeRequests(h.net))
-			}
-			if test.delivered {
-				require.Equal(t, []consensus.TxSetID{id}, h.delivered,
-					"a valid root later in the reply must recover from an earlier bad root")
-				return
-			}
 			assert.Empty(t, h.delivered)
+			requests := h.net.calls("RequestTxSetMissingNodes")
+			require.Len(t, requests, 1, "the timer asks every peer for the root")
+			require.Len(t, requests[0].nodes, 1)
+			assert.True(t, isShamapRootNodeID(requests[0].nodes[0]))
 			state, ok := h.state(id)
 			require.True(t, ok)
 			assert.False(t, state.haveRoot)
-			assert.Equal(t, test.nonProgress, state.peerNonProgress[peer], "bad root must not deprioritize its peer")
-			assert.Zero(t, state.stallTicks, "a useful reply resets consecutive stall accounting")
+
+			h.HandleData(ldFromWire(rawID, wireNodes), peer)
+			assert.Equal(t, []consensus.TxSetID{id}, h.delivered)
 		})
 	}
 }

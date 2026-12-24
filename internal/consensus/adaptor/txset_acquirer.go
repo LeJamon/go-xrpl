@@ -66,6 +66,9 @@ type txSetAcquireState struct {
 	stallTicks      int
 	peerNonProgress map[uint64]int
 
+	// askAfterDuplicate has the next stalled tick ask before NormalTimeouts.
+	askAfterDuplicate bool
+
 	// timedOut latches once the stall timer (Tick) has
 	// re-triggered this acquisition — go-xrpl's analogue of rippled's
 	// TransactionAcquire timeouts_ != 0. Once set, every subsequent
@@ -456,12 +459,11 @@ func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
 		a.mu.Unlock()
 	}()
 
-	// Root NodeID is 33 zero bytes. AddRootNode is idempotent
-	// (ErrRootAlreadySet treated as success). rootAccepted feeds
-	// per-peer progress accounting so a peer whose reply contains
-	// only the root still counts as making progress.
-	rootAccepted := false
-	badRootProvided := false
+	added := 0
+	duplicates := 0
+
+	// Root NodeID is 33 zero bytes.
+	rootAdded := false
 	for _, node := range ld.Nodes {
 		if !isShamapRootNodeID(node.NodeID) {
 			continue
@@ -475,14 +477,13 @@ func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
 		err := txMap.AddRootNode([32]byte(txSetID), node.NodeData)
 		switch {
 		case err == nil:
-			rootAccepted = true
+			rootAdded = true
 		case errors.Is(err, shamap.ErrRootAlreadySet):
-			rootAccepted = true
+			duplicates++
 			if !haveRoot {
 				a.releaseTxSetNodeBytes(txSetID, state, txMap, nodeBytes)
 			}
 		default:
-			badRootProvided = true
 			if !haveRoot {
 				a.releaseTxSetNodeBytes(txSetID, state, txMap, nodeBytes)
 			}
@@ -490,34 +491,31 @@ func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
 				"t", "consensus", "event", "txset-reject",
 				"txset", fmt.Sprintf("%x", txSetID[:8]),
 				"error", err.Error())
+			a.noteNonProgress(state, originPeer)
+			return
 		}
-		continue
 	}
-	if rootAccepted && !haveRoot {
+	if rootAdded {
 		haveRoot = true
 		a.mu.Lock()
 		state.haveRoot = true
 		a.mu.Unlock()
 	}
 
-	// Process nodes in wire order. A bad root is tolerated and processing
-	// continues, while a bad non-root invalidates the reply immediately.
-	added := 0
-	duplicates := 0
-	replyValid := true
+	// A bad node invalidates the whole reply, even after useful ones.
 	for _, node := range ld.Nodes {
 		if isShamapRootNodeID(node.NodeID) {
 			continue
 		}
 		parsedID, err := shamap.ParseNodeID(node.NodeID)
 		if err != nil {
-			replyValid = false
 			a.logger.Debug("tx-set sync: malformed node ID",
 				"t", "consensus", "event", "txset-node-reject",
 				"txset", fmt.Sprintf("%x", txSetID[:8]),
 				"node_id_len", len(node.NodeID),
 				"error", err.Error())
-			break
+			a.noteNonProgress(state, originPeer)
+			return
 		}
 		nodeBytes := int64(len(node.NodeID)) + int64(len(node.NodeData))
 		if !a.reserveTxSetNodeBytes(txSetID, state, txMap, nodeBytes) {
@@ -532,14 +530,14 @@ func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
 			continue
 		}
 		if res == shamap.NodeInvalid {
-			replyValid = false
 			a.logger.Debug("tx-set sync: node rejected",
 				"t", "consensus", "event", "txset-node-reject",
 				"txset", fmt.Sprintf("%x", txSetID[:8]),
 				"node_id", fmt.Sprintf("%x", node.NodeID),
 				"node_data_len", len(node.NodeData),
 				"error", err)
-			break
+			a.noteNonProgress(state, originPeer)
+			return
 		}
 		if res == shamap.NodeDuplicate {
 			duplicates++
@@ -549,50 +547,7 @@ func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
 		a.learnTxFromLeaf(originPeer, node.NodeData)
 	}
 
-	if !replyValid {
-		a.mu.Lock()
-		if originPeer != 0 {
-			state.peerNonProgress[originPeer]++
-		}
-		a.mu.Unlock()
-		if !haveRoot {
-			a.mu.Lock()
-			indirect := state.timedOut
-			a.mu.Unlock()
-			if err := a.requestTxSetRoot(txSetID, originPeer, indirect); err != nil {
-				a.logger.Info("tx-set sync: root request failed",
-					"t", "consensus", "event", "txset-reject",
-					"txset", fmt.Sprintf("%x", txSetID[:8]),
-					"error", err.Error())
-			}
-		}
-		return
-	}
-
 	if !haveRoot {
-		a.mu.Lock()
-		if originPeer != 0 {
-			if badRootProvided {
-				state.peerNonProgress[originPeer] = 0
-			} else {
-				state.peerNonProgress[originPeer]++
-			}
-		}
-		if badRootProvided {
-			now := a.now()
-			state.dormant = false
-			state.attempts++
-			state.lastRequest = now
-			state.lastUpdate = now
-		}
-		indirect := state.timedOut
-		a.mu.Unlock()
-		if err := a.requestTxSetRoot(txSetID, originPeer, indirect); err != nil {
-			a.logger.Info("tx-set sync: root request failed",
-				"t", "consensus", "event", "txset-reject",
-				"txset", fmt.Sprintf("%x", txSetID[:8]),
-				"error", err.Error())
-		}
 		return
 	}
 
@@ -640,17 +595,15 @@ func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
 		}
 
 		if len(remaining) > 0 {
-			madeProgress := added > 0 || rootAccepted
-			validAllDuplicate := duplicates > 0 && added == 0 && !rootAccepted
 			a.mu.Lock()
 			// Knobs are read under mu so a test override can't tear a
 			// half-updated struct into the hot path.
 			knobs := a.knobs
-			if !madeProgress && !validAllDuplicate {
-				// No fresh attach: do NOT re-request inline — that would let a
-				// junk/empty-reply peer amplify into a broadcast storm; let the
-				// 250ms stall timer drive it.
-				if originPeer != 0 && !resourceLimited {
+			if added == 0 && !rootAdded {
+				// Every peer answers a broadcast: asking here would repeat per copy.
+				if duplicates > 0 {
+					state.askAfterDuplicate = true
+				} else if originPeer != 0 && !resourceLimited {
 					state.peerNonProgress[originPeer]++
 				}
 				a.mu.Unlock()
@@ -662,10 +615,8 @@ func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
 				return
 			}
 			// Useful reply: pipeline the next missing-nodes request
-			// IMMEDIATELY. A valid duplicate is useful even though it does not
-			// attach a fresh node.
-			// The RTT itself rate-limits (one re-request per received reply),
-			// so there is no storm and no MinInterval gate is needed. A fresh
+			// IMMEDIATELY. The RTT itself rate-limits (one re-request per
+			// useful reply), so no MinInterval gate is needed. A fresh
 			// lastRequest keeps the stall timer out of an actively-progressing
 			// acquire; un-dormant so a resumed acquire keeps pipelining.
 			// Give-up lives only on the timer.
@@ -734,6 +685,15 @@ func (a *txSetAcquirer) deleteTxSetAcquire(txSetID consensus.TxSetID) {
 	a.mu.Unlock()
 }
 
+func (a *txSetAcquirer) noteNonProgress(state *txSetAcquireState, peer uint64) {
+	if peer == 0 {
+		return
+	}
+	a.mu.Lock()
+	state.peerNonProgress[peer]++
+	a.mu.Unlock()
+}
+
 func (a *txSetAcquirer) markTxSetComplete(txSetID consensus.TxSetID) {
 	a.mu.Lock()
 	if state, ok := a.acquires[txSetID]; ok {
@@ -752,19 +712,6 @@ func (a *txSetAcquirer) markTxSetFailed(txSetID consensus.TxSetID) {
 		state.completed = false
 	}
 	a.mu.Unlock()
-}
-
-// requestTxSetRoot (re)fetches the SHAMap root (the 33-byte zero node ID) of a
-// tx-set. It unicasts to the replying peer when known, falling back to a
-// broadcast when the origin is unknown. Both paths skip Adaptor.RequestTxSet so
-// onTxSetRequested (StillNeeded) does not reset the acquire's stall
-// bookkeeping.
-func (a *txSetAcquirer) requestTxSetRoot(txSetID consensus.TxSetID, originPeer uint64, indirect bool) error {
-	rootID := [][]byte{make([]byte, shamap.NodeIDSize)}
-	if originPeer != 0 {
-		return a.network.RequestTxSetMissingNodesFromPeer(txSetID, rootID, originPeer, indirect)
-	}
-	return a.network.RequestTxSetMissingNodes(txSetID, rootID, nil, indirect)
 }
 
 // requestTxSetMissingNodesUnicast pipelines the next missing-nodes request to
@@ -1003,9 +950,10 @@ func (a *txSetAcquirer) Tick(now time.Time) {
 			drops = append(drops, txSetDrop{id: id, attempts: state.attempts, missing: len(missing)})
 			continue
 		}
-		if state.stallTicks < knobs.NormalTimeouts {
+		if state.stallTicks < knobs.NormalTimeouts && !state.askAfterDuplicate {
 			continue
 		}
+		state.askAfterDuplicate = false
 		state.attempts++
 		state.lastRequest = now
 		excluded := buildExcludedPeers(state.peerNonProgress, knobs.PeerNonProgressThreshold)
@@ -1044,7 +992,7 @@ func (a *txSetAcquirer) Tick(now time.Time) {
 		// Broadcast the root fetch (post-stall → indirect). Uses the
 		// missing-nodes path, not RequestTxSet, so onTxSetRequested does not
 		// reset the stall accounting we just advanced.
-		if err := a.requestTxSetRoot(id, 0, true); err != nil {
+		if err := a.network.RequestTxSetMissingNodes(id, [][]byte{make([]byte, shamap.NodeIDSize)}, nil, true); err != nil {
 			a.logger.Info("tx-set sync: timer root request failed",
 				"t", "consensus", "event", "txset-reject",
 				"txset", fmt.Sprintf("%x", id[:8]),
