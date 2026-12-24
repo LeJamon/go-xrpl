@@ -505,7 +505,7 @@ func pow10Big(n int) *big.Int {
 // result: it forms the quotient muldiv(numMantissa, 10^17, denMantissa) + 5 at
 // exponent numExp-denExp-17, then lets the standard IOU canonicalization round
 // it back into [10^15, 10^16). That canonicalization is switchover-gated —
-// round-to-nearest-ties-to-even when fixUniversalNumber is enabled (the mainnet
+// rounding under mode when fixUniversalNumber is enabled (the mainnet
 // regime), truncation otherwise — so GetRate and Amount.Div share one rounding
 // rule instead of each hard-coding a different one.
 //
@@ -520,13 +520,14 @@ func divideIOUWithNumberContext(
 	negative bool,
 	currency, issuer string,
 	ctx NumberContext,
+	mode RoundingMode,
 ) Amount {
 	mantissa, exponent := divideIOUComponents(numMantissa, numExp, denMantissa, denExp, ctx.MPTokensV2Enabled())
 	signedMantissa := int64(mantissa)
 	if negative {
 		signedMantissa = -signedMantissa
 	}
-	return ctx.IssuedAmount(signedMantissa, exponent, currency, issuer, RoundToNearest)
+	return ctx.IssuedAmount(signedMantissa, exponent, currency, issuer, mode)
 }
 
 func divideIOUComponents(numMantissa uint64, numExp int, denMantissa uint64, denExp int, dropDigit bool) (uint64, int) {
@@ -546,8 +547,9 @@ func divideIOUComponents(numMantissa uint64, numExp int, denMantissa uint64, den
 	return quotient + 5, offset
 }
 
-// DivideByInt divides an amount by an integer using the active Number scale.
-func (c NumberContext) DivideByInt(amount Amount, divisor int64) Amount {
+// DivideByInt divides an amount by an integer using the active Number scale and
+// rounds the quotient under mode.
+func (c NumberContext) DivideByInt(amount Amount, divisor int64, mode RoundingMode) Amount {
 	if divisor == 0 {
 		panic("division by zero")
 	}
@@ -570,7 +572,7 @@ func (c NumberContext) DivideByInt(amount Amount, divisor int64) Amount {
 		}
 		q.Add(q, big.NewInt(5))
 		if exponent <= -20 {
-			return c.ToAmount(c.Int(0), amount, RoundToNearest)
+			return c.ToAmount(c.Int(0), amount, mode)
 		}
 		negative := amount.IsNegative() != (divisor < 0)
 		if q.IsUint64() {
@@ -580,14 +582,14 @@ func (c NumberContext) DivideByInt(amount Amount, divisor int64) Amount {
 				exponent: exponent,
 				scale:    c.Scale(),
 			}
-			return c.ToAmount(n, amount, RoundToNearest)
+			return c.ToAmount(n, amount, mode)
 		}
-		return c.ToAmount(normalizeFromBig(negative, q, exponent, c.Scale(), RoundToNearest), amount, RoundToNearest)
+		return c.ToAmount(normalizeFromBig(negative, q, exponent, c.Scale(), mode), amount, mode)
 	}
 	num, numExp := rateMantissa(amount)
 	den, denExp := rateMantissa(NewXRPAmountFromInt(divisor))
 	negative := amount.IsNegative() != (divisor < 0)
-	return divideIOUWithNumberContext(num, numExp, den, denExp, negative, amount.Currency, amount.Issuer, c)
+	return divideIOUWithNumberContext(num, numExp, den, denExp, negative, amount.Currency, amount.Issuer, c, mode)
 }
 
 // divideNoIssueNumber is the Number path of divide(num, den, noIssue()) for an
@@ -623,6 +625,7 @@ func DivideNoIssueWithNumberContext(num, den Amount, ctx NumberContext) Amount {
 		"",
 		"",
 		NewNumberContext(MantissaScaleLarge, true).WithMPTokensV2(ctx.MPTokensV2Enabled()),
+		RoundToNearest,
 	)
 }
 

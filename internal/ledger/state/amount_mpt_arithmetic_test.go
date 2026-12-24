@@ -132,7 +132,7 @@ func TestDivideByIntPreservesRawMPTAmount(t *testing.T) {
 		NewMPTAmountDirect(60_000_000_000_000_003, "token", "rIssuer"),
 		NewMPTAmountWithIssuanceID(60_000_000_000_000_003, "rIssuer", arithmeticMPTID),
 	} {
-		result := ctx.DivideByInt(amount, 6)
+		result := ctx.DivideByInt(amount, 6, RoundToNearest)
 		require.Equal(t, int64(10_000_000_000_000_001), mustMPTRaw(t, result))
 		require.Equal(t, amount.Issuer, result.Issuer)
 		require.Equal(t, amount.Currency, result.Currency)

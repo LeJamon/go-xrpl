@@ -11,6 +11,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/crypto/secp256k1"
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
@@ -542,6 +543,69 @@ func testRewardRoundingOverDistribution(t *testing.T, rewardDrops int64, witness
 	env.EnableFeatureNow("fixXChainRewardRounding")
 	jtx.RequireTxSuccess(t, env.Submit(claim()))
 	require.False(t, env.LedgerEntryExists(keylet.XChainClaimID(claimBridge, claimID)))
+}
+
+func TestXChainAccountCreateAttestationSplitsIssuedReward(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		rounding  bool
+		reward    string
+		witnesses int
+		wantCode  string
+		wantShare string
+		wantDoor  string
+	}{
+		{name: "legacy exact split", reward: "3", witnesses: 2, wantCode: "tesSUCCESS", wantShare: "1.5", wantDoor: "7"},
+		{name: "fixed exact split", rounding: true, reward: "3", witnesses: 2, wantCode: "tesSUCCESS", wantShare: "1.5", wantDoor: "7"},
+		{name: "legacy rounds to nearest", reward: "1", witnesses: 3, wantCode: "tesSUCCESS", wantShare: "0.3333333333333334", wantDoor: "9.000000000000001"},
+		{name: "fixed rounds down", rounding: true, reward: "1", witnesses: 3, wantCode: "tesSUCCESS", wantShare: "0.3333333333333333", wantDoor: "9.000000000000001"},
+		{name: "legacy overpays", reward: "9.000000000000001", witnesses: 2, wantCode: "tecINTERNAL", wantShare: "0", wantDoor: "10"},
+		{name: "fixed leaves the remainder", rounding: true, reward: "9.000000000000001", witnesses: 2, wantCode: "tesSUCCESS", wantShare: "4.5", wantDoor: "1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			env := jtx.NewTestEnv(t)
+			env.EnableFeature("XChainBridge")
+			if !test.rounding {
+				env.DisableFeature("fixXChainRewardRounding")
+			}
+			env.Close()
+
+			witnesses := make([]*jtx.Account, test.witnesses)
+			for i := range witnesses {
+				witnesses[i] = jtx.NewAccount("xchain-issued-witness-" + strconv.Itoa(i+1))
+			}
+			bridge, door, owner := newAttestationBridge(t, env, uint32(test.witnesses), witnesses...)
+			gateway := jtx.NewAccount("xchain-issued-gateway")
+			env.FundAmount(gateway, uint64(5_000*dropsPerXRP))
+			env.Close()
+			usd := func(value string) txcore.Amount {
+				amount, err := state.NewIssuedAmountFromDecimalString(value, "USD", gateway.Address)
+				require.NoError(t, err)
+				return amount
+			}
+			for _, account := range append([]*jtx.Account{door}, witnesses...) {
+				env.Trust(account, usd("100"))
+			}
+			env.PayIOU(gateway, door, gateway, "USD", 10)
+			env.Close()
+
+			destination := jtx.NewAccount("xchain-issued-destination")
+			var result jtx.TxResult
+			for i, witness := range witnesses {
+				result = env.Submit(newCreateAttestation(t, witness, witness, bridge, 1, owner.Address, destination.Address,
+					txcore.NewXRPAmount(250*dropsPerXRP), usd(test.reward)))
+				if i < len(witnesses)-1 {
+					jtx.RequireTxSuccess(t, result)
+				}
+			}
+			require.Equal(t, test.wantCode, result.Code)
+			require.Equal(t, test.wantCode == "tesSUCCESS", env.Exists(destination))
+			for _, witness := range witnesses {
+				require.Equal(t, usd(test.wantShare).Value(), env.IOUBalance(witness, gateway, "USD").Value())
+			}
+			require.Equal(t, usd(test.wantDoor).Value(), env.IOUBalance(door, gateway, "USD").Value())
+		})
+	}
 }
 
 func TestXChainClaimAttestationPersistsWhenRewardIsUnfunded(t *testing.T) {
