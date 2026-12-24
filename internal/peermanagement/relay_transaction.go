@@ -52,6 +52,10 @@ func transactionHashFromFrame(frame []byte) ([32]byte, bool) {
 	if err != nil || header.MessageType != message.TypeTransaction {
 		return [32]byte{}, false
 	}
+	return transactionHash(payload)
+}
+
+func transactionHash(payload []byte) ([32]byte, bool) {
 	decoded, err := message.Decode(message.TypeTransaction, payload)
 	if err != nil {
 		return [32]byte{}, false

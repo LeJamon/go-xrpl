@@ -3,6 +3,9 @@ package peermanagement
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -10,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
+	"github.com/LeJamon/go-xrpl/crypto/sha512half"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/cluster"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
@@ -213,7 +217,8 @@ func TestSendTxQueueAnnounce_NoProvider_NoOp(t *testing.T) {
 	o.sendTxQueueAnnounce()
 }
 
-func TestSendTxQueueAnnounce_DrainsPerPeerQueueWithoutStarvation(t *testing.T) {
+func newTxQueueTestOverlay(t *testing.T) (*Overlay, *Peer) {
+	t.Helper()
 	id, err := NewIdentity()
 	require.NoError(t, err)
 	caps := NewPeerCapabilities()
@@ -221,40 +226,111 @@ func TestSendTxQueueAnnounce_DrainsPerPeerQueueWithoutStarvation(t *testing.T) {
 	peer := NewPeer(PeerID(7), Endpoint{Host: "127.0.0.1", Port: 51235}, false, id, make(chan Event, 1))
 	peer.setState(PeerStateConnected)
 	peer.capabilities = caps
-	o := &Overlay{
+	return &Overlay{
 		cfg:   Config{EnableTxReduceRelay: true},
 		peers: map[PeerID]*Peer{peer.ID(): peer},
-	}
+	}, peer
+}
 
-	for i := 1; i <= txQueueMaxEntriesPerFrame*2+1; i++ {
+func queueTxHashes(t *testing.T, peer *Peer, first, count int) [][]byte {
+	t.Helper()
+	hashes := make([][]byte, count)
+	for i := range hashes {
 		var hash [32]byte
-		hash[0] = byte(i >> 8)
-		hash[1] = byte(i)
-		peer.addTxQueue(hash)
+		binary.BigEndian.PutUint32(hash[:], uint32(first+i))
+		require.True(t, peer.addTxQueue(hash))
+		hashes[i] = hash[:]
 	}
-	require.Equal(t, txQueueMaxEntriesPerFrame*2+1, peer.txQueueLen())
+	return hashes
+}
 
-	for want := range 3 {
-		o.sendTxQueueAnnounce()
-		frame := requireOutboundFrame(t, peer)
-		_, payload, readErr := readTestFrame(bytes.NewReader(frame))
-		require.NoError(t, readErr)
-		decoded, decodeErr := message.Decode(message.TypeHaveTransactions, payload)
-		require.NoError(t, decodeErr)
-		have, ok := decoded.(*message.HaveTransactions)
-		require.True(t, ok)
-		wantCount := txQueueMaxEntriesPerFrame
-		if want == 2 {
-			wantCount = 1
-		}
-		require.Len(t, have.Hashes, wantCount)
-		var first [32]byte
-		copy(first[:], have.Hashes[0])
-		firstIndex := want*txQueueMaxEntriesPerFrame + 1
-		assert.Equal(t, byte(firstIndex>>8), first[0])
-		assert.Equal(t, byte(firstIndex), first[1])
+func announcedTxFrame(t *testing.T, peer *Peer) ([]byte, [][]byte) {
+	t.Helper()
+	_, payload, err := readTestFrame(bytes.NewReader(requireOutboundFrame(t, peer)))
+	require.NoError(t, err)
+	decoded, err := message.Decode(message.TypeHaveTransactions, payload)
+	require.NoError(t, err)
+	hashes := decoded.(*message.HaveTransactions).Hashes
+	slices.SortFunc(hashes, bytes.Compare)
+	return payload, hashes
+}
+
+func TestSendTxQueueAnnounce_DrainsPerPeerQueueWithoutStarvation(t *testing.T) {
+	for _, queued := range []int{1, 64, 65, 300, MaxTxQueueSize} {
+		t.Run(fmt.Sprintf("queued=%d", queued), func(t *testing.T) {
+			o, peer := newTxQueueTestOverlay(t)
+			want := queueTxHashes(t, peer, 1, queued)
+
+			o.sendTxQueueAnnounce()
+			_, announced := announcedTxFrame(t, peer)
+			assert.Equal(t, want, announced)
+			assert.Zero(t, peer.txQueueLen())
+
+			o.sendTxQueueAnnounce()
+			assert.Zero(t, peer.outbound.snapshot().TotalFrames)
+		})
 	}
-	assert.Zero(t, peer.txQueueLen())
+}
+
+func TestAddTxQueue_AnnouncesFullQueueBeforeNextHash(t *testing.T) {
+	_, peer := newTxQueueTestOverlay(t)
+	want := queueTxHashes(t, peer, 1, MaxTxQueueSize)
+	require.Zero(t, peer.outbound.snapshot().TotalFrames)
+
+	queueTxHashes(t, peer, 1, 1)
+	require.Zero(t, peer.outbound.snapshot().TotalFrames, "a queued hash is not added twice")
+
+	queueTxHashes(t, peer, MaxTxQueueSize+1, 1)
+	_, announced := announcedTxFrame(t, peer)
+	assert.Equal(t, want, announced)
+	assert.Equal(t, 1, peer.txQueueLen())
+}
+
+func TestHaveTransactions_FullQueueFrameIsRequestedWhole(t *testing.T) {
+	sender, link := newTxQueueTestOverlay(t)
+	want := queueTxHashes(t, link, 1, MaxTxQueueSize)
+	sender.sendTxQueueAnnounce()
+	payload, _ := announcedTxFrame(t, link)
+	require.NoError(t, message.Preflight(message.TypeHaveTransactions, payload))
+
+	receiver, from := newTxQueueTestOverlay(t)
+	receiver.txRecordProvider = func([32]byte) (TxRecord, bool) { return TxRecord{}, false }
+	receiver.onMessageReceived(Event{PeerID: from.ID(), MessageType: message.TypeHaveTransactions, Payload: payload})
+
+	_, payload, err := readTestFrame(bytes.NewReader(requireOutboundFrame(t, from)))
+	require.NoError(t, err)
+	decoded, err := message.Decode(message.TypeGetObjects, payload)
+	require.NoError(t, err)
+	objects := decoded.(*message.GetObjectByHash).Objects
+	requested := make([][]byte, len(objects))
+	for i, object := range objects {
+		requested[i] = object.Hash
+	}
+	slices.SortFunc(requested, bytes.Compare)
+	assert.Equal(t, want, requested)
+}
+
+func TestReceivedTransactionIsNotAnnouncedToItsSender(t *testing.T) {
+	o, sender := newTxQueueTestOverlay(t)
+	o.txMessages = make(chan *InboundMessage, 2)
+	other := NewPeer(PeerID(8), Endpoint{Host: "127.0.0.2", Port: 51235}, false, sender.identity, make(chan Event, 1))
+	o.peers[other.ID()] = other
+
+	blob := []byte{0xAA}
+	hash := sha512half.Sum(protocol.HashPrefixTransactionID().Bytes(), blob)
+	kept := queueTxHashes(t, sender, 1, 2)
+	require.True(t, sender.addTxQueue(hash))
+	require.True(t, other.addTxQueue(hash))
+
+	payload, err := message.Encode(&message.Transaction{RawTransaction: blob, Status: message.TxStatusCurrent})
+	require.NoError(t, err)
+	o.onMessageReceived(Event{PeerID: sender.ID(), MessageType: message.TypeTransaction, Payload: payload})
+
+	require.Len(t, o.txMessages, 1)
+	o.sendTxQueueAnnounce()
+	_, announced := announcedTxFrame(t, sender)
+	assert.Equal(t, kept, announced)
+	assert.Equal(t, 1, other.txQueueLen())
 }
 
 func TestSendTxQueueAnnounce_ReleasesPeersLockBeforeEnqueue(t *testing.T) {
@@ -458,7 +534,7 @@ func TestServeDoTransactions_RejectsMoreThanCacheCap(t *testing.T) {
 	}
 	peer := NewPeer(PeerID(9), Endpoint{Host: "127.0.0.1", Port: 51235}, false, id, make(chan Event, 1))
 	o.peers[peer.ID()] = peer
-	objects := make([]message.IndexedObject, peerTxQueueMax+1)
+	objects := make([]message.IndexedObject, MaxTxQueueSize+1)
 	for i := range objects {
 		objects[i].Hash = make([]byte, 32)
 		objects[i].Hash[0] = byte(i)

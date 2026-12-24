@@ -223,7 +223,7 @@ func TestRelayTransaction_DerivesHashForSuppressedPeers(t *testing.T) {
 			queued++
 			p := o.peers[id]
 			p.txQueueMu.Lock()
-			assert.Equal(t, want, p.txQueue[0])
+			assert.Contains(t, p.txQueue, want)
 			p.txQueueMu.Unlock()
 		}
 	}
@@ -291,7 +291,7 @@ func TestRelayTransaction_FullQueueSendFailureRetainsBoundedQueue(t *testing.T) 
 	suppressed := relayTestPeer(t, ident, 2, true)
 	o.peers[1] = origin
 	o.peers[2] = suppressed
-	for i := 1; i <= peerTxQueueMax; i++ {
+	for i := 1; i <= MaxTxQueueSize; i++ {
 		var hash [32]byte
 		hash[0] = byte(i >> 8)
 		hash[1] = byte(i)
@@ -303,7 +303,7 @@ func TestRelayTransaction_FullQueueSendFailureRetainsBoundedQueue(t *testing.T) 
 	beforeDrops := suppressed.SendDrops()
 	o.RelayTransaction(1, relayTestFrame(t))
 
-	assert.Equal(t, peerTxQueueMax, suppressed.txQueueLen(),
+	assert.Equal(t, MaxTxQueueSize, suppressed.txQueueLen(),
 		"a failed announcement send must retain the bounded queue")
 	assert.GreaterOrEqual(t, suppressed.SendDrops(), beforeDrops+2,
 		"queue admission failure must trigger an attempted full-frame fallback")
