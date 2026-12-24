@@ -22,13 +22,10 @@ type StoredManifests struct {
 // Store persists the two manifest cache namespaces atomically.
 type Store interface {
 	Load(context.Context) (StoredManifests, error)
+	// Add appends manifests without rewriting the tables.
+	Add(context.Context, StoredManifests) error
 	Replace(context.Context, StoredManifests) error
 	Close() error
-}
-
-// PublisherAdder appends one publisher manifest without rewriting the table.
-type PublisherAdder interface {
-	AddPublisher(context.Context, []byte) error
 }
 
 type sqliteStore struct {
@@ -152,14 +149,21 @@ func (s *sqliteStore) Replace(ctx context.Context, manifests StoredManifests) er
 	if _, err := tx.ExecContext(ctx, "DELETE FROM PublisherManifests"); err != nil {
 		return fmt.Errorf("manifest store: clear publishers: %w", err)
 	}
-	if err := insertManifestRows(ctx, tx, validatorNamespace, manifests.Validators); err != nil {
-		return fmt.Errorf("manifest store: replace validators: %w", err)
-	}
-	if err := insertManifestRows(ctx, tx, publisherNamespace, manifests.Publishers); err != nil {
-		return fmt.Errorf("manifest store: replace publishers: %w", err)
+	if err := insertManifests(ctx, tx, manifests); err != nil {
+		return fmt.Errorf("manifest store: replace: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("manifest store: commit replace: %w", err)
+	}
+	return nil
+}
+
+func insertManifests(ctx context.Context, tx *sql.Tx, manifests StoredManifests) error {
+	if err := insertManifestRows(ctx, tx, validatorNamespace, manifests.Validators); err != nil {
+		return fmt.Errorf("validators: %w", err)
+	}
+	if err := insertManifestRows(ctx, tx, publisherNamespace, manifests.Publishers); err != nil {
+		return fmt.Errorf("publishers: %w", err)
 	}
 	return nil
 }
@@ -187,7 +191,7 @@ func insertManifestRows(ctx context.Context, tx *sql.Tx, namespace manifestNames
 	return nil
 }
 
-func (s *sqliteStore) AddPublisher(ctx context.Context, raw []byte) error {
+func (s *sqliteStore) Add(ctx context.Context, manifests StoredManifests) error {
 	if s == nil {
 		return errors.New("manifest store: closed")
 	}
@@ -198,14 +202,14 @@ func (s *sqliteStore) AddPublisher(ctx context.Context, raw []byte) error {
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("manifest store: begin add publisher: %w", err)
+		return fmt.Errorf("manifest store: begin add: %w", err)
 	}
 	defer tx.Rollback()
-	if err := insertManifestRows(ctx, tx, publisherNamespace, [][]byte{raw}); err != nil {
-		return fmt.Errorf("manifest store: add publisher: %w", err)
+	if err := insertManifests(ctx, tx, manifests); err != nil {
+		return fmt.Errorf("manifest store: add: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("manifest store: commit add publisher: %w", err)
+		return fmt.Errorf("manifest store: commit add: %w", err)
 	}
 	return nil
 }

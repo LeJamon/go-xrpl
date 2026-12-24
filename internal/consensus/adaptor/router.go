@@ -197,7 +197,9 @@ type Router struct {
 	// manifestClassify resolves a parsed master key to the cache admission
 	// policy. Production classifies listed/trusted keys as Uncapped and all
 	// others as Capped before applying a manifest.
-	manifestClassify       func([33]byte) manifest.ManifestRateLimitCapPolicy
+	manifestClassify func([33]byte) manifest.ManifestRateLimitCapPolicy
+	// saveListedManifests persists the accepted manifests of listed validators.
+	saveListedManifests    func(wires [][]byte) error
 	manifestUntrustedLimit int
 	manifestShuffle        func([][]byte)
 	manifestWorkerCancel   context.CancelFunc
@@ -293,6 +295,8 @@ type routerDeps struct {
 	overlay   routerOverlay
 	// manifestClassify nil treats every manifest as uncapped.
 	manifestClassify func([33]byte) manifest.ManifestRateLimitCapPolicy
+	// saveListedManifests nil leaves persistence to the clean stop.
+	saveListedManifests func(wires [][]byte) error
 	// manifestUntrustedLimit nil keeps the manifest cache's own limit.
 	manifestUntrustedLimit *int
 
@@ -369,6 +373,7 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		manifests:              deps.manifests,
 		overlay:                deps.overlay,
 		manifestClassify:       deps.manifestClassify,
+		saveListedManifests:    deps.saveListedManifests,
 		peerSessions:           deps.peerSessions,
 		validatorList:          deps.validatorList,
 		logger:                 logger,
