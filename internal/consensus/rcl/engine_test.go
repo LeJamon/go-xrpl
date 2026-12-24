@@ -90,13 +90,12 @@ type mockAdaptor struct {
 	amendmentBlocked bool
 
 	// Validator info
-	nodeID                    consensus.NodeID
-	trusted                   map[consensus.NodeID]bool
-	quorum                    int
-	negativeUNL               []consensus.NodeID
-	fullyValidatedCalls       []finalityKey
-	onFullyValidated          func(consensus.LedgerID, uint32)
-	onValidationConfigChanged func()
+	nodeID              consensus.NodeID
+	trusted             map[consensus.NodeID]bool
+	quorum              int
+	negativeUNL         []consensus.NodeID
+	fullyValidatedCalls []finalityKey
+	onFullyValidated    func(consensus.LedgerID, uint32)
 
 	// listed backs the optional ListedOracle; nil/empty = nothing listed.
 	listed map[consensus.NodeID]bool
@@ -684,18 +683,6 @@ func (a *mockAdaptor) OnLedgerFullyValidated(ledgerID consensus.LedgerID, seq ui
 	if hook != nil {
 		hook(ledgerID, seq)
 	}
-	a.mu.RLock()
-	configChanged := a.onValidationConfigChanged
-	a.mu.RUnlock()
-	if configChanged != nil {
-		configChanged()
-	}
-}
-
-func (a *mockAdaptor) OnValidationConfigChanged(fn func()) {
-	a.mu.Lock()
-	a.onValidationConfigChanged = fn
-	a.mu.Unlock()
 }
 
 func (a *mockAdaptor) OnModeChange(oldMode, newMode consensus.Mode) {
@@ -857,51 +844,6 @@ func TestEngine_StartSeedsNegativeUNL(t *testing.T) {
 	engine.validationTracker.mu.RUnlock()
 	if fired != 0 {
 		t.Fatalf("startup negative-UNL validator finalized %d ledgers", fired)
-	}
-}
-
-func TestEngine_FullyValidatedLedgerRefreshesNegativeUNL(t *testing.T) {
-	adaptor := newMockAdaptor()
-	nodes := []consensus.NodeID{{2}, {3}, {4}, {5}, {6}}
-	adaptor.setTrusted(nodes)
-	adaptor.quorum = 4
-	adaptor.now = time.Now()
-	adaptor.onFullyValidated = func(consensus.LedgerID, uint32) {
-		adaptor.mu.Lock()
-		adaptor.negativeUNL = []consensus.NodeID{nodes[0]}
-		adaptor.mu.Unlock()
-	}
-	config := DefaultConfig()
-	config.ManualTick = true
-	engine := NewEngine(adaptor, config)
-	if err := engine.Start(t.Context()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer engine.Stop()
-
-	add := func(ledgerID consensus.LedgerID, seq uint32) {
-		t.Helper()
-		now := adaptor.Now()
-		for _, node := range nodes[:4] {
-			if status := engine.validationTracker.addStatus(&consensus.Validation{
-				LedgerID: ledgerID, LedgerSeq: seq, NodeID: node,
-				SignTime: now, SeenTime: now, Full: true,
-			}); status != valStatusCurrent {
-				t.Fatalf("validation status=%s, want current", status)
-			}
-		}
-	}
-	add(consensus.LedgerID{0xA2}, 101)
-	adaptor.mu.Lock()
-	adaptor.now = adaptor.now.Add(time.Second)
-	adaptor.mu.Unlock()
-	add(consensus.LedgerID{0xA3}, 102)
-
-	adaptor.mu.RLock()
-	calls := len(adaptor.fullyValidatedCalls)
-	adaptor.mu.RUnlock()
-	if calls != 1 {
-		t.Fatalf("fully validated callbacks=%d, want 1 after negative-UNL refresh", calls)
 	}
 }
 

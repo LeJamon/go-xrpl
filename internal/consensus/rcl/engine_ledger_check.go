@@ -194,6 +194,9 @@ func (e *Engine) timerEntry() {
 		e.adaptor.GetOperatingMode() != consensus.OpModeFull && e.prevLedger != nil {
 		network := frontier.NetworkValidatedLedgerSeq()
 		if network > e.prevLedger.Seq() && network-e.prevLedger.Seq() > 1 {
+			if e.state != nil {
+				e.state.OnHold = true
+			}
 			return
 		}
 	}

@@ -22,7 +22,6 @@ func TestEngine_UnchangedTrustRefreshStaysOnHeldBranch(t *testing.T) {
 			e.mu.Unlock()
 			runPostUnlock(pending)
 		}},
-		{"validation config notification", func(_ *Engine, a *mockAdaptor) { a.onValidationConfigChanged() }},
 		{"trust notification", func(_ *Engine, a *mockAdaptor) { a.notifyTrustChanged() }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -377,9 +377,10 @@ func (a *Adaptor) validatedSignTime(ledgerID consensus.LedgerID, seq uint32) tim
 	if a.validationHistorian == nil {
 		return time.Time{}
 	}
-	validations := a.filterNegativeUNL(a.validationHistorian.GetTrustedFullValidations(ledgerID, seq))
+	_, quorum, negUNL := a.GetValidationConfig()
+	validations := excludeNegativeUNL(a.validationHistorian.GetTrustedFullValidations(ledgerID, seq), negUNL)
 	signTime, count := sampleValidatedSignTime(validations, seq)
-	if count == 0 || count < a.GetQuorum() {
+	if count == 0 || count < quorum {
 		return time.Time{}
 	}
 	return signTime

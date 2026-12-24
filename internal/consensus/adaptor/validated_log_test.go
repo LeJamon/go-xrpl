@@ -49,20 +49,3 @@ func TestOnLedgerFullyValidatedIgnoresCurrentTip(t *testing.T) {
 	require.Zero(t, calls)
 	require.Equal(t, validated.Sequence(), a.networkValidatedSeq.Load())
 }
-
-func TestValidatedLedgerNotifiesValidationConfigChange(t *testing.T) {
-	svc := newTestService(t, func(c *service.Config) { c.Standalone = false })
-	t.Cleanup(svc.Stop)
-	closed := svc.GetClosedLedger()
-	require.NotNil(t, closed)
-	svc.SetValidatedLedger(closed.Sequence(), closed.Hash())
-
-	a := New(Config{LedgerService: svc})
-	calls := 0
-	a.OnValidationConfigChanged(func() { calls++ })
-	validated := svc.GetValidatedLedger()
-	require.NotNil(t, validated)
-
-	a.onValidatedLedger(validated.Sequence(), validated.Hash(), validated.ParentHash())
-	require.Equal(t, 1, calls)
-}

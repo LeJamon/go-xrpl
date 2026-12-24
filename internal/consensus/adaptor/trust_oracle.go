@@ -13,8 +13,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
-	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
-	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/version"
 )
 
@@ -161,14 +159,6 @@ func (a *Adaptor) OnTrustSettled(fn func()) {
 	if settled {
 		fn()
 	}
-}
-
-// OnValidationConfigChanged registers the callback fired after validated-ledger
-// advancement changes the negative-UNL source.
-func (a *Adaptor) OnValidationConfigChanged(fn func()) {
-	a.mu.Lock()
-	a.onValidationConfigChanged = fn
-	a.mu.Unlock()
 }
 
 func (a *Adaptor) GetTrustedValidators() []consensus.NodeID {
@@ -404,55 +394,41 @@ func computeQuorum(trusted, disabled int) int {
 	return max((effective*4+4)/5, (trusted*3+4)/5)
 }
 
-// disabledValidatorMasters reads the ltNEGATIVE_UNL SLE from the validated
-// ledger and returns the 33-byte master pubkeys of disabled validators.
-// Returns nil when there's no ledger service, no validated ledger, no SLE, or
-// a malformed SLE (logged at warn, treated as empty). Bad entries are skipped.
-func (a *Adaptor) disabledValidatorMasters() [][33]byte {
-	l := a.validatedLedger()
-	if l == nil {
-		return nil
+// SetNegativeUNL installs the negative UNL of prev and reports whether it changed.
+func (a *Adaptor) SetNegativeUNL(prev consensus.Ledger) bool {
+	w, ok := prev.(*LedgerWrapper)
+	if !ok || w.Unwrap() == nil {
+		return false
 	}
-	data, err := l.Read(keylet.NegativeUNL())
-	if err != nil || len(data) == 0 {
-		return nil
-	}
-	sle, err := pseudo.ParseNegativeUNLSLE(data)
+	state, err := a.negativeUNLState(w.Unwrap())
 	if err != nil {
-		a.logger.Warn("failed to parse NegativeUNL SLE; treating as empty",
+		a.logger.Warn("failed to read NegativeUNL SLE; treating as empty",
 			"err", err,
-			"seq", l.Sequence(),
+			"seq", w.Seq(),
 		)
-		return nil
 	}
-	if len(sle.DisabledValidators) == 0 {
-		return nil
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if slices.Equal(a.negativeUNLMasters, state.DisabledKeys) {
+		return false
 	}
-	out := make([][33]byte, 0, len(sle.DisabledValidators))
-	for _, dv := range sle.DisabledValidators {
-		if len(dv.PublicKey) != 33 {
-			continue
-		}
-		var master [33]byte
-		copy(master[:], dv.PublicKey)
-		out = append(out, master)
-	}
-	return out
+	a.negativeUNLMasters = state.DisabledKeys
+	return true
 }
 
 // GetNegativeUNLMasters returns the 33-byte master pubkeys of disabled
 // validators (raw, not the NodeIDs GetNegativeUNL returns). Used by the
 // `validators` RPC.
 func (a *Adaptor) GetNegativeUNLMasters() [][33]byte {
-	return a.disabledValidatorMasters()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.negativeUNLMasters)
 }
 
-// GetNegativeUNL returns the NodeIDs of validators disabled on the validated
-// ledger's ltNEGATIVE_UNL SLE. Returns nil when there's no ledger service, no
-// validated ledger, no SLE, or a parse failure (logged at warn).
+// GetNegativeUNL returns the NodeIDs of the validators SetNegativeUNL installed.
 func (a *Adaptor) GetNegativeUNL() []consensus.NodeID {
-	masters := a.disabledValidatorMasters()
-	if masters == nil {
+	masters := a.GetNegativeUNLMasters()
+	if len(masters) == 0 {
 		return nil
 	}
 	// NegativeUNL stores 33-byte master keys; match against the 20-byte
