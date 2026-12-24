@@ -276,138 +276,56 @@ func ledgerInfo(closed *ledger.Ledger) *LedgerInfo {
 	}
 }
 
-// fixMismatchLocked invalidates the tail of ledgerHistory when adopted does not
-// chain to the entry at adopted.Sequence()-1. On mismatch it purges the prev-seq
-// slot and every seq > adoptedSeq (orphaned forward entries), drops their
-// tx-index entries, and clears s.closedLedger if it pointed at a purged slot. A
-// purged *validated* entry is logged at ERROR rather than silently reset — it
-// signals a fork needing operator attention. Caller must hold s.mu (write); no-op
-// on the happy path (parent chain matches or no prev entry).
-//
-// Scope: only the immediate prev-seq mismatch and forward orphans are
-// invalidated; deeper history is left to be re-tripped on later adopts.
-func (s *Service) fixMismatchLocked(adopted *ledger.Ledger) {
+// ancestorHashes returns the hashes l records for the ledgers leading up to it, oldest first.
+func (s *Service) ancestorHashes(l *ledger.Ledger) [][32]byte {
+	parentHash := l.ParentHash()
+	hashes, err := l.SkipListHashes()
+	if err != nil {
+		s.logger.Warn("fixMismatch cannot read the skip list", "seq", l.Sequence(), "err", err)
+	}
+	if err != nil || len(hashes) == 0 || hashes[len(hashes)-1] != parentHash {
+		return [][32]byte{parentHash}
+	}
+	return hashes
+}
+
+// fixMismatchLocked purges held ledgers that differ from adopted's ancestors. Caller holds s.mu and historyComponent.mu.
+func (s *Service) fixMismatchLocked(adopted *ledger.Ledger, ancestors [][32]byte) {
 	adoptedSeq := adopted.Sequence()
-	if adoptedSeq == 0 {
-		return
-	}
-
-	prev, havePrev := s.ledgerHistory[adoptedSeq-1]
-	if !havePrev {
-		return
-	}
-	if prev.Hash() == adopted.ParentHash() {
-		// Happy path: adopted chains correctly.
-		return
-	}
-
-	// A below-tip backfill the canonical entry above chains to: the entries
-	// above are NOT orphans of this adopt — purge only the fork ledger below.
-	if next, ok := s.ledgerHistory[adoptedSeq+1]; ok && next.ParentHash() == adopted.Hash() {
-		staleHash := prev.Hash()
-		if prev.IsValidated() {
-			s.logger.Error("history backfill contradicts a validated ledger — possible fork",
-				"seq", adoptedSeq-1,
-				"hash", fmt.Sprintf("%x", staleHash),
-			)
-		}
-		s.unindexLedgerTxsLocked(adoptedSeq - 1)
-		s.invalidateCompleteLedger(adoptedSeq - 1)
-		s.dropValidationCandidateLocked(adoptedSeq - 1)
-		s.drainPendingValidationLocked(staleHash)
-		s.deleteHistoryLocked(adoptedSeq - 1)
-		s.logger.Warn("history backfill replaced a stale fork ledger below it",
-			"seq", adoptedSeq-1,
-			"stale_hash", fmt.Sprintf("%x", staleHash[:8]),
-			"adopted_seq", adoptedSeq,
-		)
-		return
-	}
-
-	// Purge: the mismatched prev-seq, the same-seq alt (caller overwrites it
-	// anyway, but its tx-index must go), and every seq > adoptedSeq (orphans).
-	s.invalidateCompleteLedgerRange(adoptedSeq-1, ^uint32(0))
-	s.dropValidationCandidateRangeLocked(adoptedSeq-1, adoptedSeq, adopted.Hash())
-	var toRemove []uint32
-	toRemove = append(toRemove, adoptedSeq-1)
-	if sameSeq, ok := s.ledgerHistory[adoptedSeq]; ok && sameSeq.Hash() != adopted.Hash() {
-		toRemove = append(toRemove, adoptedSeq)
-	}
-	for seq := range s.ledgerHistory {
-		if seq > adoptedSeq {
-			toRemove = append(toRemove, seq)
-		}
-	}
-
-	// Collect purge diagnostics before mutation for the WARN log.
-	type purged struct {
-		Seq       uint32
-		Hash      string
-		Validated bool
-	}
-	purgedDetails := make([]purged, 0, len(toRemove))
-	validatedSeqPurged := uint32(0)
-	validatedHashPurged := [32]byte{}
-	hitValidated := false
-
-	for _, seq := range toRemove {
-		l, ok := s.ledgerHistory[seq]
-		if !ok {
-			continue
-		}
-		h := l.Hash()
-		purgedDetails = append(purgedDetails, purged{
-			Seq:       seq,
-			Hash:      fmt.Sprintf("%x", h[:8]),
-			Validated: l.IsValidated(),
-		})
-		if l.IsValidated() {
-			hitValidated = true
-			validatedSeqPurged = seq
-			validatedHashPurged = h
-		}
-
-		s.unindexLedgerTxsLocked(seq)
-		s.deleteHistoryLocked(seq)
-	}
-
-	// Defense-in-depth: clear closedLedger if it pointed at a purged slot
-	// (the caller reassigns it to adopted anyway).
-	if s.closedLedger != nil {
-		closedSeq := s.closedLedger.Sequence()
-		if _, purged := s.ledgerHistory[closedSeq]; !purged && closedSeq != adoptedSeq {
-			if closedSeq == adoptedSeq-1 || closedSeq > adoptedSeq {
-				s.closedLedger = nil
-			}
-		}
-	}
-
-	// Never silently reset validatedLedger: a purged validated entry means a
-	// quorum-validated hash now contradicted — log ERROR, leave the pointer for
-	// downstream divergence handling.
-	if hitValidated {
-		s.logger.Error("fixMismatch purged a validated ledger — possible fork detected",
-			"adopted_seq", adoptedSeq,
-			"adopted_hash", fmt.Sprintf("%x", adopted.Hash()),
-			"adopted_parent_hash", fmt.Sprintf("%x", adopted.ParentHash()),
-			"prev_seq", adoptedSeq-1,
-			"prev_hash", fmt.Sprintf("%x", prev.Hash()),
-			"purged_validated_seq", validatedSeqPurged,
-			"purged_validated_hash", fmt.Sprintf("%x", validatedHashPurged),
-		)
-	}
-
 	adoptedHash := adopted.Hash()
-	adoptedParent := adopted.ParentHash()
-	prevHash := prev.Hash()
-	s.logger.Warn("fixMismatch invalidated diverged history tail",
-		"adopted_seq", adoptedSeq,
-		"adopted_hash", fmt.Sprintf("%x", adoptedHash[:8]),
-		"adopted_parent_hash", fmt.Sprintf("%x", adoptedParent[:8]),
-		"stored_prev_hash", fmt.Sprintf("%x", prevHash[:8]),
-		"purged_count", len(purgedDetails),
-		"purged", purgedDetails,
-	)
+	purged := 0
+	for i, ancestor := range ancestors {
+		seq := adoptedSeq - uint32(len(ancestors)-i)
+		if l := s.ledgerHistory[seq]; l != nil && l.Hash() != ancestor {
+			staleHash := l.Hash()
+			if l.IsValidated() {
+				s.logger.Error("fixMismatch purged a validated ledger, possible fork detected",
+					"seq", seq,
+					"hash", fmt.Sprintf("%x", staleHash),
+					"adopted_seq", adoptedSeq,
+					"adopted_hash", fmt.Sprintf("%x", adoptedHash),
+				)
+			}
+			// Consensus walks parents by hash, so the abandoned chain stays cached.
+			s.cachePersistedLedgerLocked(l)
+			s.invalidateCompleteLedgerHash(seq, staleHash)
+			s.drainValidationCandidateLocked(seq, staleHash)
+			s.drainPendingValidationLocked(staleHash)
+			s.unindexLedgerTxsLocked(seq)
+			s.deleteHistoryLocked(seq)
+			purged++
+		}
+		if s.HasCompleteLedger(seq) && !s.HasCompleteLedgerHash(seq, ancestor) {
+			s.invalidateCompleteLedger(seq)
+		}
+	}
+	if purged != 0 {
+		s.logger.Warn("fixMismatch invalidated diverged history",
+			"adopted_seq", adoptedSeq,
+			"adopted_hash", fmt.Sprintf("%x", adoptedHash[:8]),
+			"purged_count", purged,
+		)
+	}
 }
 
 // AcceptConsensusResult closes the open ledger from a consensus-agreed tx set and
@@ -529,6 +447,7 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		historicalVerified bool
 		storedVerified     bool
 		storedVerifiedHash [32]byte
+		storedAncestors    [][32]byte
 		gateHeld           bool
 	)
 	defer func() {
@@ -566,6 +485,7 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		if err := s.VerifyDetachedLedger(workCtx, candidate); err != nil {
 			return true, err
 		}
+		storedAncestors = s.ancestorHashes(candidate)
 		storedVerified = true
 		storedVerifiedHash = hash
 		return true, nil
@@ -770,6 +690,7 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 	}
 	_ = l.SetValidated()
 	if fromStored {
+		s.fixMismatchLocked(l, storedAncestors)
 		s.purgeConflictingHistoryLocked(l)
 		s.putHistoryLocked(l)
 		s.commitTransactionResultsLocked(stagedResults)
