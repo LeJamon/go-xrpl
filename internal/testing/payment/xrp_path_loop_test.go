@@ -6,6 +6,7 @@ import (
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	txpayment "github.com/LeJamon/go-xrpl/internal/tx/payment"
+	"github.com/stretchr/testify/require"
 )
 
 func newXRPPathLoopEnv(t *testing.T, currencies ...string) (*jtx.TestEnv, *jtx.Account, *jtx.Account, *jtx.Account) {
@@ -109,20 +110,51 @@ func TestXRPPathLoop_Middle(t *testing.T) {
 	jtx.RequireTxFail(t, result, jtx.TemBAD_PATH_LOOP)
 }
 
-func TestXRPAccountStepOnlyAllowedAtEndpoint(t *testing.T) {
+func TestXRPBookRejectsExplicitAccountAfterIt(t *testing.T) {
 	env, alice, bob, gw := newXRPPathLoopEnv(t, "USD")
 	carol := jtx.NewAccount("carol")
 	env.FundAmount(carol, uint64(jtx.XRP(10_000)))
 	env.Close()
+	usd := func(value float64) tx.Amount { return tx.NewIssuedAmountFromFloat64(value, "USD", gw.Address) }
+	jtx.RequireTxSuccess(t, env.CreatePassiveOffer(bob, tx.NewXRPAmount(jtx.XRP(100)), usd(100)))
+	env.Close()
 
-	paths := [][]txpayment.PathStep{{
-		currencyPath("XRP"),
-		accountPath(carol),
-	}}
-	result := env.Submit(Pay(alice, bob, uint64(jtx.XRP(1))).
-		SendMax(tx.NewIssuedAmountFromFloat64(1, "USD", gw.Address)).
-		Paths(paths).
-		NoDirectRipple().
-		Build())
-	jtx.RequireTxFail(t, result, jtx.TemBAD_PATH)
+	for _, tc := range []struct {
+		name        string
+		destination *jtx.Account
+		path        []txpayment.PathStep
+		want        string
+	}{
+		{"other account", carol, []txpayment.PathStep{currencyPath("XRP"), accountPath(bob)}, jtx.TemBAD_PATH},
+		{"destination", carol, []txpayment.PathStep{currencyPath("XRP"), accountPath(carol)}, jtx.TemBAD_PATH},
+		{"destination after a longer path", carol, []txpayment.PathStep{accountPath(gw), currencyPath("XRP"), accountPath(carol)}, jtx.TemBAD_PATH},
+		{"issuer as destination", gw, []txpayment.PathStep{currencyPath("XRP"), accountPath(gw)}, jtx.TemBAD_PATH},
+		{"no account", carol, []txpayment.PathStep{currencyPath("XRP")}, jtx.TesSUCCESS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			aliceXRP, aliceSeq := env.Balance(alice), env.Seq(alice)
+			destinationXRP := env.Balance(tc.destination)
+			aliceUSD := env.BalanceIOU(alice, "USD", gw)
+
+			result := env.Submit(Pay(alice, tc.destination, uint64(jtx.XRP(1))).
+				SendMax(usd(2)).
+				Paths([][]txpayment.PathStep{tc.path}).
+				NoDirectRipple().
+				Build())
+
+			require.Equal(t, tc.want, result.Code)
+			if tc.want == jtx.TesSUCCESS {
+				require.True(t, result.Applied)
+				require.Equal(t, aliceXRP-env.BaseFee(), env.Balance(alice))
+				require.Equal(t, destinationXRP+uint64(jtx.XRP(1)), env.Balance(tc.destination))
+				jtx.RequireIOUBalance(t, env, alice, gw, "USD", aliceUSD-1)
+				return
+			}
+			require.False(t, result.Applied)
+			require.Equal(t, aliceXRP, env.Balance(alice))
+			require.Equal(t, aliceSeq, env.Seq(alice))
+			require.Equal(t, destinationXRP, env.Balance(tc.destination))
+			jtx.RequireIOUBalance(t, env, alice, gw, "USD", aliceUSD)
+		})
+	}
 }

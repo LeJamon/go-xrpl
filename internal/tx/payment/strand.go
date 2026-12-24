@@ -470,9 +470,7 @@ func buildNormalizedPath(
 
 	// If sendMaxIssue has a different account (issuer) than src, insert it
 	// This is the key for cross-issuer ripple payments!
-	// Skip for XRP - the XRP pseudo-account (zero bytes) is not a real account
-	// and shouldn't be inserted as an intermediate node.
-	if srcIssue != nil && srcIssue.Issuer != src && !srcIssue.IsXRP() {
+	if srcIssue != nil && srcIssue.Issuer != src {
 		// Check if first path element isn't already this account
 		needsInsert := true
 		if len(path) > 0 && hasAccount(path[0]) {
@@ -568,34 +566,13 @@ func buildNormalizedPath(
 		normPath = append(normPath, node)
 	}
 
-	// Add destination issuer account if needed (for multi-hop through issuer)
-	// Only if the last element isn't already that account AND dst != dstIssue.Issuer
-	// Skip for XRP destination - the XRP pseudo-account [0..0] is not a real account
-	lastIsAccount := len(normPath) > 0 && normPath[len(normPath)-1].hasAccount
-	lastAccount := src
-	if lastIsAccount {
-		lastAccount = normPath[len(normPath)-1].account
+	// The delivered issuer, the zero account for XRP, is implied before dst.
+	if last := normPath[len(normPath)-1]; dst != dstIssue.Issuer &&
+		(!last.hasAccount || last.account != dstIssue.Issuer) {
+		normPath = append(normPath, normNode{account: dstIssue.Issuer, hasAccount: true})
 	}
-
-	if !dstIssue.IsXRP() && !((lastIsAccount && lastAccount == dstIssue.Issuer) || (dst == dstIssue.Issuer)) {
-		normPath = append(normPath, normNode{
-			account:    dstIssue.Issuer,
-			hasAccount: true,
-		})
-	}
-
-	// Add destination if not already the last account
-	if !lastIsAccount || normPath[len(normPath)-1].account != dst {
-		// Check the updated last element
-		if len(normPath) > 0 {
-			lastNode := normPath[len(normPath)-1]
-			if !lastNode.hasAccount || lastNode.account != dst {
-				normPath = append(normPath, normNode{
-					account:    dst,
-					hasAccount: true,
-				})
-			}
-		}
+	if last := normPath[len(normPath)-1]; !last.hasAccount || last.account != dst {
+		normPath = append(normPath, normNode{account: dst, hasAccount: true})
 	}
 
 	return normPath
@@ -673,33 +650,26 @@ func (ctx *StrandContext) buildStrandSteps(
 				}
 				strand = append(strand, directStep)
 				prevStep = directStep
-			} else {
-				// Direct step from cur to next
-				if curIssue.IsXRP() {
-					// XRP endpoint step
-					if i == 0 {
-						step, result := ctx.newXRPEndpointStep(cur.account, false, true) // source, isFirst=true
-						if result != ter.TesSUCCESS {
-							return nil, result
-						}
-						strand = append(strand, step)
-						prevStep = step
-					}
-					if isLast {
-						step, result := ctx.newXRPEndpointStep(next.account, true, false) // destination, isFirst=false
-						if result != ter.TesSUCCESS {
-							return nil, result
-						}
-						strand = append(strand, step)
-					}
-				} else {
-					directStep, result := ctx.newDirectStepI(cur.account, next.account, curIssue.Currency, prevStep, len(strand) == 0, isLast)
-					if result != ter.TesSUCCESS {
-						return nil, result
-					}
-					strand = append(strand, directStep)
-					prevStep = directStep
+			} else if curIssue.IsXRP() && i == 0 {
+				step, result := ctx.newXRPEndpointStep(cur.account, false, true) // source, isFirst=true
+				if result != ter.TesSUCCESS {
+					return nil, result
 				}
+				strand = append(strand, step)
+				prevStep = step
+			} else if curIssue.IsXRP() && isLast && cur.account == ([20]byte{}) {
+				step, result := ctx.newXRPEndpointStep(next.account, true, false) // destination, isFirst=false
+				if result != ter.TesSUCCESS {
+					return nil, result
+				}
+				strand = append(strand, step)
+			} else {
+				directStep, result := ctx.newDirectStepI(cur.account, next.account, curIssue.Currency, prevStep, len(strand) == 0, isLast)
+				if result != ter.TesSUCCESS {
+					return nil, result
+				}
+				strand = append(strand, directStep)
+				prevStep = directStep
 			}
 		} else if cur.hasAccount && !next.hasAccount && (next.hasCurrency || next.hasIssuer || next.hasMPT) {
 			// Account to offer (currency change)
@@ -780,15 +750,10 @@ func (ctx *StrandContext) buildStrandSteps(
 		} else if !cur.hasAccount && next.hasAccount {
 			// Offer to account
 			if curIssue.IsXRP() {
-				if !isLast {
+				// XRP leaves a book only through the implied zero account.
+				if next.account != ([20]byte{}) {
 					return nil, ter.TemBAD_PATH
 				}
-				// XRP coming out of a book — need XRPEndpointStep for the recipient
-				step, result := ctx.newXRPEndpointStep(next.account, true, false) // destination, isFirst=false
-				if result != ter.TesSUCCESS {
-					return nil, result
-				}
-				strand = append(strand, step)
 			} else if curIssue.IsMPT {
 				if curIssue.Issuer != next.account {
 					return nil, ter.TemBAD_PATH
