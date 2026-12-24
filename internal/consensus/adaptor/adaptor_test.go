@@ -105,7 +105,7 @@ func TestComputeQuorum(t *testing.T) {
 		// dominates ceil(0.8*effective) — matching rippled's clamp.
 		{"five_validators_four_negunl", 5, 4, 3},         // max(ceil(0.8*1),ceil(0.6*5))  = max(1,3)  = 3
 		{"twenty_validators_ten_negunl", 20, 10, 12},     // max(ceil(0.8*10),ceil(0.6*20)) = max(8,12) = 12
-		{"hundred_validators_forty_negunl", 100, 40, 60}, // max(ceil(0.8*60),ceil(0.6*100)) = max(48,60) = 60
+		{"hundred_validators_forty_negunl", 100, 40, 61}, // max(ceil(0.8*60),ceil(0.6*100)) = max(48,61) = 61
 		{"one_disabled_of_one", 1, 1, 1},
 		{"all_disabled", 5, 5, 3},
 		{"over_disabled", 5, 7, 3},
@@ -116,6 +116,40 @@ func TestComputeQuorum(t *testing.T) {
 			assert.Equal(t, tc.want, got,
 				"computeQuorum(trusted=%d, disabled=%d)", tc.trusted, tc.disabled)
 		})
+	}
+}
+
+func TestComputeQuorumRoundsInFloat32(t *testing.T) {
+	for _, tc := range []struct{ trusted, disabled, want int }{
+		{20, 5, 12},
+		{25, 6, 16},
+		{25, 7, 16},
+		{25, 25, 16},
+		{30, 8, 18},
+		{35, 0, 28},
+		{40, 10, 24},
+		{45, 12, 28},
+		{50, 13, 31},
+		{85, 22, 52},
+		{90, 23, 55},
+		{95, 24, 58},
+		{100, 24, 61},
+		{100, 25, 61},
+		{100, 100, 61},
+		{105, 27, 64},
+		{110, 28, 66},
+		{150, 38, 90},
+		{160, 40, 96},
+		{165, 42, 100},
+		{170, 43, 103},
+		{175, 44, 106},
+		{180, 45, 109},
+		{185, 47, 112},
+		{190, 48, 115},
+		{195, 49, 118},
+		{200, 50, 121},
+	} {
+		assert.Equal(t, tc.want, computeQuorum(tc.trusted, tc.disabled), "trusted %d, disabled %d", tc.trusted, tc.disabled)
 	}
 }
 

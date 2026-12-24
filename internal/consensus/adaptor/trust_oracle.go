@@ -391,7 +391,12 @@ func quorumForTrustedSet(trustedSet map[consensus.NodeID]struct{}, trusted int, 
 // The 60% floor applies even when every trusted validator is disabled.
 func computeQuorum(trusted, disabled int) int {
 	effective := trusted - disabled
-	return max((effective*4+4)/5, (trusted*3+4)/5)
+	return max(ceilShare(effective, 0.8), ceilShare(trusted, 0.6))
+}
+
+// ceilShare rounds in float32 like rippled.
+func ceilShare(n int, share float32) int {
+	return int(math.Ceil(float64(float32(n) * share)))
 }
 
 // SetNegativeUNL installs the negative UNL of prev and reports whether it changed.
