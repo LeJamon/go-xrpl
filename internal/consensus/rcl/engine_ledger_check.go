@@ -665,17 +665,13 @@ func (e *Engine) handleWrongLedger(netLedgerID consensus.LedgerID, target consen
 		e.preparePreferredSwitchLocked(netLedgerID, newLedger, true) {
 		// The worker will reset round-scoped proposals and adopt the engine
 		// parent only after the service publication fence succeeds.
-		if e.mode == consensus.ModeProposing {
-			e.setMode(consensus.ModeObserving)
-		}
+		e.leaveConsensusLocked()
 		return
 	}
 
 	// Stop proposing.
 	e.purgePendingTrustLocked()
-	if e.mode == consensus.ModeProposing {
-		e.setMode(consensus.ModeObserving)
-	}
+	e.leaveConsensusLocked()
 
 	// Clear consensus state and replay (only for a new target ledger).
 	if e.prevLedger == nil || netLedgerID != e.prevLedger.ID() {

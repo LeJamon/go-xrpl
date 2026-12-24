@@ -539,6 +539,7 @@ func (e *Engine) switchToLedgerStateLockedWithNotification(
 	lID := l.ID()
 	slog.Info("Acquired missing ledger, restarting round",
 		"seq", l.Seq(), "hash", fmt.Sprintf("%x", lID[:8]))
+	e.leaveConsensusLocked()
 	previousLedger := e.prevLedger
 	previousWrongLedgerID := e.wrongLedgerID
 	e.prevLedger = l

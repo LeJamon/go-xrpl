@@ -560,8 +560,9 @@ func (e *Engine) leaveConsensusLocked() {
 	// Broadcast a bow-out (seqLeave) so peers immediately unVote and drop
 	// our position instead of counting it for up to ProposeFreshness after
 	// we've left (rippled leaveConsensus → position.bowOut + propose,
-	// Consensus.h:1807-1810).
-	if e.state != nil && e.state.OurPosition != nil && e.prevLedger != nil {
+	// Consensus.h:1807-1810). An accepted round has no position to withdraw.
+	if e.phase != consensus.PhaseAccepted &&
+		e.state != nil && e.state.OurPosition != nil && e.prevLedger != nil {
 		nodeID, err := e.adaptor.GetValidatorKey()
 		if err == nil {
 			bow := &consensus.Proposal{
