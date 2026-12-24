@@ -26,6 +26,7 @@ type CachedEndpoint struct {
 // BootCache persists known peer addresses across restarts.
 type BootCache struct {
 	mu        sync.RWMutex
+	saveMu    sync.Mutex // serializes Save, taken before mu
 	cache     map[string]*CachedEndpoint
 	filePath  string
 	dirty     bool
@@ -82,44 +83,59 @@ func (bc *BootCache) Load() error {
 	return nil
 }
 
-// Save writes the cache to disk. The complete snapshot and durable rename are
-// serialized with mutations so a concurrent save cannot overwrite newer
-// state. Once rename succeeds the in-memory snapshot matches the file even if
-// the subsequent directory sync reports an uncertain durability error.
+// Save writes a snapshot of the cache to disk. Once rename succeeds the file is
+// current even if the directory sync reports an error.
 func (bc *BootCache) Save() error {
 	if bc == nil || bc.filePath == "" {
 		return nil
 	}
-	bc.mu.Lock()
-	defer bc.mu.Unlock()
+	bc.saveMu.Lock()
+	defer bc.saveMu.Unlock()
 
-	if !bc.dirty {
+	bc.mu.Lock()
+	changed := bc.dirty
+	bc.dirty = false
+	bc.mu.Unlock()
+	if !changed {
 		return nil
 	}
 
-	entries := make([]*CachedEndpoint, 0, len(bc.cache))
-	for _, entry := range bc.cache {
+	committed, err := bc.write(bc.Endpoints(0))
+	if !committed {
+		bc.mu.Lock()
+		bc.dirty = true
+		bc.mu.Unlock()
+	}
+	return err
+}
+
+func (bc *BootCache) changed() bool {
+	if bc == nil {
+		return false
+	}
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
+	return bc.dirty
+}
+
+func (bc *BootCache) write(entries []*CachedEndpoint) (committed bool, err error) {
+	for _, entry := range entries {
 		if err := validateCachedEndpoint(entry); err != nil {
-			return err
+			return false, err
 		}
-		entries = append(entries, cloneCachedEndpoint(entry))
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Address < entries[j].Address })
 
 	data, err := json.MarshalIndent(entries, "", "  ")
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	writer := bc.writeFile
 	if writer == nil {
 		writer = writeAtomicFile
 	}
-	committed, err := writer(bc.filePath, data, 0o600)
-	if committed {
-		bc.dirty = false
-	}
-	return err
+	return writer(bc.filePath, data, 0o600)
 }
 
 func (bc *BootCache) Insert(address string, port uint16) {

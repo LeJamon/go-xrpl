@@ -2,10 +2,13 @@ package peermanagement
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -142,4 +145,94 @@ func TestBootCacheLoadKeepsOldEntriesWithinItsSize(t *testing.T) {
 			assert.NotContains(t, valences, bootCacheTestAddress(tc.want))
 		})
 	}
+}
+
+func TestDiscoverySavesChangedBootCacheAtMostOnceAMinute(t *testing.T) {
+	const first, second = "55.1.0.1:51235", "55.1.0.2:51235"
+	for _, failures := range []int32{0, 1} {
+		t.Run(fmt.Sprintf("failed writes=%d", failures), func(t *testing.T) {
+			dir := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				d := newBootCacheTestDiscovery(t, dir, time.Now)
+				var writes atomic.Int32
+				d.bootCache.writeFile = func(path string, data []byte, mode os.FileMode) (bool, error) {
+					if writes.Add(1) <= failures {
+						return false, errors.New("disk full")
+					}
+					return writeAtomicFile(path, data, mode)
+				}
+				stored := func() map[string]int {
+					reloaded := newBootCacheTestDiscovery(t, dir, time.Now)
+					require.NoError(t, reloaded.bootCache.Load())
+					return bootCacheValences(reloaded)
+				}
+				advance := func(d time.Duration) {
+					time.Sleep(d)
+					synctest.Wait()
+				}
+				require.NoError(t, d.Start(t.Context()))
+				defer d.Stop()
+
+				advance(time.Minute)
+				assert.Zero(t, writes.Load(), "saved without a change")
+
+				d.MarkConnected(first, 1)
+				for range failures {
+					advance(time.Second)
+					assert.Empty(t, stored())
+					advance(time.Minute)
+				}
+				assert.Equal(t, failures, writes.Load())
+				advance(time.Second)
+				assert.Equal(t, map[string]int{first: 1}, stored())
+
+				d.AddRedirectCandidate(second, 7)
+				advance(time.Minute)
+				assert.NotContains(t, stored(), second)
+				advance(time.Second)
+				assert.Contains(t, stored(), second)
+
+				d.AddRedirectCandidate(second, 7)
+				advance(2 * time.Minute)
+				assert.Equal(t, failures+2, writes.Load())
+			})
+		})
+	}
+}
+
+func TestBootCacheAcceptsChangesDuringSave(t *testing.T) {
+	dir := t.TempDir()
+	d := newBootCacheTestDiscovery(t, dir, time.Now)
+	const first, second = "55.1.0.1:51235", "55.1.0.2:51235"
+	d.MarkConnected(first, 1)
+
+	writing, release := make(chan struct{}), make(chan struct{})
+	d.bootCache.writeFile = func(path string, data []byte, mode os.FileMode) (bool, error) {
+		close(writing)
+		<-release
+		return writeAtomicFile(path, data, mode)
+	}
+	saved := make(chan error, 1)
+	go func() { saved <- d.bootCache.Save() }()
+	<-writing
+
+	changed := make(chan struct{})
+	go func() {
+		d.MarkConnected(second, 2)
+		close(changed)
+	}()
+	select {
+	case <-changed:
+	case <-time.After(progressTimeout):
+		t.Error("a change waited for the file write")
+	}
+	close(release)
+	require.NoError(t, <-saved)
+	<-changed
+
+	d.bootCache.writeFile = nil
+	d.Stop()
+	reloaded := newBootCacheTestDiscovery(t, dir, time.Now)
+	require.NoError(t, reloaded.bootCache.Load())
+	assert.Equal(t, map[string]int{first: 1, second: 1}, bootCacheValences(reloaded))
 }

@@ -21,6 +21,7 @@ const (
 	DefaultBootCacheFile  = "peerfinder.cache"
 	MaxCachedEndpoints    = 1000
 	bootCachePrunePercent = 10
+	bootCacheSaveCooldown = time.Minute
 	// MaxHops is the existing local discovery horizon. Stored gossip
 	// distances include this node, so the corresponding selectable bound is
 	// one greater.
@@ -330,12 +331,14 @@ func (d *Discovery) Stop() {
 		}
 		d.wg.Wait()
 
-		if d.bootCache != nil {
-			if err := d.bootCache.Save(); err != nil {
-				slog.Warn("Peer boot cache could not be saved", "t", "Discovery", "path", d.bootCache.filePath, "err", err)
-			}
-		}
+		d.saveBootCache()
 	})
+}
+
+func (d *Discovery) saveBootCache() {
+	if err := d.bootCache.Save(); err != nil {
+		slog.Warn("Peer boot cache could not be saved", "t", "Discovery", "path", d.bootCache.filePath, "err", err)
+	}
 }
 
 // AddPeer adds a discovered peer.
@@ -917,6 +920,9 @@ func (d *Discovery) maintenanceLoop(ctx context.Context) {
 
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
+	saveTicker := time.NewTicker(time.Second)
+	defer saveTicker.Stop()
+	var saveAfter time.Time
 
 	for {
 		select {
@@ -924,6 +930,11 @@ func (d *Discovery) maintenanceLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			d.prune()
+		case <-saveTicker.C:
+			if now := d.now(); now.After(saveAfter) && d.bootCache.changed() {
+				d.saveBootCache()
+				saveAfter = now.Add(bootCacheSaveCooldown)
+			}
 		}
 	}
 }
