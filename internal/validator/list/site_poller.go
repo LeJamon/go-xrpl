@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -135,11 +136,30 @@ type envelopeNumber struct {
 
 func (n *envelopeNumber) UnmarshalJSON(data []byte) error {
 	*n = envelopeNumber{}
+	switch string(data) {
+	case "null":
+		return nil
+	case "true":
+		// JsonCpp counts booleans as numeric.
+		data = []byte("1")
+	case "false":
+		data = []byte("0")
+	}
 	if err := json.Unmarshal(data, &n.Value); err != nil {
 		return nil
 	}
 	n.Valid = true
 	return nil
+}
+
+// refreshInterval reports false when the site must keep its current interval.
+func (n envelopeNumber) refreshInterval() (time.Duration, bool) {
+	if !n.Valid || n.Value < 0 || n.Value > math.MaxUint32 {
+		return 0, false
+	}
+	// Clamp before converting: the largest minute counts overflow a Duration.
+	minutes := min(max(math.Trunc(n.Value), defaultMinRefresh.Minutes()), defaultMaxRefresh.Minutes())
+	return time.Duration(minutes) * time.Minute, true
 }
 
 func (b *envelopeBlobs) UnmarshalJSON(data []byte) error {
@@ -242,6 +262,8 @@ func (e *httpStatusError) Error() string {
 	return "HTTP " + e.status
 }
 
+type fileReadError struct{ error }
+
 type fetchResult struct {
 	body        []byte
 	responseURI string
@@ -258,7 +280,6 @@ type SitePoller struct {
 	aggregator *Aggregator
 	client     *http.Client
 	logger     *slog.Logger
-	interval   time.Duration
 
 	mu         sync.Mutex
 	sites      []*siteState
@@ -302,7 +323,6 @@ func NewSitePoller(uris []string, agg *Aggregator, logger *slog.Logger) (*SitePo
 	p := &SitePoller{
 		aggregator: agg,
 		logger:     logger,
-		interval:   defaultRefreshInterval,
 		sites:      sites,
 	}
 	p.client = &http.Client{
@@ -437,7 +457,6 @@ func (p *SitePoller) SetInterval(d time.Duration) {
 	if p.generation != nil {
 		return
 	}
-	p.interval = d
 	for _, s := range p.sites {
 		s.interval = d
 	}
@@ -666,20 +685,8 @@ func (p *SitePoller) fetchSite(ctx context.Context, s *siteState) {
 		p.aggregator.BroadcastLatest(pubKey, 0)
 	}
 
-	// Per-publisher refresh override (clamped). Rippled parses with
-	// `asUInt()` so fractional minutes are truncated
-	// (ValidatorSite.cpp:484-489).
-	chosenInterval := p.interval
-	refreshSec := 0
-	if refreshMin := int(env.RefreshMinutes.Value); env.RefreshMinutes.Valid && refreshMin > 0 {
-		d := time.Duration(refreshMin) * time.Minute
-		if d < defaultMinRefresh {
-			d = defaultMinRefresh
-		} else if d > defaultMaxRefresh {
-			d = defaultMaxRefresh
-		}
-		chosenInterval = d
-		refreshSec = int(d / time.Second)
+	if refresh, ok := env.RefreshMinutes.refreshInterval(); ok {
+		interval = refresh
 	}
 
 	// A successfully parsed response has an empty status message even
@@ -688,11 +695,11 @@ func (p *SitePoller) fetchSite(ctx context.Context, s *siteState) {
 	if disp.ShouldRelay() {
 		lastSuccess = applyTime
 	}
-	nextAt := applyTime.Add(chosenInterval)
-	p.aggregator.updateSiteStateOccurrence(s.uri, s.occurrence, applyTime, lastSuccess, "", disp, refreshSec, nextAt)
+	nextAt := applyTime.Add(interval)
+	p.aggregator.updateSiteStateOccurrence(s.uri, s.occurrence, applyTime, lastSuccess, "", disp, int(interval/time.Second), nextAt)
 
 	p.mu.Lock()
-	s.interval = chosenInterval
+	s.interval = interval
 	s.nextRefresh = nextAt
 	p.mu.Unlock()
 }
@@ -755,7 +762,10 @@ func (p *SitePoller) fetch(ctx context.Context, uri string, onPermanent func(str
 		// Host already rejected at construction (see validateSiteURI);
 		// Path already guaranteed non-empty.
 		body, err := readBoundedFile(parsed.Path)
-		return fetchResult{body: body, responseURI: uri}, err
+		if err != nil {
+			return fetchResult{}, fileReadError{err}
+		}
+		return fetchResult{body: body, responseURI: uri}, nil
 	default:
 		return fetchResult{}, fmt.Errorf("unsupported URI scheme %q", parsed.Scheme)
 	}
@@ -779,7 +789,8 @@ func fetchDiagnostic(err error) (string, bool) {
 	if errors.As(err, &redirectErr) {
 		return redirectErr.Error(), false
 	}
-	return "fetch error", true
+	var fileErr fileReadError
+	return "fetch error", !errors.As(err, &fileErr)
 }
 
 // bestDisposition reduces a collection of dispositions to the single

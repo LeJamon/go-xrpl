@@ -3,6 +3,7 @@ package list
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -129,4 +130,70 @@ func TestSitePollerConcurrentStartStop(t *testing.T) {
 	}
 	<-done
 	poller.Stop()
+}
+
+func TestSitePollerRefreshInterval(t *testing.T) {
+	const envelope = `{"manifest":"","blob":"","signature":"","version":1%s}`
+	for _, tc := range []struct {
+		name   string
+		fields []string
+		want   time.Duration
+	}{
+		{"default when absent", []string{``}, 5 * time.Minute},
+		{"in range", []string{`,"refresh_interval":120`}, 2 * time.Hour},
+		{"kept when absent later", []string{`,"refresh_interval":60`, ``}, time.Hour},
+		{"kept when null later", []string{`,"refresh_interval":60`, `,"refresh_interval":null`}, time.Hour},
+		{"kept when not numeric later", []string{`,"refresh_interval":60`, `,"refresh_interval":"90"`}, time.Hour},
+		{"kept when negative later", []string{`,"refresh_interval":60`, `,"refresh_interval":-1`}, time.Hour},
+		{"kept when above uint32 later", []string{`,"refresh_interval":60`, `,"refresh_interval":4294967296`}, time.Hour},
+		{"zero", []string{`,"refresh_interval":0`}, time.Minute},
+		{"zero after an hour", []string{`,"refresh_interval":60`, `,"refresh_interval":0`}, time.Minute},
+		{"below one", []string{`,"refresh_interval":0.5`}, time.Minute},
+		{"boolean", []string{`,"refresh_interval":true`}, time.Minute},
+		{"truncated", []string{`,"refresh_interval":2.9`}, 2 * time.Minute},
+		{"above a day", []string{`,"refresh_interval":1441`}, 24 * time.Hour},
+		{"largest uint32", []string{`,"refresh_interval":4294967295`}, 24 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var fetched int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, envelope, tc.fields[fetched])
+				fetched++
+			}))
+			defer server.Close()
+			poller := newPollerForLifecycleTest(t, server.URL)
+			for range tc.fields {
+				poller.fetchSite(t.Context(), poller.sites[0])
+			}
+			site := poller.aggregator.SiteSnapshot()[0]
+			if got := site.NextRefresh.Sub(site.LastFetched); got != tc.want {
+				t.Errorf("next refresh after %v, want %v", got, tc.want)
+			}
+			if got := time.Duration(site.RefreshSeconds) * time.Second; got != tc.want {
+				t.Errorf("reported interval = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSitePollerRetryAfterFailedFetch(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	for _, tc := range []struct {
+		name string
+		uri  string
+		want time.Duration
+	}{
+		{"http error retries early", server.URL, 30 * time.Second},
+		{"file error waits the interval", "file://" + t.TempDir() + "/missing.json", 5 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			poller := newPollerForLifecycleTest(t, tc.uri)
+			poller.fetchSite(t.Context(), poller.sites[0])
+			site := poller.aggregator.SiteSnapshot()[0]
+			if got := site.NextRefresh.Sub(site.LastFetched); got != tc.want {
+				t.Errorf("next refresh after %v, want %v", got, tc.want)
+			}
+		})
+	}
 }
