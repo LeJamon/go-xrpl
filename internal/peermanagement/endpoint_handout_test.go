@@ -129,3 +129,40 @@ func TestEndpointHandoutsExpire(t *testing.T) {
 		})
 	}
 }
+
+func TestSendEndpointsSkipsWhatTheRecipientKnows(t *testing.T) {
+	const address = "198.51.100.6:51235"
+	now := time.Unix(10_000, 0)
+	o := newHandoutOverlay(t, &now)
+	sender := addHandoutPeer(t, o, 1, "203.0.113.1")
+	farther := addHandoutPeer(t, o, 2, "203.0.113.2")
+	owner := NewPeer(3, Endpoint{Host: "::ffff:198.51.100.6", Port: 40000}, true, o.identity, o.events)
+	owner.setState(PeerStateConnected)
+	o.peers[owner.ID()] = owner
+	other := addHandoutPeer(t, o, 4, "203.0.113.4")
+
+	announceEndpoints(t, o, farther, message.Endpointv2{Endpoint: address, Hops: 2})
+	now = now.Add(10 * time.Second)
+	announceEndpoints(t, o, sender, message.Endpointv2{Endpoint: address, Hops: 1})
+
+	o.sendEndpoints()
+	assert.Empty(t, queuedEndpoints(t, sender), "sent back to its source")
+	assert.Empty(t, queuedEndpoints(t, owner), "sent to its owner on another port")
+	assert.Equal(t, map[string]uint32{address: 2}, queuedEndpoints(t, farther))
+	assert.Equal(t, map[string]uint32{address: 2}, queuedEndpoints(t, other))
+}
+
+func TestSendEndpointsCarriesOneAddressPerHost(t *testing.T) {
+	now := time.Unix(10_000, 0)
+	o := newHandoutOverlay(t, &now)
+	sender := addHandoutPeer(t, o, 1, "203.0.113.1")
+	recipient := addHandoutPeer(t, o, 2, "203.0.113.2")
+	announceEndpoints(t, o, sender,
+		message.Endpointv2{Endpoint: "198.51.100.6:51235", Hops: 1},
+		message.Endpointv2{Endpoint: "198.51.100.6:51236", Hops: 1},
+		message.Endpointv2{Endpoint: "198.51.100.7:51235", Hops: 1},
+	)
+
+	o.sendEndpoints()
+	assert.Len(t, queuedEndpoints(t, recipient), 2)
+}

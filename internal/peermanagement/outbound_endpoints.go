@@ -54,6 +54,7 @@ const endpointsBroadcastMaxEntries = 32
 // each Send carries only the bytes that peer can actually use.
 func (o *Overlay) sendEndpoints() {
 	hopsGreaterEntries := o.discovery.liveEndpoints()
+	now := o.discovery.now()
 
 	selfEntry, hasSelf := o.localEndpointForGossip()
 
@@ -65,18 +66,18 @@ func (o *Overlay) sendEndpoints() {
 			continue
 		}
 
-		// Recipient address — used to filter the recipient out of
-		// its own handout. Peer.Endpoint() is the connected remote.
-		recipient := peer.Endpoint().String()
-
+		// One address per IP, and never the recipient's own.
+		hosts := map[string]struct{}{connectAttemptHost(peer.Endpoint().String()): {}}
 		eps := make([]message.Endpointv2, 0, 1+len(hopsGreaterEntries))
 		if hasSelf {
 			eps = append(eps, selfEntry)
 		}
 		for _, e := range hopsGreaterEntries {
-			if e.Endpoint == recipient {
+			host := connectAttemptHost(e.Endpoint)
+			if _, exists := hosts[host]; exists || peer.announced.heard(e.Endpoint, e.Hops, now) {
 				continue
 			}
+			hosts[host] = struct{}{}
 			eps = append(eps, e)
 			if len(eps) >= endpointsBroadcastMaxEntries {
 				break

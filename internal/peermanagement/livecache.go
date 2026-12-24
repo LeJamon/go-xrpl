@@ -50,6 +50,14 @@ func (c *livecache) endpoints(now time.Time) []message.Endpointv2 {
 	return out
 }
 
+// heard reports whether address is known at hops or closer.
+func (c *livecache) heard(address string, hops uint32, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, exists := c.entries[address]
+	return exists && !e.expired(now) && e.hops <= hops
+}
+
 func (c *livecache) expire(now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
