@@ -1,17 +1,48 @@
 package node
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/config"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
+	jtx "github.com/LeJamon/go-xrpl/internal/testing"
+	"github.com/LeJamon/go-xrpl/internal/testing/payment"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/storage/nodestore"
 	"github.com/stretchr/testify/require"
 )
+
+func startRotationRuntime(t *testing.T, cfg *config.Config, mode service.StartupMode) (*nodeRuntime, *checkpointLogBuffer, func()) {
+	t.Helper()
+	logs, logger := checkpointShutdownTestLogger()
+	ctx, cancel := context.WithCancelCause(t.Context())
+	r := &nodeRuntime{
+		ctx: ctx, cancel: cancel, appConfig: cfg, standalone: true,
+		startup: service.StartupConfig{Mode: mode}, rootLogger: logger, serverLog: logger,
+	}
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			if r.stopSampler != nil {
+				r.stopSampler()
+			}
+			cancel(nil)
+			require.NoError(t, r.shutdownWithin(progressTimeout))
+		})
+	}
+	t.Cleanup(stop)
+	require.NoError(t, r.configureStorage())
+	require.NoError(t, r.configureLedger())
+	return r, logs, stop
+}
 
 func TestCheckpointRecertificationAcrossOnlineDeleteAndRestart(t *testing.T) {
 	dir := t.TempDir()
@@ -24,25 +55,7 @@ func TestCheckpointRecertificationAcrossOnlineDeleteAndRestart(t *testing.T) {
 		},
 	}
 	start := func(mode service.StartupMode, checkpoint bool) (*nodeRuntime, func()) {
-		logs, logger := checkpointShutdownTestLogger()
-		ctx, cancel := context.WithCancelCause(t.Context())
-		r := &nodeRuntime{
-			ctx: ctx, cancel: cancel, appConfig: cfg, standalone: true,
-			startup: service.StartupConfig{Mode: mode}, rootLogger: logger, serverLog: logger,
-		}
-		var once sync.Once
-		stop := func() {
-			once.Do(func() {
-				if r.stopSampler != nil {
-					r.stopSampler()
-				}
-				cancel(nil)
-				require.NoError(t, r.shutdownWithin(progressTimeout))
-			})
-		}
-		t.Cleanup(stop)
-		require.NoError(t, r.configureStorage())
-		require.NoError(t, r.configureLedger())
+		r, logs, stop := startRotationRuntime(t, cfg, mode)
 		if checkpoint {
 			require.Contains(t, logs.String(), "Fast-load checkpoint accepted")
 		} else {
@@ -100,4 +113,92 @@ func TestCheckpointRecertificationAcrossOnlineDeleteAndRestart(t *testing.T) {
 	consumed, stopConsumed := start(service.StartupNormal, false)
 	require.Equal(t, want, consumed.ledger.GetValidatedLedger().Hash())
 	stopConsumed()
+}
+
+func TestOnlineDeleteKeepsLastRotatedLedgerReadable(t *testing.T) {
+	const cacheSize = 4
+	for _, interval := range []uint32{cacheSize, 2 * cacheSize} {
+		t.Run(fmt.Sprintf("online_delete=%d", interval), func(t *testing.T) {
+			dir := t.TempDir()
+			ledgerCacheSize := cacheSize
+			cfg := &config.Config{
+				NetworkID:       config.NetworkID{Set: true, ID: 0},
+				NodeSize:        "small",
+				LedgerCacheSize: &ledgerCacheSize,
+				DatabasePath:    filepath.Join(dir, "relational"),
+				NodeDB:          config.NodeDBConfig{Path: filepath.Join(dir, "nodes"), OnlineDelete: int(interval)},
+			}
+			runtime, _, _ := startRotationRuntime(t, cfg, service.StartupFresh)
+			require.NoError(t, runtime.configureMaintenance())
+			env := jtx.NewTestEnv(t)
+			env.SetVerifySignatures(true)
+			master := jtx.MasterAccount()
+
+			type contents struct{ state, txs map[[32]byte][]byte }
+			read := func(l *ledger.Ledger) contents {
+				t.Helper()
+				got := contents{state: make(map[[32]byte][]byte), txs: make(map[[32]byte][]byte)}
+				require.NoError(t, l.ForEach(func(key [32]byte, data []byte) bool {
+					got.state[key] = bytes.Clone(data)
+					return true
+				}))
+				require.NoError(t, l.ForEachTransaction(func(hash [32]byte, data []byte) bool {
+					got.txs[hash] = bytes.Clone(data)
+					return true
+				}))
+				return got
+			}
+			var txSequence uint32
+			closeLedger := func() *ledger.Ledger {
+				t.Helper()
+				txSequence++
+				destination := jtx.NewAccount(fmt.Sprintf("destination-%d", txSequence%5))
+				txn := payment.Pay(master, destination, 100_000_000).Fee(10).Sequence(txSequence).Build()
+				env.SignWith(txn, master)
+				blob, err := tx.SerializeTransaction(txn)
+				require.NoError(t, err)
+				parsed, err := tx.ParseFromBinary(blob)
+				require.NoError(t, err)
+				result, err := runtime.ledger.SubmitTransaction(parsed, blob, false)
+				require.NoError(t, err)
+				require.True(t, result.Applied)
+				_, err = runtime.ledger.AcceptLedger(t.Context())
+				require.NoError(t, err)
+				runtime.ledger.FlushPersists()
+				return runtime.ledger.GetValidatedLedger()
+			}
+			rotate := func(seq uint32) {
+				t.Helper()
+				runtime.rotator.Notify(seq)
+				require.Eventually(t, func() bool {
+					return runtime.services.AdvisoryDeleteState.GetLastRotated() == seq
+				}, progressTimeout, 10*time.Millisecond)
+			}
+
+			lastRotated := closeLedger()
+			want := read(lastRotated)
+			require.Len(t, want.txs, 1)
+			rotate(lastRotated.Sequence())
+			for range 4 {
+				for range interval - 1 {
+					closeLedger()
+				}
+				validated := closeLedger()
+				rotate(validated.Sequence())
+
+				require.Equal(t, lastRotated.Sequence()+1, runtime.rotator.MinimumOnline())
+				require.Equal(t,
+					fmt.Sprintf("%d-%d", lastRotated.Sequence(), validated.Sequence()),
+					runtime.ledger.GetServerInfo().CompleteLedgers)
+				oldest, err := runtime.ledger.GetLedgerBySequence(lastRotated.Sequence())
+				require.NoError(t, err)
+				require.Equal(t, lastRotated.Hash(), oldest.Hash())
+				require.Equal(t, want, read(oldest))
+				_, err = runtime.ledger.GetLedgerBySequence(lastRotated.Sequence() - 1)
+				require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
+
+				lastRotated, want = validated, read(validated)
+			}
+		})
+	}
 }
