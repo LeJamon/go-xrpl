@@ -2190,8 +2190,8 @@ func (c *catchupReplayCoordinator) failInboundAcquisitionWithSnapshot(
 	if reason == inbound.ReasonConsensus && il.TransactionOnly() && c.replay.failEntry(il, class) {
 		return
 	}
+	c.admission.markFailedCatchupAcquisition(hash)
 	if reason == inbound.ReasonConsensus {
-		c.admission.markFailedCatchupAcquisition(hash)
 		c.failConsensusRecoveryStep(hash)
 	}
 	if reason == inbound.ReasonConsensus && c.engine != nil {

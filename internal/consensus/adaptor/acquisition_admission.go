@@ -71,7 +71,7 @@ func (a *acquisitionAdmission) acquireReplayParent(seq uint32, hash [32]byte) er
 	return nil
 }
 
-const catchupFailureCooldown = 5 * time.Minute
+const acquisitionFailureCooldown = time.Minute
 
 func (a *acquisitionAdmission) markFailedCatchupAcquisition(hash [32]byte) {
 	a.acquisitionMu.Lock()
@@ -85,7 +85,7 @@ func (a *acquisitionAdmission) markFailedCatchupAcquisition(hash [32]byte) {
 			delete(a.catchupFailures, failedHash)
 		}
 	}
-	a.catchupFailures[hash] = now.Add(catchupFailureCooldown)
+	a.catchupFailures[hash] = now.Add(acquisitionFailureCooldown)
 }
 
 func (a *acquisitionAdmission) catchupRetryBlocked(hash [32]byte, now time.Time) bool {
