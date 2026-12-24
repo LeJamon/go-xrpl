@@ -79,7 +79,7 @@ func (m *AccountInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 		return nil, lookupErr
 	}
 	ledger, lookupValidated := resolved.Value, resolved.Validated
-	ledgerIndex := strconv.FormatUint(uint64(ledger.Sequence()), 10)
+	ledgerIndex := resolvedLedgerSelector(ledger)
 	lookupFields := ledgerEntryResponseFields(ledger, lookupValidated)
 	_, accountID, decodeErr := addresscodec.DecodeClassicAddressToAccountID(account)
 	if decodeErr != nil {

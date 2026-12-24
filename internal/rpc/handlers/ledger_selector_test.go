@@ -180,7 +180,7 @@ func TestParseRawLedgerSelector(t *testing.T) {
 
 func TestFillLedgerFieldsUsesResolvedCurrentIndex(t *testing.T) {
 	response := map[string]any{}
-	fillLedgerFields(response, "10", "ABCD", 10, 10, false)
+	fillLedgerFields(response, "current", "ABCD", 10, false)
 	if response["ledger_current_index"] != uint32(10) {
 		t.Fatalf("ledger_current_index = %#v", response["ledger_current_index"])
 	}
@@ -192,7 +192,7 @@ func TestFillLedgerFieldsUsesResolvedCurrentIndex(t *testing.T) {
 	}
 
 	response = map[string]any{}
-	fillLedgerFields(response, "9", "ABCD", 9, 10, true)
+	fillLedgerFields(response, "9", "ABCD", 9, true)
 	if response["ledger_hash"] != "ABCD" || response["ledger_index"] != uint32(9) {
 		t.Fatalf("closed ledger fields = %#v", response)
 	}

@@ -108,6 +108,9 @@ func (s *pathFindTestLedger) GetLedgerViewBySeq(seq uint32) (types.LedgerStateVi
 	}
 	return s.view, s.reader, nil
 }
+func (s *pathFindTestLedger) GetOpenLedgerView() (types.LedgerStateView, types.LedgerReader, error) {
+	return nil, nil, errors.New("no open ledger")
+}
 func (s *pathFindTestLedger) GetLedgerViewByHash(hash [32]byte) (types.LedgerStateView, types.LedgerReader, error) {
 	if s.reader == nil || hash != s.reader.Hash() {
 		return nil, nil, errors.New("ledger not found")

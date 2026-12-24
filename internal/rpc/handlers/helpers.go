@@ -419,7 +419,7 @@ func resolveAccountPage(
 		return "", nil, rpcErr
 	}
 	reader := resolved.Value
-	ledgerIndex := strconv.FormatUint(uint64(reader.Sequence()), 10)
+	ledgerIndex := resolvedLedgerSelector(reader)
 	ledgerFields := make(map[string]any, 3)
 	fillResolvedLedgerFields(ledgerFields, reader, resolved.Validated)
 	if rpcErr := validateClassicAccount(account); rpcErr != nil {
@@ -592,10 +592,12 @@ func resolveLedgerSelection(
 		return reader, reader != nil, err
 	}
 	current := func() (types.LedgerReader, bool, error) {
-		return bySequence(svc.GetCurrentLedgerIndex())
+		reader, err := currentLedger(svc)
+		return reader, reader != nil, err
 	}
 	closed := func() (types.LedgerReader, bool, error) {
-		return bySequence(svc.GetClosedLedgerIndex())
+		reader, err := closedLedger(ctx.Context, svc)
+		return reader, reader != nil, err
 	}
 	validated := func() (types.LedgerReader, bool, error) {
 		sequence := svc.GetValidatedLedgerIndex()
@@ -655,6 +657,28 @@ func getLedgerByHashContext(ctx context.Context, svc types.LedgerReadService, ha
 		return contextual.GetLedgerByHashContext(ctx, hash)
 	}
 	return svc.GetLedgerByHash(hash)
+}
+
+// resolvedLedgerSelector names l itself for a later query, since its index may resolve to another ledger.
+func resolvedLedgerSelector(l types.LedgerReader) string {
+	if !l.IsClosed() {
+		return ledgerselector.Current().String()
+	}
+	return ledgerselector.FromHash(l.Hash()).String()
+}
+
+// currentLedger avoids the index, which can already name a closed validated ledger.
+func currentLedger(svc types.LedgerReadService) (types.LedgerReader, error) {
+	if source, ok := svc.(types.LedgerViewSource); ok {
+		_, reader, err := source.GetOpenLedgerView()
+		return reader, err
+	}
+	return svc.GetLedgerBySequence(svc.GetCurrentLedgerIndex())
+}
+
+// closedLedger avoids the index, which follows the validated chain.
+func closedLedger(ctx context.Context, svc types.LedgerReadService) (types.LedgerReader, error) {
+	return getLedgerByHashContext(ctx, svc, svc.GetServerInfo().ClosedLedgerHash)
 }
 
 // mapLedgerLookupErr maps the ledger-resolution errors a ledger-backed account
@@ -727,10 +751,9 @@ func fillLedgerFields(
 	selector string,
 	ledgerHash string,
 	ledgerSeq uint32,
-	currentLedgerSeq uint32,
 	validated bool,
 ) {
-	if isOpenLedgerSelector(selector) || ledgerSeq == currentLedgerSeq {
+	if isOpenLedgerSelector(selector) {
 		response["ledger_current_index"] = ledgerSeq
 	} else {
 		response["ledger_hash"] = ledgerHash

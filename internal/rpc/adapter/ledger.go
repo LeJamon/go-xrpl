@@ -153,17 +153,18 @@ func (a *LedgerServiceAdapter) GetClosedLedgerView() (types.LedgerStateView, err
 	return l, nil
 }
 
-// GetOpenLedgerView returns an immutable snapshot of the current open ledger.
-func (a *LedgerServiceAdapter) GetOpenLedgerView() (types.LedgerStateView, error) {
+// GetOpenLedgerView returns an immutable snapshot of the current open ledger,
+// plus its metadata reader.
+func (a *LedgerServiceAdapter) GetOpenLedgerView() (types.LedgerStateView, types.LedgerReader, error) {
 	l := a.svc.GetOpenLedger()
 	if l == nil {
-		return nil, fmt.Errorf("no open ledger available")
+		return nil, nil, fmt.Errorf("no open ledger available")
 	}
 	snapshot, err := l.Snapshot()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return snapshot, nil
+	return snapshot, &ledgerReaderAdapter{l: snapshot}, nil
 }
 
 // GetLedgerViewBySeq returns a state view of the ledger with the given

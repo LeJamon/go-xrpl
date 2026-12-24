@@ -87,6 +87,15 @@ func (a *ledgerAdapter) resolveLedger(ledgerIndex string) (*ledger.Ledger, bool,
 		return open, false, nil
 	}
 
+	if hash, err := protocol.Hash256FromHex(ledgerIndex); err == nil {
+		for _, historical := range a.closedLedgers {
+			if historical.Hash() == hash {
+				return historical, validated, nil
+			}
+		}
+		return nil, false, svcerr.ErrLedgerNotFound
+	}
+
 	seq, err := strconv.ParseUint(ledgerIndex, 10, 32)
 	if err != nil {
 		return nil, false, fmt.Errorf("rpcenv: unsupported ledger_index %q", ledgerIndex)
@@ -250,6 +259,14 @@ func (a *ledgerAdapter) GetClosedLedgerView() (types.LedgerStateView, error) {
 		return nil, fmt.Errorf("rpcenv: no closed ledger — call env.Close() first")
 	}
 	return closed, nil
+}
+
+func (a *ledgerAdapter) GetOpenLedgerView() (types.LedgerStateView, types.LedgerReader, error) {
+	open := a.env.Ledger()
+	if open == nil {
+		return nil, nil, fmt.Errorf("rpcenv: no open ledger")
+	}
+	return open, &ledgerReaderAdapter{l: open}, nil
 }
 
 func (a *ledgerAdapter) GetLedgerViewBySeq(seq uint32) (types.LedgerStateView, types.LedgerReader, error) {

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -170,7 +169,7 @@ func (m *BookOffersMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 	response := map[string]any{
 		"offers": result.Offers,
 	}
-	fillLedgerFields(response, ledgerIndex, FormatLedgerHash(result.LedgerHash), result.LedgerIndex, ctx.Services.Ledger().GetCurrentLedgerIndex(), result.Validated)
+	fillLedgerFields(response, ledgerIndex, FormatLedgerHash(result.LedgerHash), result.LedgerIndex, result.Validated)
 	return response, nil
 }
 
@@ -350,5 +349,5 @@ func preResolveLedger(ctx *types.RpcContext, probe map[string]json.RawMessage) (
 	if rpcErr != nil {
 		return "", rpcErr
 	}
-	return strconv.FormatUint(uint64(resolved.Sequence), 10), nil
+	return resolvedLedgerSelector(resolved.Value), nil
 }

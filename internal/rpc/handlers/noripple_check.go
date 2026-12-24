@@ -82,7 +82,7 @@ func (m *NoRippleCheckMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	if lookupErr != nil {
 		return nil, lookupErr
 	}
-	ledgerIndex := strconv.FormatUint(uint64(ledger.Sequence()), 10)
+	ledgerIndex := resolvedLedgerSelector(ledger)
 	response := ledgerEntryResponseFields(ledger, validated)
 
 	var result *types.NoRippleCheckResult

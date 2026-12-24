@@ -505,6 +505,11 @@ func resolvePathFindLedger(
 		selected := selectedPathFindLedger{view: view, reader: reader}
 		return selected, view != nil && reader != nil, err
 	}
+	current := func() (selectedPathFindLedger, bool, error) {
+		view, reader, err := source.GetOpenLedgerView()
+		selected := selectedPathFindLedger{view: view, reader: reader}
+		return selected, view != nil && reader != nil, err
+	}
 	validated := func() (selectedPathFindLedger, bool, error) {
 		sequence := ctx.Services.Ledger().GetValidatedLedgerIndex()
 		if sequence == 0 {
@@ -513,11 +518,9 @@ func resolvePathFindLedger(
 		return bySequence(sequence)
 	}
 	resolved, err := ledgerselector.Resolve(selection, ledgerselector.Callbacks[selectedPathFindLedger]{
-		Current: func() (selectedPathFindLedger, bool, error) {
-			return bySequence(ctx.Services.Ledger().GetCurrentLedgerIndex())
-		},
+		Current: current,
 		Closed: func() (selectedPathFindLedger, bool, error) {
-			return bySequence(ctx.Services.Ledger().GetClosedLedgerIndex())
+			return byHash(ctx.Services.Ledger().GetServerInfo().ClosedLedgerHash)
 		},
 		Validated:  validated,
 		BySequence: bySequence,

@@ -315,11 +315,11 @@ func ledgerBooleanOptions(params json.RawMessage) (map[string]bool, *rpcerrors.R
 }
 
 func ledgerDefaultResponse(ctx *types.RpcContext) (map[string]any, *rpcerrors.RpcError) {
-	closed, err := ctx.Services.Ledger().GetLedgerBySequence(ctx.Services.Ledger().GetClosedLedgerIndex())
+	closed, err := closedLedger(ctx.Context, ctx.Services.Ledger())
 	if err != nil || closed == nil {
 		return nil, rpcerrors.RpcErrorLgrNotFound("ledgerNotFound")
 	}
-	open, err := ctx.Services.Ledger().GetLedgerBySequence(ctx.Services.Ledger().GetCurrentLedgerIndex())
+	open, err := currentLedger(ctx.Services.Ledger())
 	if err != nil || open == nil {
 		return nil, rpcerrors.RpcErrorLgrNotFound("ledgerNotFound")
 	}
@@ -345,7 +345,7 @@ func resolvedLedgerStateView(ctx *types.RpcContext, l types.LedgerReader) (types
 		}
 		return view, nil
 	}
-	view, _, err := src.GetLedgerViewBySeq(l.Sequence())
+	view, _, err := src.GetOpenLedgerView()
 	if err != nil {
 		return nil, err
 	}

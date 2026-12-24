@@ -41,11 +41,16 @@ type selectorEndpointService struct {
 	viewSeqCalls   []uint32
 	viewHashCalls  [][32]byte
 	closedCalls    int
+	openCalls      int
 }
 
 func (s *selectorEndpointService) GetCurrentLedgerIndex() uint32   { return s.current }
 func (s *selectorEndpointService) GetClosedLedgerIndex() uint32    { return s.closed }
 func (s *selectorEndpointService) GetValidatedLedgerIndex() uint32 { return s.validated }
+
+func (s *selectorEndpointService) GetServerInfo() types.LedgerServerInfo {
+	return types.LedgerServerInfo{ClosedLedgerHash: [32]byte{byte(s.closed)}}
+}
 
 func (s *selectorEndpointService) GetLedgerBySequence(sequence uint32) (types.LedgerReader, error) {
 	s.readerSeqCalls = append(s.readerSeqCalls, sequence)
@@ -67,6 +72,16 @@ func (s *selectorEndpointService) GetLedgerByHash(hash [32]byte) (types.LedgerRe
 func (s *selectorEndpointService) GetClosedLedgerView() (types.LedgerStateView, error) {
 	s.closedCalls++
 	return s.closedView, nil
+}
+
+func (s *selectorEndpointService) GetOpenLedgerView() (types.LedgerStateView, types.LedgerReader, error) {
+	s.openCalls++
+	view := s.viewsBySeq[s.current]
+	reader := s.readersBySeq[s.current]
+	if view == nil || reader == nil {
+		return nil, nil, nil
+	}
+	return view, reader, nil
 }
 
 func (s *selectorEndpointService) GetLedgerViewBySeq(sequence uint32) (types.LedgerStateView, types.LedgerReader, error) {
@@ -108,14 +123,14 @@ func newSelectorEndpointService(t *testing.T) (*selectorEndpointService, string)
 		closed:        9,
 		validated:     8,
 		readersBySeq:  readers,
-		readersByHash: map[[32]byte]*selectorEndpointReader{hash: hashReader},
+		readersByHash: map[[32]byte]*selectorEndpointReader{hash: hashReader, {9}: readers[9]},
 		viewsBySeq: map[uint32]*selectorEndpointView{
 			10: {id: 10},
 			9:  {id: 9},
 			8:  {id: 8},
 			7:  {id: 7},
 		},
-		viewsByHash: map[[32]byte]*selectorEndpointView{hash: {id: 6}},
+		viewsByHash: map[[32]byte]*selectorEndpointView{hash: {id: 6}, {9}: {id: 9}},
 		closedView:  &selectorEndpointView{id: 9},
 	}, hashString
 }
@@ -192,8 +207,8 @@ func TestAMMInfoResolvesSelectorBeforeParameters(t *testing.T) {
 		if rpcErr == nil || rpcErr.ErrorString != "noNetwork" {
 			t.Fatalf("error = %#v", rpcErr)
 		}
-		if len(service.readerSeqCalls) != 1 {
-			t.Fatalf("selector resolution calls = %v", service.readerSeqCalls)
+		if service.openCalls != 1 || len(service.readerSeqCalls) != 0 {
+			t.Fatalf("selector resolution calls: open=%d seq=%v", service.openCalls, service.readerSeqCalls)
 		}
 	})
 
@@ -204,8 +219,8 @@ func TestAMMInfoResolvesSelectorBeforeParameters(t *testing.T) {
 		if rpcErr == nil || rpcErr.ErrorString != "invalidParams" {
 			t.Fatalf("error = %#v", rpcErr)
 		}
-		if len(service.readerSeqCalls) != 1 || service.readerSeqCalls[0] != service.current {
-			t.Fatalf("selector resolution calls = %v", service.readerSeqCalls)
+		if service.openCalls != 1 || len(service.readerSeqCalls) != 0 {
+			t.Fatalf("selector resolution calls: open=%d seq=%v", service.openCalls, service.readerSeqCalls)
 		}
 	})
 }

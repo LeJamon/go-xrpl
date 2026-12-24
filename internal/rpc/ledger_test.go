@@ -108,6 +108,9 @@ func (m *ledgerMock) GetLedgerByHash(hash [32]byte) (types.LedgerReader, error) 
 	if m.getLedgerByHashFn != nil {
 		return m.getLedgerByHashFn(hash)
 	}
+	if hash == m.serverInfo.ClosedLedgerHash {
+		return m.GetLedgerBySequence(m.closedLedgerIndex)
+	}
 	return m.mockLedgerService.GetLedgerByHash(hash)
 }
 

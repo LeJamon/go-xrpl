@@ -3,7 +3,6 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
-	"strconv"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
@@ -62,7 +61,7 @@ func (m *AccountCurrenciesMethod) Handle(ctx *types.RpcContext, params json.RawM
 		return nil, lookupErr
 	}
 	ledger := resolved.Value
-	ledgerIndex := strconv.FormatUint(uint64(ledger.Sequence()), 10)
+	ledgerIndex := resolvedLedgerSelector(ledger)
 	ledgerFields := ledgerEntryResponseFields(ledger, resolved.Validated)
 	if !types.IsValidClassicAddress(account) {
 		return nil, rpcerrors.RpcErrorActMalformed("Account malformed.").WithExtra(ledgerFields)

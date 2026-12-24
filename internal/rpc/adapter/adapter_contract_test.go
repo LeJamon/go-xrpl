@@ -19,9 +19,11 @@ func TestAdapterLedgerSelectionPropagatesStorageErrors(t *testing.T) {
 }
 
 func TestAdapterOpenLedgerViewReturnsSnapshot(t *testing.T) {
-	view, err := NewLedgerServiceAdapter(newStandaloneService(t)).GetOpenLedgerView()
+	view, reader, err := NewLedgerServiceAdapter(newStandaloneService(t)).GetOpenLedgerView()
 	require.NoError(t, err)
 	require.NotNil(t, view)
 	require.NotNil(t, view.Rules())
 	require.NotZero(t, view.LedgerSeq())
+	require.Equal(t, view.LedgerSeq(), reader.Sequence())
+	require.False(t, reader.IsClosed())
 }
