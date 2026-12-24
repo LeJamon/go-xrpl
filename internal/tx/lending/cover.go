@@ -16,16 +16,16 @@ func brokerCoverRate(debtTotal lmath.N, coverRateMinimum uint32) lmath.N {
 }
 
 // brokerCoverRateAtScale rounds the cover-rate product up to a decimal scale.
-func brokerCoverRateAtScale(debtTotal lmath.N, coverRateMinimum uint32, scale int, integral bool) lmath.N {
-	return lmath.RoundAssetUpward(lmath.Asset{Integral: integral}, brokerCoverRate(debtTotal, coverRateMinimum), scale)
+func brokerCoverRateAtScale(debtTotal lmath.N, coverRateMinimum uint32, scale int, asset lmath.Asset) lmath.N {
+	return lmath.RoundAssetUpward(asset, brokerCoverRate(debtTotal, coverRateMinimum), scale)
 }
 
 // minimumBrokerCover is the post-fixCleanup3_2_0 minimum first-loss cover: the
 // cover-rate product rounded up at the vault's AssetsTotal scale. DebtTotal is a
 // broker-level aggregate kept at vault scale, so the rounding must use the vault
 // scale — never an individual loan's scale.
-func minimumBrokerCover(debtTotal lmath.N, coverRateMinimum uint32, vaultScale int, integral bool) lmath.N {
-	return brokerCoverRateAtScale(debtTotal, coverRateMinimum, vaultScale, integral)
+func minimumBrokerCover(debtTotal lmath.N, coverRateMinimum uint32, vaultScale int, asset lmath.Asset) lmath.N {
+	return brokerCoverRateAtScale(debtTotal, coverRateMinimum, vaultScale, asset)
 }
 
 func minimumBrokerCoverForVault(debtTotal lmath.N, coverRateMinimum uint32, v *vault.VaultLending, rules *amendment.Rules) lmath.N {
@@ -33,22 +33,15 @@ func minimumBrokerCoverForVault(debtTotal lmath.N, coverRateMinimum uint32, v *v
 		debtTotal,
 		coverRateMinimum,
 		vault.VaultBaseScaleForLending(v, rules),
-		v.Asset.IsNative() || v.Asset.IsMPT(),
+		mathAsset(v.Asset),
 	)
 }
 
+// brokerCoverPosteriorScale is the scale of the cover after delta. It panics if that cover is out of range.
 func brokerCoverPosteriorScale(v *vault.VaultLending, coverAvailable, delta lmath.N, rules *amendment.Rules) int {
-	integral := v != nil && (v.Asset.IsNative() || v.Asset.IsMPT())
-	if v == nil || !v.FixedPrecision() || integral {
-		return delta.AssetExponent(integral, state.RoundToNearest)
-	}
-	post := coverAvailable.Add(delta)
-	scale := post.AssetExponent(false, state.RoundDownward)
-	base := vault.VaultBaseScaleForLending(v, rules)
-	if scale < base {
-		return base
-	}
-	return scale
+	prototype := lendingNumberToAssetAmount(lmath.Zero(), v.Asset)
+	post := tx.NumberContextForRules(rules).ToAmount(coverAvailable.Add(delta), prototype, state.RoundDownward)
+	return max(vault.VaultBaseScaleForLending(v, rules), post.Exponent())
 }
 
 func creditToPosteriorBrokerCoverScale(v *vault.VaultLending, b *loanBrokerData, raw lmath.N, rules *amendment.Rules) lmath.N {

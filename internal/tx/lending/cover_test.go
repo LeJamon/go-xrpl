@@ -23,8 +23,8 @@ func TestBrokerMinimumCover_AmendmentScale(t *testing.T) {
 	debt := lmath.Num(7, -3)
 	rate := uint32(33333)
 
-	postVaultScale := minimumBrokerCover(debt, rate, -6, false) // fixCleanup3_2_0 path
-	preDebtScale := brokerCoverRateAtScale(debt, rate, -9, false)
+	postVaultScale := minimumBrokerCover(debt, rate, -6, lmath.Asset{}) // fixCleanup3_2_0 path
+	preDebtScale := brokerCoverRateAtScale(debt, rate, -9, lmath.Asset{})
 	preRaw := brokerCoverRate(debt, rate)
 
 	if postVaultScale.Equal(preDebtScale) {
@@ -38,7 +38,7 @@ func TestBrokerMinimumCover_AmendmentScale(t *testing.T) {
 
 	// Integral assets round to whole units regardless of scale, so the fix is a
 	// no-op: 50% of 3 drops ceils to 2 in both eras.
-	postXRP := minimumBrokerCover(lmath.FromDrops(3), 50000, 0, true)
+	postXRP := minimumBrokerCover(lmath.FromDrops(3), 50000, 0, lmath.Asset{Integral: true, Native: true})
 	preXRP := brokerCoverRate(lmath.FromDrops(3), 50000)
 	if !postXRP.Equal(lmath.FromDrops(2)) {
 		t.Fatalf("integral post cover = %s, want 2", numStr(postXRP))

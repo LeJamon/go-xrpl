@@ -230,7 +230,6 @@ func (l *LoanPay) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 	asset := vinfo.Asset
 	mAsset := mathAsset(asset)
-	integral := mAsset.Integral
 	loanScale := int(loan.LoanScale)
 	fixedPrecision := vinfo.FixedPrecision()
 	vaultScale := vault.VaultScaleForLending(vinfo, ctx.Rules())
@@ -241,7 +240,7 @@ func (l *LoanPay) Apply(ctx *tx.ApplyContext) ter.Result {
 	if ctx.Rules().FixCleanup3_2_0Enabled() {
 		minCover = minimumBrokerCoverForVault(number(b.DebtTotal), b.CoverRateMinimum, vinfo, ctx.Rules())
 	} else {
-		minCover = brokerCoverRateAtScale(number(b.DebtTotal), b.CoverRateMinimum, loanScale, integral)
+		minCover = brokerCoverRateAtScale(number(b.DebtTotal), b.CoverRateMinimum, loanScale, mAsset)
 	}
 	sendFeeToOwner := number(b.CoverAvailable).Cmp(minCover) >= 0 &&
 		mptutil.CheckDeepFrozen(ctx.View, b.Owner, asset) == ter.TesSUCCESS &&
@@ -292,7 +291,7 @@ func (l *LoanPay) Apply(ctx *tx.ApplyContext) ter.Result {
 			Sub(number(loan.ManagementFeeOutstanding))
 		scheduledInterestDelta = scheduledInterestAfter.Sub(scheduledInterestBefore)
 	}
-	associateLoanAsset(loan, integral, ctx.Rules())
+	associateLoanAsset(loan, asset, ctx.Rules())
 	if r := updateLoan(ctx, loanKey, loan); r != ter.TesSUCCESS {
 		return r
 	}
@@ -318,7 +317,7 @@ func (l *LoanPay) Apply(ctx *tx.ApplyContext) ter.Result {
 	if !sendFeeToOwner {
 		b.CoverAvailable = numStr(number(b.CoverAvailable).Add(toBroker))
 	}
-	associateBrokerAsset(b, integral, ctx.Rules())
+	associateBrokerAsset(b, asset, ctx.Rules())
 	if r := updateBroker(ctx, brokerKey, b); r != ter.TesSUCCESS {
 		return r
 	}

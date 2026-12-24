@@ -44,6 +44,12 @@ func (n XRPLNumber) RoundToAsset(integral bool) XRPLNumber {
 	return NewXRPLNumberScaled(iou.Mantissa(), iou.Exponent(), n.scale, RoundToNearest)
 }
 
+// RoundToDrops rounds an XRP value to whole drops under mode. It panics outside the native range.
+func (n XRPLNumber) RoundToDrops(mode RoundingMode) XRPLNumber {
+	ctx := NewNumberContext(n.scale, true)
+	return ctx.FromAmount(ctx.ToAmount(n, NewXRPAmountFromInt(0), mode), RoundToNearest)
+}
+
 // AssociateAssetField applies the associateAsset semantics to one NUMBER field
 // value: it rounds the value to the asset's precision and reports whether a
 // soeDEFAULT-styled field must be removed because the rounded value equals its

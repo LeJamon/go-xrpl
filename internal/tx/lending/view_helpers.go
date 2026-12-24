@@ -17,7 +17,7 @@ func assetIntegral(asset tx.Asset) bool {
 
 // mathAsset projects a tx.Asset onto the minimal view the amortization math needs.
 func mathAsset(asset tx.Asset) lmath.Asset {
-	return lmath.Asset{Integral: assetIntegral(asset)}
+	return lmath.Asset{Integral: assetIntegral(asset), Native: asset.IsNative()}
 }
 
 func amountToLendNumForRules(a tx.Amount, rules *amendment.Rules) lmath.N {
@@ -37,11 +37,15 @@ func amountToLendNumForRules(a tx.Amount, rules *amendment.Rules) lmath.N {
 // associateNum applies the sMD_NeedsAsset rounding to one NUMBER field's string
 // form: it rounds the value to the asset's precision and drops a soeDEFAULT field
 // that rounds to its (zero) default (rippled associateAsset, #6259).
-func associateNum(s string, integral, soeDefault bool, rules *amendment.Rules) string {
+func associateNum(s string, asset tx.Asset, soeDefault bool, rules *amendment.Rules) string {
 	if s == "" {
 		return ""
 	}
-	rounded, remove := state.AssociateAssetField(lendNumForRules(s, rules), integral, soeDefault)
+	value := lendNumForRules(s, rules)
+	if asset.IsNative() {
+		value = value.RoundToDrops(state.RoundToNearest)
+	}
+	rounded, remove := state.AssociateAssetField(value, assetIntegral(asset), soeDefault)
 	if remove {
 		return ""
 	}
@@ -50,10 +54,10 @@ func associateNum(s string, integral, soeDefault bool, rules *amendment.Rules) s
 
 // associateBrokerAsset rounds the LoanBroker's NUMBER fields to the vault asset's
 // precision at the end of doApply (all three are soeDEFAULT).
-func associateBrokerAsset(b *loanBrokerData, integral bool, rules *amendment.Rules) {
-	b.DebtTotal = associateNum(b.DebtTotal, integral, true, rules)
-	b.DebtMaximum = associateNum(b.DebtMaximum, integral, true, rules)
-	b.CoverAvailable = associateNum(b.CoverAvailable, integral, true, rules)
+func associateBrokerAsset(b *loanBrokerData, asset tx.Asset, rules *amendment.Rules) {
+	b.DebtTotal = associateNum(b.DebtTotal, asset, true, rules)
+	b.DebtMaximum = associateNum(b.DebtMaximum, asset, true, rules)
+	b.CoverAvailable = associateNum(b.CoverAvailable, asset, true, rules)
 }
 
 func associateVaultAsset(v *vault.VaultLending, rules *amendment.Rules) ter.Result {
@@ -69,8 +73,8 @@ func associateVaultAsset(v *vault.VaultLending, rules *amendment.Rules) ter.Resu
 	return ter.TesSUCCESS
 }
 
-func associateLoanAsset(l *loanData, integral bool, rules *amendment.Rules) {
-	l.PrincipalOutstanding = associateNum(l.PrincipalOutstanding, integral, true, rules)
-	l.TotalValueOutstanding = associateNum(l.TotalValueOutstanding, integral, true, rules)
-	l.ManagementFeeOutstanding = associateNum(l.ManagementFeeOutstanding, integral, true, rules)
+func associateLoanAsset(l *loanData, asset tx.Asset, rules *amendment.Rules) {
+	l.PrincipalOutstanding = associateNum(l.PrincipalOutstanding, asset, true, rules)
+	l.TotalValueOutstanding = associateNum(l.TotalValueOutstanding, asset, true, rules)
+	l.ManagementFeeOutstanding = associateNum(l.ManagementFeeOutstanding, asset, true, rules)
 }

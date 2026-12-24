@@ -225,7 +225,6 @@ func (l *LoanSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 	asset := vinfo.Asset
 	mAsset := mathAsset(asset)
-	integral := mAsset.Integral
 	if vinfo.FixedPrecision() && vault.VaultScaleForLending(vinfo, ctx.Rules()) != vault.VaultBaseScaleForLending(vinfo, ctx.Rules()) {
 		return ter.TecLIMIT_EXCEEDED
 	}
@@ -233,7 +232,7 @@ func (l *LoanSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	principal := number(l.PrincipalRequested)
 	vaultAvailable := number(vinfo.AssetsAvailable)
 	vaultTotal := vinfo.AssetsTotalNumber(ctx.Rules())
-	vaultScale := vaultScaleOfForRules(vinfo, integral, ctx.Rules())
+	vaultScale := vaultScaleOfForRules(vinfo, mAsset.Integral, ctx.Rules())
 	if vaultAvailable.Cmp(principal) < 0 {
 		return ter.TecINSUFFICIENT_FUNDS
 	}
@@ -386,7 +385,7 @@ func (l *LoanSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	if l.GetFlags()&TfLoanOverpayment != 0 {
 		loan.Flags |= LsfLoanOverpayment
 	}
-	associateLoanAsset(loan, integral, ctx.Rules())
+	associateLoanAsset(loan, asset, ctx.Rules())
 
 	if vinfo.FixedPrecision() {
 		if r := vault.UpdateVaultFixedBalances(ctx, vaultKey, principal.Negate(), newDebtDelta, lmath.NumScaled(0, 0, lendingNumberScale(ctx.Rules())), loanState.InterestDue); r != ter.TesSUCCESS {
@@ -411,7 +410,7 @@ func (l *LoanSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	if b.LoanSequence == 0 {
 		return ter.TecINTERNAL
 	}
-	associateBrokerAsset(b, integral, ctx.Rules())
+	associateBrokerAsset(b, asset, ctx.Rules())
 	if r := updateBroker(ctx, brokerKey, b); r != ter.TesSUCCESS {
 		return r
 	}

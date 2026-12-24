@@ -21,6 +21,7 @@ import (
 // (rounded to a decimal scale). Currency/issuer never affect the numeric result.
 type Asset struct {
 	Integral bool
+	Native   bool // XRP has its own maximum
 }
 
 // N is a large-scale XRPLNumber, the type every lending computation runs on.
@@ -66,12 +67,15 @@ func zeroN() N { return num(0, 0) }
 // roundToAsset rounds value to the asset's precision at decimal scale under mode
 // (rippled roundToAsset(asset, value, scale, rounding)).
 func roundToAsset(asset Asset, value N, scale int, mode state.RoundingMode) N {
+	if asset.Native {
+		return value.RoundToDrops(mode)
+	}
 	return value.RoundToAssetScale(asset.Integral, scale, mode)
 }
 
 // roundToAssetNearest is roundToAsset with the default (nearest) mode.
 func roundToAssetNearest(asset Asset, value N, scale int) N {
-	return value.RoundToAssetScale(asset.Integral, scale, state.RoundToNearest)
+	return roundToAsset(asset, value, scale, state.RoundToNearest)
 }
 
 // roundPeriodicPayment rounds a periodic payment consistently upward (rippled
@@ -110,7 +114,7 @@ func RoundAssetDownward(asset Asset, value N, scale int) N {
 
 // RoundAssetTowardsZero rounds value to the asset scale toward zero.
 func RoundAssetTowardsZero(asset Asset, value N, scale int) N {
-	return value.RoundToAssetScale(asset.Integral, scale, state.RoundTowardsZero)
+	return roundToAsset(asset, value, scale, state.RoundTowardsZero)
 }
 
 // AdjustImprecise re-rounds value+adjustment to the vault scale and floors it at
