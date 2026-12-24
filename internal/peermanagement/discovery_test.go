@@ -1230,3 +1230,52 @@ func TestDiscoveryStartAfterStopIsNoop(t *testing.T) {
 		t.Fatal("Start after Stop must not arm the maintenance loop")
 	}
 }
+
+func fillRankedBootCache(d *Discovery, size int) []string {
+	ranked := make([]string, size)
+	for i := range ranked {
+		ranked[i] = bootCacheTestAddress(i)
+		for range size - i {
+			d.bootCache.MarkSuccess(ranked[i])
+		}
+	}
+	return ranked
+}
+
+func TestSelectPeersToConnectWalksWholeBootCacheByRank(t *testing.T) {
+	now := time.Now()
+	d := newBootCacheTestDiscovery(t, t.TempDir(), func() time.Time { return now })
+	ranked := fillRankedBootCache(d, 80)
+
+	assert.Equal(t, 80, d.bootstrapSourceSummary().known)
+	dialed := make([]string, 0, len(ranked))
+	for range 8 {
+		dialed = append(dialed, d.SelectPeersToConnect(10)...)
+	}
+	assert.Equal(t, ranked, dialed)
+	assert.Empty(t, d.SelectPeersToConnect(10))
+}
+
+func TestBootstrapSelectionFollowsBootCacheRank(t *testing.T) {
+	d := newBootCacheTestDiscovery(t, t.TempDir(), time.Now)
+	ranked := fillRankedBootCache(d, 80)
+	assert.Equal(t, ranked[:5], d.selectPeersToConnect(5, true))
+}
+
+func TestSelectPeersToConnectUsesBootCacheAfterRecentAnnouncements(t *testing.T) {
+	now := time.Now()
+	d := NewDiscovery(&Config{
+		MaxOutbound:    25,
+		DataDir:        t.TempDir(),
+		BootstrapPeers: []string{"55.3.0.1:51235"},
+		Clock:          func() time.Time { return now },
+	}, make(chan Event, 1))
+	d.AddPeer("55.3.0.1:51235", 0, 0)
+	d.AddPeer("55.3.0.2:51235", 1, 1)
+	now = now.Add(30 * time.Second)
+	d.AddPeer("55.3.0.3:51235", 1, 1)
+	ranked := fillRankedBootCache(d, 3)
+
+	assert.ElementsMatch(t, []string{"55.3.0.1:51235", "55.3.0.3:51235"}, d.SelectPeersToConnect(2))
+	assert.Equal(t, append(ranked, "55.3.0.2:51235"), d.SelectPeersToConnect(10))
+}

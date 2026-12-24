@@ -1,6 +1,10 @@
 package peermanagement
 
 import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -75,4 +79,67 @@ func TestBootCacheKeepsRanksAcrossRestart(t *testing.T) {
 		"55.1.0.2:51235": 1,
 		"55.1.0.3:51235": -1,
 	}, bootCacheValences(second))
+}
+
+func bootCacheTestAddress(i int) string {
+	return fmt.Sprintf("55.1.%d.%d:51235", i/250, i%250+1)
+}
+
+func TestBootCacheDropsWorstTenthAboveItsSize(t *testing.T) {
+	d := newBootCacheTestDiscovery(t, t.TempDir(), time.Now)
+	const proven, failed = "55.9.0.1:51235", "55.9.0.2:51235"
+	d.MarkConnected(proven, 1)
+	d.bootCache.MarkFailed(failed)
+	for i := range MaxCachedEndpoints - 2 {
+		d.AddRedirectCandidate(bootCacheTestAddress(i), 7)
+	}
+	require.Len(t, bootCacheValences(d), MaxCachedEndpoints)
+
+	d.AddRedirectCandidate(bootCacheTestAddress(MaxCachedEndpoints), 7)
+	valences := bootCacheValences(d)
+	assert.Len(t, valences, MaxCachedEndpoints+1-(MaxCachedEndpoints+1)/10)
+	assert.Contains(t, valences, proven)
+	assert.NotContains(t, valences, failed)
+
+	for i := range 5 * MaxCachedEndpoints {
+		d.AddRedirectCandidate(bootCacheTestAddress(i), 7)
+		d.bootCache.MarkFailed(bootCacheTestAddress(10_000 + i))
+	}
+	valences = bootCacheValences(d)
+	assert.LessOrEqual(t, len(valences), MaxCachedEndpoints)
+	assert.Contains(t, valences, proven)
+}
+
+func TestBootCacheLoadKeepsOldEntriesWithinItsSize(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		stored, want int
+	}{
+		{"within size", 10, 10},
+		{"over size", MaxCachedEndpoints + 200, MaxCachedEndpoints + 80},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			entries := make([]CachedEndpoint, tc.stored)
+			for i := range entries {
+				entries[i] = CachedEndpoint{
+					Address:  bootCacheTestAddress(i),
+					Port:     51235,
+					LastSeen: time.Now().Add(-30 * 24 * time.Hour),
+					Valence:  -i,
+				}
+			}
+			data, err := json.Marshal(entries)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, DefaultBootCacheFile), data, 0o600))
+
+			d := newBootCacheTestDiscovery(t, dir, time.Now)
+			require.NoError(t, d.Start(t.Context()))
+			t.Cleanup(d.Stop)
+			valences := bootCacheValences(d)
+			assert.Len(t, valences, tc.want)
+			assert.Contains(t, valences, bootCacheTestAddress(tc.want-1))
+			assert.NotContains(t, valences, bootCacheTestAddress(tc.want))
+		})
+	}
 }

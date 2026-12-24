@@ -1,10 +1,13 @@
 package peermanagement
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -64,19 +67,17 @@ func (bc *BootCache) Load() error {
 	}
 
 	loaded := make(map[string]*CachedEndpoint, len(entries))
-	now := time.Now()
 	for i, entry := range entries {
 		if err := validateCachedEndpoint(entry); err != nil {
 			return fmt.Errorf("boot cache entry %d: %w", i, err)
 		}
-		if now.Sub(entry.LastSeen) <= CacheEntryTTL {
-			if _, exists := loaded[entry.Address]; exists {
-				return fmt.Errorf("boot cache entry %d: duplicate address %q", i, entry.Address)
-			}
-			loaded[entry.Address] = cloneCachedEndpoint(entry)
+		if _, exists := loaded[entry.Address]; exists {
+			return fmt.Errorf("boot cache entry %d: duplicate address %q", i, entry.Address)
 		}
+		loaded[entry.Address] = cloneCachedEndpoint(entry)
 	}
 	bc.cache = loaded
+	bc.pruneLocked()
 	bc.dirty = false
 	return nil
 }
@@ -132,6 +133,7 @@ func (bc *BootCache) Insert(address string, port uint16) {
 		return
 	}
 	bc.addLocked(address, port)
+	bc.pruneLocked()
 	bc.dirty = true
 }
 
@@ -163,6 +165,7 @@ func (bc *BootCache) MarkFailed(address string) {
 	entry.FailCount++
 	entry.LastFailed = time.Now()
 	entry.Valence = min(entry.Valence, 0) - 1
+	bc.pruneLocked()
 	bc.dirty = true
 }
 
@@ -177,7 +180,25 @@ func (bc *BootCache) MarkSuccess(address string) {
 	entry.LastSeen = time.Now()
 	entry.Valence = max(entry.Valence, 0) + 1
 	entry.FailCount = 0
+	bc.pruneLocked()
 	bc.dirty = true
+}
+
+func (bc *BootCache) pruneLocked() {
+	if len(bc.cache) <= MaxCachedEndpoints {
+		return
+	}
+	ranked := bc.rankedLocked()
+	excess := len(ranked) * bootCachePrunePercent / 100
+	for _, entry := range ranked[len(ranked)-excess:] {
+		delete(bc.cache, entry.Address)
+	}
+}
+
+func (bc *BootCache) rankedLocked() []*CachedEndpoint {
+	return slices.SortedFunc(maps.Values(bc.cache), func(a, b *CachedEndpoint) int {
+		return cmp.Or(cmp.Compare(b.Valence, a.Valence), a.LastSeen.Compare(b.LastSeen))
+	})
 }
 
 // Endpoints returns endpoints sorted by valence.
@@ -188,17 +209,12 @@ func (bc *BootCache) Endpoints(limit int) []*CachedEndpoint {
 	bc.mu.RLock()
 	defer bc.mu.RUnlock()
 
-	entries := make([]*CachedEndpoint, 0, len(bc.cache))
-	for _, entry := range bc.cache {
-		entries = append(entries, cloneCachedEndpoint(entry))
-	}
-
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].Valence > entries[j].Valence
-	})
-
+	entries := bc.rankedLocked()
 	if limit > 0 && limit < len(entries) {
 		entries = entries[:limit]
+	}
+	for i, entry := range entries {
+		entries[i] = cloneCachedEndpoint(entry)
 	}
 	return entries
 }
