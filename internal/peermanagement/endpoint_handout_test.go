@@ -44,20 +44,39 @@ func announceEndpoints(t *testing.T, o *Overlay, from *Peer, endpoints ...messag
 	})
 }
 
+func readEndpointHandout(t *testing.T, recipient *Peer) []message.Endpointv2 {
+	t.Helper()
+	header, payload, err := readTestFrame(bytes.NewReader(requireOutboundFrame(t, recipient)))
+	require.NoError(t, err)
+	require.Equal(t, message.TypeEndpoints, header.MessageType)
+	decoded, err := message.Decode(header.MessageType, payload)
+	require.NoError(t, err)
+	endpoints := decoded.(*message.Endpoints)
+	require.Equal(t, uint32(2), endpoints.Version)
+	return endpoints.EndpointsV2
+}
+
 func queuedEndpoints(t *testing.T, recipient *Peer) map[string]uint32 {
 	t.Helper()
-	sent := make(map[string]uint32)
-	if recipient.SendQueueLen() == 0 {
-		return sent
-	}
-	_, payload, err := readTestFrame(bytes.NewReader(requireOutboundFrame(t, recipient)))
-	require.NoError(t, err)
-	decoded, err := message.Decode(message.TypeEndpoints, payload)
-	require.NoError(t, err)
-	for _, e := range decoded.(*message.Endpoints).EndpointsV2 {
+	entries := readEndpointHandout(t, recipient)
+	sent := make(map[string]uint32, len(entries))
+	for _, e := range entries {
+		require.NotContains(t, sent, e.Endpoint)
 		sent[e.Endpoint] = e.Hops
 	}
 	return sent
+}
+
+func TestSendEndpointsEmptyHandout(t *testing.T) {
+	now := time.Unix(10_000, 0)
+	o := newHandoutOverlay(t, &now)
+	recipient := addHandoutPeer(t, o, 1, "203.0.113.1")
+
+	o.sendEndpoints()
+
+	want := rawTestWireMessage(message.TypeEndpoints, []byte{0x08, 0x02}, message.AlgorithmNone, 0)
+	require.Equal(t, want, requireOutboundFrame(t, recipient))
+	assert.Zero(t, recipient.SendQueueLen())
 }
 
 func TestEndpointHandoutsOnlyCarryAnnouncedAddresses(t *testing.T) {

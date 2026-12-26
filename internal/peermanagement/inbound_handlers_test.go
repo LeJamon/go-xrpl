@@ -621,36 +621,6 @@ func TestHandleGetObjectsMessage_DropsReplyWithoutOutstandingRequest(t *testing.
 		"well-formed but unsolicited TMGetObjects reply must not charge")
 }
 
-// TestSendEndpoints_NoSelfNoDiscovered_DoesNotEmit pins the
-// rippled-faithful "don't gossip an empty handout" rule. When we have
-// neither a self-entry (no listening port) nor any
-// discovered endpoints, the per-peer build returns an empty list and
-// the per-peer Send is skipped. Without this guard a fresh node with
-// no peer-finder seed would broadcast TMEndpoints{version=2,
-// endpoints=[]} and recipients would charge "endpoints too few".
-func TestSendEndpoints_NoSelfNoDiscovered_DoesNotEmit(t *testing.T) {
-	id, err := NewIdentity()
-	require.NoError(t, err)
-
-	o := &Overlay{
-		cfg:       Config{},
-		peers:     make(map[PeerID]*Peer),
-		events:    make(chan Event, 8),
-		discovery: NewDiscovery(&Config{}, make(chan Event, 1)),
-	}
-
-	endpoint := Endpoint{Host: "127.0.0.1", Port: 51235}
-	peer := NewPeer(PeerID(55), endpoint, false, id, make(chan Event, 1))
-	o.peers[peer.ID()] = peer
-
-	// Should run without panicking and without writing anything to
-	// the peer's send queue. Verifying "no send" reliably requires a
-	// real socket; here we settle for the smoke test plus
-	// confirmation that the helper returned. The build of the helper
-	// itself is the regression guard against re-introducing the gap.
-	o.sendEndpoints()
-}
-
 // newEndpointsTestOverlay builds a minimal Overlay with a single
 // converged peer wired into Discovery, ready to receive a TMEndpoints
 // frame via onMessageReceived.

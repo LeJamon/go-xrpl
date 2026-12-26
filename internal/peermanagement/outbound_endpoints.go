@@ -77,10 +77,6 @@ func (o *Overlay) sendEndpoints() {
 			}
 		}
 
-		if len(eps) == 0 {
-			continue
-		}
-
 		frame, err := buildEndpointsFrame(eps)
 		if err != nil {
 			slog.Debug("sendEndpoints frame build failed",
