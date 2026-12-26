@@ -364,14 +364,21 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	}
 
-	newTotal := assetsTotalN.Add(assetsDepositedN)
+	var newTotal state.XRPLNumber
 	if vinfo.FixedPrecision() {
 		if result = CheckOptionalVaultInflow(vinfo, assetsDepositedN, rules); result != ter.TesSUCCESS {
 			return result
 		}
-		if result = UpdateVaultFixedBalances(ctx, vaultKey, assetsDepositedN, zeroNumberForRules(rules), zeroNumberForRules(rules), zeroNumberForRules(rules)); result != ter.TesSUCCESS {
+		zero := zeroNumberForRules(rules)
+		if result = adjustVaultFixedBalances(vd, assetsDepositedN, zero, zero, zero, rules); result != ter.TesSUCCESS {
 			return result
 		}
+		newTotal = fixedTotal(mustVaultNumber(vd.AssetsAvailable, rules), mustVaultNumber(vd.AssetsDeployed, rules))
+	} else {
+		newTotal = assetsTotalN.Add(assetsDepositedN)
+		availN, _ := vaultNumberForRules(vd.AssetsAvailable, rules)
+		vd.AssetsTotal = numberToString(newTotal)
+		vd.AssetsAvailable = numberToString(availN.Add(assetsDepositedN))
 	}
 	if vd.AssetsMaximum != "" {
 		maxN, _ := vaultNumberForRules(vd.AssetsMaximum, rules)
@@ -396,20 +403,5 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) ter.Result {
 		return res
 	}
 
-	if !vinfo.FixedPrecision() {
-		availN, _ := vaultNumberForRules(vd.AssetsAvailable, rules)
-		vd.AssetsTotal = numberToString(newTotal)
-		vd.AssetsAvailable = numberToString(availN.Add(assetsDepositedN))
-		if err := associateVaultAsset(vd, rules); err != nil {
-			return ter.TefINTERNAL
-		}
-		newVault, err := serializeVaultForRules(vd, rules)
-		if err != nil {
-			return ter.TefINTERNAL
-		}
-		if err := ctx.View.Update(vaultKey, newVault); err != nil {
-			return ter.TefINTERNAL
-		}
-	}
-	return ter.TesSUCCESS
+	return storeVaultBalances(ctx, vaultKey, vd)
 }

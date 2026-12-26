@@ -270,7 +270,17 @@ func UpdateVaultFixedBalances(
 	if err != nil || vd == nil || vd.LEVersion != VaultVersionFixedPrecision {
 		return ter.TefBAD_LEDGER
 	}
-	rules := ctx.Rules()
+	if result := adjustVaultFixedBalances(vd, cash, deployed, loss, yield, ctx.Rules()); result != ter.TesSUCCESS {
+		return result
+	}
+	return storeVaultBalances(ctx, vaultKey, vd)
+}
+
+func adjustVaultFixedBalances(
+	vd *vaultData,
+	cash, deployed, loss, yield state.XRPLNumber,
+	rules *amendment.Rules,
+) ter.Result {
 	integral := vd.AssetIsMPT || isNativeAsset(vd.Asset)
 	availableAfter := mustVaultNumber(vd.AssetsAvailable, rules).Add(cash).RoundToAsset(integral)
 	deployedAfter := mustVaultNumber(vd.AssetsDeployed, rules).Add(deployed)
@@ -294,15 +304,5 @@ func UpdateVaultFixedBalances(
 	vd.LossUnrealized = numberToString(lossAfter)
 	vd.YieldUnrealized = numberToString(yieldAfter)
 	vd.AssetsTotal = numberToString(fixedCachedTotal(availableAfter, deployedAfter, integral))
-	if err := associateVaultAsset(vd, rules); err != nil {
-		return ter.TefINTERNAL
-	}
-	data, err := serializeVaultForRules(vd, rules)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-	if err := ctx.View.Update(vaultKey, data); err != nil {
-		return ter.TefINTERNAL
-	}
 	return ter.TesSUCCESS
 }

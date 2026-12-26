@@ -266,6 +266,33 @@ func newVaultDepositIOUFixture(t *testing.T) vaultDepositIOUFixture {
 	}
 }
 
+func TestVaultDepositChecksMaximumAfterRoundingAvailable(t *testing.T) {
+	f := newVaultDepositIOUFixture(t)
+	key := keylet.VaultByID(f.vaultID)
+	vd, err := parseVault(f.view.data[key.Key])
+	if err != nil {
+		t.Fatal(err)
+	}
+	vd.LEVersion = VaultVersionFixedPrecision
+	vd.Scale = 10
+	vd.AssetsAvailable = "2000000000000001e-25"
+	vd.AssetsTotal = vd.AssetsAvailable
+	vd.AssetsMaximum = "22e-10"
+	f.view.data[key.Key] = mustVault(t, vd)
+
+	// Adding 2e-9 puts the exact sum 1e-25 above the cap. The IOU balance rounds to the cap.
+	if got := f.deposit.Apply(f.ctx); got != ter.TesSUCCESS {
+		t.Fatalf("Apply() = %v, want tesSUCCESS", got)
+	}
+	updated, err := ReadVaultLending(f.view, key)
+	if err != nil || updated == nil {
+		t.Fatalf("read updated vault: %v", err)
+	}
+	if got := updated.AssetsTotalNumber(f.rules); !got.Equal(mustVaultNumber(vd.AssetsMaximum, f.rules)) {
+		t.Fatalf("total = %s, want %s", got, vd.AssetsMaximum)
+	}
+}
+
 func TestVaultDepositApplyIOUClampPreservesMintedShares(t *testing.T) {
 	f := newVaultDepositIOUFixture(t)
 	view, rules, issuerAddr := f.view, f.rules, f.issuerAddr

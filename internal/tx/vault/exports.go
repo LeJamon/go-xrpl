@@ -300,6 +300,10 @@ func UpdateVaultTotals(ctx *tx.ApplyContext, vaultKey keylet.Keylet, assetsTotal
 		deployed := mustVaultNumber(vd.AssetsDeployed, rules)
 		vd.AssetsTotal = numberToString(fixedCachedTotal(available, deployed, vd.AssetIsMPT || isNativeAsset(vd.Asset)))
 	}
+	return storeVaultBalances(ctx, vaultKey, vd)
+}
+
+func storeVaultBalances(ctx *tx.ApplyContext, vaultKey keylet.Keylet, vd *vaultData) ter.Result {
 	if err := associateVaultAsset(vd, ctx.Rules()); err != nil {
 		return ter.TefINTERNAL
 	}
