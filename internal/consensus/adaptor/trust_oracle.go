@@ -19,35 +19,27 @@ import (
 )
 
 func (a *Adaptor) IsValidator() bool {
-	return a.identity != nil && a.validatorIdentityActive() && !a.replayBlocked()
+	return a.identity != nil && a.withCurrentSigningKey(func() {}) && !a.replayBlocked()
 }
 
-func (a *Adaptor) validatorIdentityActive() bool {
-	if a == nil || a.identity == nil || a.identity.Manifest == nil || a.validatorManifests == nil {
+func (a *Adaptor) withCurrentSigningKey(fn func()) bool {
+	if a.validatorManifests == nil {
+		fn()
 		return true
 	}
-	return a.validatorManifests.WithCurrent(
-		a.identity.MasterKey,
-		a.identity.SigningKey,
-		a.identity.Manifest.Sequence(),
-		func() {},
-	)
+	id := a.identity
+	if id.Manifest == nil {
+		return a.validatorManifests.WithMasterKey(id.MasterKey, fn)
+	}
+	return a.validatorManifests.WithCurrent(id.MasterKey, id.SigningKey, id.Manifest.Sequence(), fn)
 }
 
 func (a *Adaptor) withValidatorIdentity(fn func() error) error {
 	if a.identity == nil {
 		return errNoValidatorKey
 	}
-	if a.identity.Manifest == nil || a.validatorManifests == nil {
-		return a.withValidatorDuty(fn)
-	}
 	var err error
-	if !a.validatorManifests.WithCurrent(
-		a.identity.MasterKey,
-		a.identity.SigningKey,
-		a.identity.Manifest.Sequence(),
-		func() { err = a.withValidatorDuty(fn) },
-	) {
+	if !a.withCurrentSigningKey(func() { err = a.withValidatorDuty(fn) }) {
 		return errValidatorManifestInactive
 	}
 	return err
@@ -71,18 +63,12 @@ func (a *Adaptor) GetValidatorSigningKey() ([33]byte, error) {
 }
 
 func (a *Adaptor) SignProposal(proposal *consensus.Proposal) error {
-	if a.identity == nil {
-		return errNoValidatorKey
-	}
 	return a.withValidatorIdentity(func() error {
 		return a.identity.SignProposal(proposal)
 	})
 }
 
 func (a *Adaptor) SignValidation(validation *consensus.Validation) error {
-	if a.identity == nil {
-		return errNoValidatorKey
-	}
 	return a.withValidatorIdentity(func() error {
 		return a.identity.SignValidation(validation)
 	})
