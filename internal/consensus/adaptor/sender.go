@@ -159,7 +159,7 @@ func (s *OverlaySender) RequestTxSetMissingNodes(id consensus.TxSetID, nodeIDs [
 	for id := range excluded {
 		skip[peermanagement.PeerID(id)] = true
 	}
-	return s.overlay.BroadcastPriorityExceptSet(skip, frame)
+	return s.overlay.BroadcastTxSetRequest(id, skip, frame)
 }
 
 // RequestTxSetMissingNodesFromPeer unicasts the missing-nodes request to the
@@ -170,7 +170,11 @@ func (s *OverlaySender) RequestTxSetMissingNodesFromPeer(id consensus.TxSetID, n
 	if err != nil {
 		return err
 	}
-	return s.overlay.SendPriority(peermanagement.PeerID(peerID), frame)
+	return s.overlay.SendTxSetRequest(peermanagement.PeerID(peerID), id, frame)
+}
+
+func (s *OverlaySender) TakeTxSetRequest(peerID uint64, id consensus.TxSetID) bool {
+	return s.overlay.TakeTxSetRequest(peermanagement.PeerID(peerID), id)
 }
 
 func (s *OverlaySender) BroadcastStatusChange(sc *message.StatusChange) error {

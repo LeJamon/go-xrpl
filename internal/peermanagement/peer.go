@@ -155,7 +155,8 @@ type Peer struct {
 	servedRelayedBalance  resource.DecayingBalance
 	relayedLedgerRequests map[relayedLedgerRequest]relayedLedgerRequestState
 
-	tracking atomic.Int32
+	txSetRequests txSetRequests
+	tracking      atomic.Int32
 
 	// whenAcceptEndpoints is the earliest instant this peer may have
 	// another inbound TMEndpoints frame accepted. Enforces the per-peer

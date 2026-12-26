@@ -2,7 +2,6 @@ package adaptor
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -54,27 +53,16 @@ type txSetAcquireState struct {
 	lastUpdate    time.Time
 	retainedBytes int64
 
-	// Retry bookkeeping. lastRequest is when we most recently broadcast a
-	// RequestTxSetMissingNodes. attempts is pure telemetry (the broadcast
-	// count surfaced in logs). stallTicks counts no-progress timer ticks —
-	// the give-up signal. peerNonProgress tracks consecutive
-	// TMLedgerData responses from a peer that failed to extend the SHAMap;
-	// peers at or over the per-peer threshold are skipped during the next
-	// broadcast.
-	lastRequest     time.Time
+	lastTick        time.Time
 	attempts        int
 	stallTicks      int
 	peerNonProgress map[uint64]int
 
-	// askAfterDuplicate has the next stalled tick ask before NormalTimeouts.
+	// Unsolicited progress asks on the next tick. A requested duplicate
+	// waits for a tick without progress before asking other peers.
+	progress          bool
+	askOnTimer        bool
 	askAfterDuplicate bool
-
-	// timedOut latches once the stall timer (Tick) has
-	// re-triggered this acquisition — go-xrpl's analogue of rippled's
-	// TransactionAcquire timeouts_ != 0. Once set, every subsequent
-	// missing-nodes request (inbound or timer) is sent indirect
-	// (query_type=qtINDIRECT) so peers relay it on our behalf.
-	timedOut bool
 
 	// dormant latches once stallTicks exceeds MaxStallTicks: the timer stops
 	// actively re-requesting, but the partial SHAMap is RETAINED so a later
@@ -267,13 +255,8 @@ func (a *txSetAcquirer) makeTxSetAcquireRoomLocked() bool {
 // progressing reply (rate-limited by the RTT itself); the 250ms timer
 // drives stalled acquires and owns the give-up decision.
 //
-//   - MinInterval: minimum spacing between successive TIMER broadcasts
-//     for the same acquisition (250ms). An actively-progressing acquire
-//     keeps lastRequest fresh, so the timer stays out of its way.
-//   - MaxStallTicks: consecutive no-progress timer ticks before an
-//     acquire goes dormant (20 ≈ 5s of continuous silence). Any
-//     progressing inbound reply resets the counter, so this only fires
-//     when a set is genuinely un-servable, not merely slow.
+//   - MinInterval: spacing between timer ticks for one acquisition.
+//   - MaxStallTicks: total ticks without progress before giving up.
 //   - PeerNonProgressThreshold: consecutive non-progressing
 //     TMLedgerData replies from one peer before it is skipped on the
 //     next broadcast. 3 is small enough to react quickly to a truly
@@ -286,6 +269,7 @@ type txSetRetryKnobs struct {
 }
 
 type txSetNetwork interface {
+	TakeTxSetRequest(peerID uint64, id consensus.TxSetID) bool
 	RequestTxSetMissingNodes(id consensus.TxSetID, nodeIDs [][]byte, excluded map[uint64]bool, indirect bool) error
 	RequestTxSetMissingNodesFromPeer(id consensus.TxSetID, nodeIDs [][]byte, peerID uint64, indirect bool) error
 	PeerWithTxSet(target [32]byte, exclude uint64) (uint64, bool)
@@ -397,6 +381,7 @@ func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
 	}
 	var txSetID consensus.TxSetID
 	copy(txSetID[:], ld.LedgerHash)
+	requested := a.network.TakeTxSetRequest(originPeer, txSetID)
 
 	a.mu.Lock()
 	a.sweepStaleTxSetAcquireLocked(a.now())
@@ -462,49 +447,28 @@ func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
 	added := 0
 	duplicates := 0
 
-	// Root NodeID is 33 zero bytes.
 	rootAdded := false
 	for _, node := range ld.Nodes {
-		if !isShamapRootNodeID(node.NodeID) {
-			continue
-		}
 		nodeBytes := int64(len(node.NodeID)) + int64(len(node.NodeData))
-		reserved := haveRoot || a.reserveTxSetNodeBytes(txSetID, state, txMap, nodeBytes)
-		if !reserved {
-			resourceLimited = true
-			continue
-		}
-		err := txMap.AddRootNode([32]byte(txSetID), node.NodeData)
-		switch {
-		case err == nil:
-			rootAdded = true
-		case errors.Is(err, shamap.ErrRootAlreadySet):
-			duplicates++
-			if !haveRoot {
-				a.releaseTxSetNodeBytes(txSetID, state, txMap, nodeBytes)
-			}
-		default:
-			if !haveRoot {
-				a.releaseTxSetNodeBytes(txSetID, state, txMap, nodeBytes)
-			}
-			a.logger.Info("tx-set sync: AddRootNode failed",
-				"t", "consensus", "event", "txset-reject",
-				"txset", fmt.Sprintf("%x", txSetID[:8]),
-				"error", err.Error())
-			a.noteNonProgress(state, originPeer)
-			return
-		}
-	}
-	if rootAdded {
-		haveRoot = true
-		a.mu.Lock()
-		state.haveRoot = true
-		a.mu.Unlock()
-	}
-
-	// A bad node invalidates the whole reply, even after useful ones.
-	for _, node := range ld.Nodes {
 		if isShamapRootNodeID(node.NodeID) {
+			if haveRoot {
+				duplicates++
+				continue
+			}
+			if !a.reserveTxSetNodeBytes(txSetID, state, txMap, nodeBytes) {
+				resourceLimited = true
+				continue
+			}
+			if err := txMap.AddRootNode([32]byte(txSetID), node.NodeData); err != nil {
+				a.releaseTxSetNodeBytes(txSetID, state, txMap, nodeBytes)
+				a.logger.Debug("tx-set sync: root rejected", "txset", fmt.Sprintf("%x", txSetID[:8]), "error", err)
+				a.noteNonProgress(state, originPeer)
+				return
+			}
+			haveRoot, rootAdded = true, true
+			a.mu.Lock()
+			state.haveRoot = true
+			a.mu.Unlock()
 			continue
 		}
 		parsedID, err := shamap.ParseNodeID(node.NodeID)
@@ -517,7 +481,6 @@ func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
 			a.noteNonProgress(state, originPeer)
 			return
 		}
-		nodeBytes := int64(len(node.NodeID)) + int64(len(node.NodeData))
 		if !a.reserveTxSetNodeBytes(txSetID, state, txMap, nodeBytes) {
 			resourceLimited = true
 			continue
@@ -526,10 +489,7 @@ func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
 		if res != shamap.NodeUseful {
 			a.releaseTxSetNodeBytes(txSetID, state, txMap, nodeBytes)
 		}
-		if res == shamap.NodeReRequest {
-			continue
-		}
-		if res == shamap.NodeInvalid {
+		if res == shamap.NodeInvalid || res == shamap.NodeReRequest {
 			a.logger.Debug("tx-set sync: node rejected",
 				"t", "consensus", "event", "txset-node-reject",
 				"txset", fmt.Sprintf("%x", txSetID[:8]),
@@ -600,9 +560,8 @@ func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
 			// half-updated struct into the hot path.
 			knobs := a.knobs
 			if added == 0 && !rootAdded {
-				// Every peer answers a broadcast: asking here would repeat per copy.
 				if duplicates > 0 {
-					state.askAfterDuplicate = true
+					state.askAfterDuplicate = state.askAfterDuplicate || requested
 				} else if originPeer != 0 && !resourceLimited {
 					state.peerNonProgress[originPeer]++
 				}
@@ -614,22 +573,19 @@ func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
 				)
 				return
 			}
-			// Useful reply: pipeline the next missing-nodes request
-			// IMMEDIATELY. The RTT itself rate-limits (one re-request per
-			// useful reply), so no MinInterval gate is needed. A fresh
-			// lastRequest keeps the stall timer out of an actively-progressing
-			// acquire; un-dormant so a resumed acquire keeps pipelining.
-			// Give-up lives only on the timer.
 			if originPeer != 0 {
 				state.peerNonProgress[originPeer] = 0
 			}
-			state.dormant = false
+			state.progress = true
+			state.askOnTimer = !requested
+			if !requested {
+				a.mu.Unlock()
+				return
+			}
 			state.attempts++
-			state.lastRequest = a.now()
-			state.lastUpdate = state.lastRequest
 			excluded := buildExcludedPeers(state.peerNonProgress, knobs.PeerNonProgressThreshold)
 			attempts := state.attempts
-			indirect := state.timedOut
+			indirect := state.stallTicks != 0
 			a.mu.Unlock()
 
 			nodeIDs := missingNodeIDs(remaining)
@@ -773,7 +729,7 @@ func (a *txSetAcquirer) admitTxSetStillNeeded(txSetID consensus.TxSetID) bool {
 		a.acquires[txSetID] = &txSetAcquireState{
 			startedAt:       now,
 			lastUpdate:      now,
-			lastRequest:     now,
+			lastTick:        now,
 			peerNonProgress: make(map[uint64]int),
 		}
 		return true
@@ -782,11 +738,14 @@ func (a *txSetAcquirer) admitTxSetStillNeeded(txSetID consensus.TxSetID) bool {
 	if state.done && state.completed {
 		return true
 	}
+	state.stallTicks = min(state.stallTicks, a.knobs.NormalTimeouts)
+	if !state.done {
+		return true
+	}
 	state.done = false
 	state.dormant = false
-	state.stallTicks = min(state.stallTicks, a.knobs.NormalTimeouts)
 	state.attempts = 0
-	state.lastRequest = now
+	state.lastTick = now
 	return true
 }
 
@@ -806,34 +765,14 @@ func (a *txSetAcquirer) sweepStaleTxSetAcquireLocked(now time.Time) {
 	}
 }
 
-// Tick re-requests the still-missing nodes of any in-flight tx-set acquisition
-// whose inbound responses have gone quiet, and sweeps entries past their TTL.
-// It fires every 250ms.
-//
-// The inbound path (HandleData) pipelines a re-request on every
-// progressing reply. When a peer falls silent mid-acquire nothing re-requests
-// the remaining nodes, so the acquisition would stall until the 60s TTL sweep;
-// under load that drops the node into wrongLedger and the mixed network below
-// quorum. This timer is the missing driver. Each firing on a stalled acquire
-// is a no-progress tick (stallTicks); past MaxStallTicks the
-// acquire goes dormant, RETAINING its partial map rather than deleting it, so
-// a later StillNeeded / progressing reply can resume it. Because the
-// inbound path keeps lastRequest fresh while making progress, the MinInterval
-// gate keeps this timer out of an actively-progressing acquire and only fires
-// once responses stop arriving.
-//
-// A stalled tick re-requests by broadcast (filtered by the non-progress
-// exclusion set) rather than adding one targeted peer at a time: under the
-// high-throughput stalls this drives, fanning out to find any server fast
-// matters more than minimising duplicate requests.
-//
-// Runs on the router loop (same as HandleData), so reading state.txMap here
-// never races the inbound path.
+// Tick runs on the router loop with HandleData. Each acquisition has its own
+// cadence, independent of how often the router runs maintenance.
 func (a *txSetAcquirer) Tick(now time.Time) {
 	type txSetKick struct {
 		id       consensus.TxSetID
 		nodeIDs  [][]byte
 		excluded map[uint64]bool
+		indirect bool
 		attempts int
 		missing  int
 	}
@@ -865,10 +804,7 @@ func (a *txSetAcquirer) Tick(now time.Time) {
 		if state.done {
 			continue
 		}
-		// Only re-trigger once the inbound path has been quiet for a full
-		// cadence window. An actively progressing acquire keeps
-		// lastRequest fresh and is skipped here.
-		if !state.lastRequest.IsZero() && now.Sub(state.lastRequest) < knobs.MinInterval {
+		if now.Sub(state.lastTick) < knobs.MinInterval {
 			continue
 		}
 		// A dormant acquire has given up actively re-requesting but keeps
@@ -877,13 +813,21 @@ func (a *txSetAcquirer) Tick(now time.Time) {
 		if state.dormant {
 			continue
 		}
+		state.lastTick = now
+		progress := state.progress
+		state.progress = false
+		ask := state.askOnTimer
+		state.askOnTimer = false
+		if !progress {
+			state.stallTicks++
+			ask = ask || state.askAfterDuplicate
+			state.askAfterDuplicate = false
+		}
 		if !state.haveRoot {
 			// Rootless acquire: its empty root exposes no missing nodes, so
 			// GetMissingNodes can't drive it. Re-request the root (broadcast
 			// fallback for a silent peer) with the same stall accounting as any
 			// stalled re-trigger.
-			state.stallTicks++
-			state.timedOut = true
 			if state.stallTicks > knobs.MaxStallTicks {
 				state.dormant = true
 				state.done = true
@@ -894,7 +838,6 @@ func (a *txSetAcquirer) Tick(now time.Time) {
 				continue
 			}
 			state.attempts++
-			state.lastRequest = now
 			rootKicks = append(rootKicks, id)
 			continue
 		}
@@ -939,8 +882,6 @@ func (a *txSetAcquirer) Tick(now time.Time) {
 		// Past MaxStallTicks the acquire goes dormant: it RETAINS its partial
 		// map (only the TTL sweep or an explicit resume reclaims it) instead
 		// of being deleted, so consensus re-asking picks up where it left off.
-		state.stallTicks++
-		state.timedOut = true
 		if state.stallTicks > knobs.MaxStallTicks {
 			// Give up: latch dormant AND done so stragglers are dropped, while
 			// KEEPING the partial map. Only StillNeeded revives it; the
@@ -950,15 +891,16 @@ func (a *txSetAcquirer) Tick(now time.Time) {
 			drops = append(drops, txSetDrop{id: id, attempts: state.attempts, missing: len(missing)})
 			continue
 		}
-		if state.stallTicks < knobs.NormalTimeouts && !state.askAfterDuplicate {
+		if state.stallTicks < knobs.NormalTimeouts && !ask {
 			continue
 		}
-		state.askAfterDuplicate = false
 		state.attempts++
-		state.lastRequest = now
 		excluded := buildExcludedPeers(state.peerNonProgress, knobs.PeerNonProgressThreshold)
 		nodeIDs := missingNodeIDs(missing)
-		kicks = append(kicks, txSetKick{id: id, nodeIDs: nodeIDs, excluded: excluded, attempts: state.attempts, missing: len(missing)})
+		kicks = append(kicks, txSetKick{
+			id: id, nodeIDs: nodeIDs, excluded: excluded, indirect: state.stallTicks != 0,
+			attempts: state.attempts, missing: len(missing),
+		})
 	}
 	a.mu.Unlock()
 
@@ -1007,8 +949,7 @@ func (a *txSetAcquirer) Tick(now time.Time) {
 			"attempts", k.attempts,
 			"excluded_peers", len(k.excluded),
 		)
-		// Timer re-triggers are always post-stall, so always indirect.
-		if err := a.network.RequestTxSetMissingNodes(k.id, k.nodeIDs, k.excluded, true); err != nil {
+		if err := a.network.RequestTxSetMissingNodes(k.id, k.nodeIDs, k.excluded, k.indirect); err != nil {
 			a.logger.Info("tx-set sync: timer missing-nodes request failed",
 				"t", "consensus", "event", "txset-reject",
 				"txset", fmt.Sprintf("%x", k.id[:8]),

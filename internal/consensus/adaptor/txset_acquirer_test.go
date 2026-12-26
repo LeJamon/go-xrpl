@@ -269,13 +269,11 @@ func TestTxSetAcquire_PipelinesOnProgressAtRTT(t *testing.T) {
 				"stallTicks must stay 0 while the acquire is steadily progressing (step %d)", step)
 
 			// (c) A timer tick mid-acquire must NOT delete the partial map.
-			// lastRequest is fresh (< MinInterval) so the timer skips this
-			// actively-progressing acquire and the entry survives untouched.
 			if !firedMidTick && step == 2 {
 				before := len(txSetNodeRequests(h.net))
 				h.Tick(time.Now())
 				require.Equal(t, before, len(txSetNodeRequests(h.net)),
-					"timer must skip an actively-progressing acquire (fresh lastRequest)")
+					"maintenance inside MinInterval must skip the acquire")
 				after, stillTracked := h.state(txSetID)
 				require.True(t, stillTracked,
 					"the partial map must SURVIVE a Tick mid-acquire")
@@ -321,6 +319,7 @@ func TestTxSetAcquire_DormantRetainsMapAndResumes(t *testing.T) {
 		h.HandleData(ldFromWire(rawID, wireNodes[:1]), 1)
 		require.Equal(t, 1, len(txSetNodeRequests(h.net)))
 
+		h.Tick(time.Now())
 		for range maxStall + 1 {
 			h.Tick(time.Now())
 		}
@@ -683,7 +682,7 @@ func TestTxSetAcquire_DuplicateReplyAsksNobody(t *testing.T) {
 
 			assert.Len(t, txSetNodeRequests(h.net), 1)
 			after, _ := h.state(id)
-			assert.Equal(t, before.lastRequest, after.lastRequest)
+			assert.Equal(t, before.lastTick, after.lastTick)
 			assert.Empty(t, buildExcludedPeers(after.peerNonProgress, 1), "a duplicate does not count against its sender")
 		})
 	}
@@ -698,9 +697,9 @@ func TestTxSetAcquire_StalledTickAfterDuplicateAsksEveryPeer(t *testing.T) {
 		duplicates int
 		broadcasts []int
 	}{
-		{name: "silent peers", broadcasts: []int{0, 0, 0, 1, 2}},
-		{name: "one duplicate", duplicates: 1, broadcasts: []int{1, 1, 1, 2, 3}},
-		{name: "a duplicate before every tick", duplicates: 5, broadcasts: []int{1, 2, 3, 4, 5}},
+		{name: "silent peers", broadcasts: []int{0, 0, 0, 0, 1, 2}},
+		{name: "one duplicate", duplicates: 1, broadcasts: []int{0, 1, 1, 1, 2, 3}},
+		{name: "a duplicate before every tick", duplicates: 5, broadcasts: []int{0, 1, 2, 3, 4}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTxSetHarness()
@@ -711,6 +710,7 @@ func TestTxSetAcquire_StalledTickAfterDuplicateAsksEveryPeer(t *testing.T) {
 
 			for i, want := range tc.broadcasts {
 				clock = clock.Add(cadence - time.Millisecond)
+				h.Tick(clock)
 				if i < tc.duplicates {
 					h.HandleData(ldFromWire(rawID, wireNodes[:1]), 2)
 				}
@@ -719,6 +719,40 @@ func TestTxSetAcquire_StalledTickAfterDuplicateAsksEveryPeer(t *testing.T) {
 				require.Len(t, h.net.calls("RequestTxSetMissingNodes"), want, "tick %d", i+1)
 			}
 			assert.Len(t, h.net.calls("RequestTxSetMissingNodesFromPeer"), 1)
+		})
+	}
+}
+
+func TestTxSetAcquire_UnrequestedReplies(t *testing.T) {
+	_, rawID, nodes := buildTxSetForTest(t, 16)
+	id := consensus.TxSetID(rawID)
+	for _, useful := range []bool{false, true} {
+		t.Run(map[bool]string{false: "duplicate", true: "useful"}[useful], func(t *testing.T) {
+			h := newTxSetHarness()
+			h.net.takeTxSetRequest = func(peer uint64, hash consensus.TxSetID) bool {
+				require.Equal(t, id, hash)
+				return peer == 1
+			}
+			h.StillNeeded(id)
+			h.HandleData(ldFromWire(rawID, nodes[:1]), 1)
+			state, _ := h.state(id)
+			tick := state.lastTick.Add(h.knobs.MinInterval)
+			h.Tick(tick)
+			reply := nodes[:1]
+			if useful {
+				reply = nodes[1:2]
+			}
+			h.HandleData(ldFromWire(rawID, reply), 2)
+			require.Len(t, txSetNodeRequests(h.net), 1)
+			h.Tick(tick.Add(h.knobs.MinInterval))
+			requests := h.net.calls("RequestTxSetMissingNodes")
+			if useful {
+				require.Len(t, requests, 1)
+				assert.False(t, requests[0].indirect)
+			} else {
+				assert.Empty(t, requests)
+			}
+			require.Len(t, h.net.calls("RequestTxSetMissingNodesFromPeer"), 1)
 		})
 	}
 }
@@ -824,7 +858,8 @@ func TestTxSetRetry_DeprioritizesNonProgressingPeer(t *testing.T) {
 		require.Equal(t, 1, len(txSetNodeRequests(h.net)),
 			"non-progress replies must not re-request inline")
 
-		// The stall timer now re-requests and must route around badPeer.
+		h.Tick(time.Now())
+		require.Len(t, txSetNodeRequests(h.net), 1)
 		h.Tick(time.Now())
 		require.Equal(t, 2, len(txSetNodeRequests(h.net)), "timer re-requests once the peer goes quiet")
 		require.NotNil(t, lastTxSetNodeRequest(t, h.net).excluded)
@@ -866,6 +901,7 @@ func TestTxSetRetry_ProgressResetsNonProgressCounter(t *testing.T) {
 
 		// The timer re-requests; peer must NOT be excluded (1 < 2), proving
 		// the intervening progress reply reset the counter.
+		h.Tick(time.Now())
 		h.Tick(time.Now())
 		require.Equal(t, 3, len(txSetNodeRequests(h.net)))
 		assert.Falsef(t, lastTxSetNodeRequest(t, h.net).excluded[peer],
@@ -940,7 +976,7 @@ func TestTxSetRetry_StillNeededReArmsDormantAcquire(t *testing.T) {
 		h.HandleData(ld, 1)
 		require.Equal(t, 1, len(txSetNodeRequests(h.net)))
 
-		// Drive consecutive no-progress timer ticks to dormancy.
+		h.Tick(time.Now())
 		for range maxStall + 1 {
 			h.Tick(time.Now())
 		}
@@ -999,8 +1035,8 @@ func TestTxSetRetry_QueryTypeEscalation(t *testing.T) {
 		assert.False(t, txSetNodeRequests(h.net)[0].indirect,
 			"first-attempt request must NOT carry query_type (directly routed)")
 
-		// The stall timer firing IS the timeout signal → indirect, and it
-		// latches the acquisition into the aggressive (relayable) mode.
+		h.Tick(time.Now())
+		require.Len(t, txSetNodeRequests(h.net), 1, "progress does not count as a timeout")
 		h.Tick(time.Now())
 		require.Equal(t, 2, len(txSetNodeRequests(h.net)), "stall timer must re-request missing nodes")
 		assert.True(t, txSetNodeRequests(h.net)[1].indirect,
@@ -1034,7 +1070,7 @@ func TestTxSetAcquire_InitialRequestDefersRetryMaintenance(t *testing.T) {
 				state.done = true
 				state.dormant = true
 				state.stallTicks = 7
-				state.lastRequest = time.Time{}
+				state.lastTick = time.Time{}
 			}
 
 			before := time.Now()
@@ -1045,7 +1081,7 @@ func TestTxSetAcquire_InitialRequestDefersRetryMaintenance(t *testing.T) {
 
 			state, ok := h.state(id)
 			require.True(t, ok)
-			require.False(t, state.lastRequest.Before(before))
+			require.False(t, state.lastTick.Before(before))
 			require.Equal(t, test.wantTimeouts, state.stallTicks,
 				"stillNeed clamps prior timeouts and maintenance inside MinInterval consumes none")
 			require.Zero(t, len(txSetNodeRequests(h.net)),
@@ -1055,7 +1091,7 @@ func TestTxSetAcquire_InitialRequestDefersRetryMaintenance(t *testing.T) {
 }
 
 // The stall timer mirrors rippled's TransactionAcquire::onTimer cadence: it
-// stays out while the inbound path's lastRequest is inside MinInterval,
+// stays out between ticks, observes progress without a timeout,
 // retries from the NormalTimeouts-th no-progress tick, and past MaxStallTicks
 // goes dormant, keeping its partial map (only the TTL sweep or a consensus
 // re-ask reclaims it).
@@ -1076,13 +1112,14 @@ func TestTxSetAcquire_TimerCadence(t *testing.T) {
 			knobs: txSetRetryKnobs{MinInterval: time.Hour, NormalTimeouts: 1, MaxStallTicks: 20, PeerNonProgressThreshold: 3},
 			steps: []step{
 				{1, 0, "timer must not re-request inside the MinInterval cadence window"},
-				{4, 0, "timer must add zero requests while the inbound lastRequest is fresh (anti-compounding invariant)"},
+				{4, 0, "maintenance calls inside one interval do not consume timeouts"},
 			},
 		},
 		{
 			name:  "rippled timeout cadence",
 			knobs: txSetRetryKnobs{NormalTimeouts: 4, MaxStallTicks: 20, PeerNonProgressThreshold: 3},
 			steps: []step{
+				{1, 0, "the first tick observes the root"},
 				{3, 0, "timeouts 1-3 do not broadcast missing nodes"},
 				{1, 1, "timeout 4 starts normal retries"},
 				{16, 17, "timeouts 4 through 20 all retry"},
@@ -1184,7 +1221,7 @@ func TestTxSetAcquire_TimerFailedMapIsRevivable(t *testing.T) {
 	state := h.acquires[id]
 	require.NotNil(t, state)
 	require.NoError(t, state.txMap.SetImmutable())
-	state.lastRequest = time.Time{}
+	state.lastTick = time.Time{}
 
 	before := len(txSetNodeRequests(h.net))
 	withRetryKnobs(h.txSetAcquirer, 0, 20, 3, func() {
@@ -1385,6 +1422,7 @@ func TestTxSetAcquire_ReplyWithoutRootAsksNobody(t *testing.T) {
 		{name: "bad root then valid root", nodes: append([]shamap.WireNode{badRoot}, wireNodes...)},
 		{name: "bad root then non-root", nodes: []shamap.WireNode{badRoot, wireNodes[1]}},
 		{name: "non-root", nodes: wireNodes[1:2]},
+		{name: "non-root before root", nodes: []shamap.WireNode{wireNodes[1], wireNodes[0]}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			h := newTxSetHarness()

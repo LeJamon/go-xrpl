@@ -130,7 +130,9 @@ func TestTxSetAcquire_TimerRetriggersWhenInboundQuiet(t *testing.T) {
 		firstN := len(txSetNodeRequests(f.net))
 		require.GreaterOrEqual(t, firstN, 1, "inbound path issues the first missing-nodes request")
 
-		// Peer goes silent. The timer must re-request without any new inbound.
+		f.router.maintenanceTick()
+		require.Len(t, txSetNodeRequests(f.net), firstN, "the first tick observes progress")
+
 		f.router.maintenanceTick()
 		require.Greater(t, len(txSetNodeRequests(f.net)), firstN,
 			"timer must re-request missing nodes when inbound responses stop (issue #724)")
