@@ -407,13 +407,17 @@ func (e *Engine) broadcastProposal(p *consensus.Proposal) {
 }
 
 // enqueueValidationBroadcastLocked stages a validation to be broadcast
-// after e.mu is released. Caller must hold e.mu.
+// after e.mu is released. Caller must hold e.mu. With no deferred scope, it
+// temporarily releases e.mu so reliable event admission cannot block an
+// engine callback that re-enters the engine.
 func (e *Engine) enqueueValidationBroadcastLocked(v *consensus.Validation) {
 	if v == nil {
 		return
 	}
 	if e.deferPostUnlock == 0 {
+		e.mu.Unlock()
 		e.broadcastValidation(v)
+		e.mu.Lock()
 		return
 	}
 	e.pendingValidationBroadcasts = append(e.pendingValidationBroadcasts, v)
@@ -466,7 +470,7 @@ func (e *Engine) broadcastValidation(v *consensus.Validation) {
 		slog.Warn("failed to broadcast own validation", "t", "consensus", "err", err)
 		return
 	}
-	e.eventBus.Publish(&consensus.ValidationReceivedEvent{
+	e.eventBus.PublishReliable(&consensus.ValidationReceivedEvent{
 		Validation: v,
 		Trusted:    e.adaptor.IsTrusted(v.NodeID),
 		Timestamp:  e.adaptor.Now(),
