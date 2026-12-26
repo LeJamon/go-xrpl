@@ -1382,10 +1382,17 @@ func (p *Peer) readLoop(ctx context.Context) error {
 		}
 		var decodedEndpoints *message.Endpoints
 		var manifestCount int
+		var txSetRequested bool
 		if header.MessageType == message.TypeEndpoints {
 			decodedEndpoints, err = message.DecodeEndpointsForPeer(payload)
 		} else if header.MessageType == message.TypeManifests {
 			manifestCount, err = message.ManifestCount(payload)
+		} else if header.MessageType == message.TypeLedgerData {
+			var hash []byte
+			hash, err = message.ValidateLedgerData(payload)
+			if hash != nil {
+				txSetRequested = p.takeTxSetRequest([32]byte(hash))
+			}
 		} else {
 			err = message.ValidatePayload(header.MessageType, payload)
 		}
@@ -1414,6 +1421,7 @@ func (p *Peer) readLoop(ctx context.Context) error {
 			Payload:          payload,
 			WireSize:         payloadWireSize,
 			decodedEndpoints: decodedEndpoints,
+			txSetRequested:   txSetRequested,
 			manifestCount:    manifestCount,
 			reservation:      newInboundReservation(p.inboundReadBudget, retainedReservation),
 		})

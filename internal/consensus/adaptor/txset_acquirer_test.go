@@ -40,6 +40,10 @@ func newTxSetHarness() *txSetHarness {
 	return h
 }
 
+func (h *txSetHarness) HandleData(ld *message.LedgerData, peer uint64) {
+	h.txSetAcquirer.HandleData(ld, peer, true)
+}
+
 // state returns a snapshot of id's acquisition.
 func (a *txSetAcquirer) state(id consensus.TxSetID) (txSetAcquireState, bool) {
 	a.mu.Lock()
@@ -729,10 +733,6 @@ func TestTxSetAcquire_UnrequestedReplies(t *testing.T) {
 	for _, useful := range []bool{false, true} {
 		t.Run(map[bool]string{false: "duplicate", true: "useful"}[useful], func(t *testing.T) {
 			h := newTxSetHarness()
-			h.net.takeTxSetRequest = func(peer uint64, hash consensus.TxSetID) bool {
-				require.Equal(t, id, hash)
-				return peer == 1
-			}
 			h.StillNeeded(id)
 			h.HandleData(ldFromWire(rawID, nodes[:1]), 1)
 			state, _ := h.state(id)
@@ -742,7 +742,7 @@ func TestTxSetAcquire_UnrequestedReplies(t *testing.T) {
 			if useful {
 				reply = nodes[1:2]
 			}
-			h.HandleData(ldFromWire(rawID, reply), 2)
+			h.txSetAcquirer.HandleData(ldFromWire(rawID, reply), 2, false)
 			require.Len(t, txSetNodeRequests(h.net), 1)
 			h.Tick(tick.Add(h.knobs.MinInterval))
 			requests := h.net.calls("RequestTxSetMissingNodes")

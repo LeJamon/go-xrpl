@@ -1792,7 +1792,7 @@ func (r *Router) handleLedgerData(msg *peermanagement.InboundMessage) bool {
 	// liTS_CANDIDATE response — feeds the engine via the tx-set path
 	// (consensus-time only).
 	if ld.InfoType == message.LedgerInfoTsCandidate {
-		r.txSetAcquirer.HandleData(ld, uint64(msg.PeerID))
+		r.txSetAcquirer.HandleData(ld, uint64(msg.PeerID), msg.TxSetRequested)
 		return false
 	}
 

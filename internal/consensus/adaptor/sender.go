@@ -173,10 +173,6 @@ func (s *OverlaySender) RequestTxSetMissingNodesFromPeer(id consensus.TxSetID, n
 	return s.overlay.SendTxSetRequest(peermanagement.PeerID(peerID), id, frame)
 }
 
-func (s *OverlaySender) TakeTxSetRequest(peerID uint64, id consensus.TxSetID) bool {
-	return s.overlay.TakeTxSetRequest(peermanagement.PeerID(peerID), id)
-}
-
 func (s *OverlaySender) BroadcastStatusChange(sc *message.StatusChange) error {
 	frame, err := message.EncodeFrame(sc)
 	if err != nil {

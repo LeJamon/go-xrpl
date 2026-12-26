@@ -269,7 +269,6 @@ type txSetRetryKnobs struct {
 }
 
 type txSetNetwork interface {
-	TakeTxSetRequest(peerID uint64, id consensus.TxSetID) bool
 	RequestTxSetMissingNodes(id consensus.TxSetID, nodeIDs [][]byte, excluded map[uint64]bool, indirect bool) error
 	RequestTxSetMissingNodesFromPeer(id consensus.TxSetID, nodeIDs [][]byte, peerID uint64, indirect bool) error
 	PeerWithTxSet(target [32]byte, exclude uint64) (uint64, bool)
@@ -365,7 +364,7 @@ func missingNodeIDs(missing []shamap.MissingNode) [][]byte {
 //
 // originPeer is the peer ID of the sender, used to attribute non-progress
 // for per-peer de-prioritization.
-func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
+func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64, requested bool) {
 	if len(ld.LedgerHash) != 32 {
 		return
 	}
@@ -381,7 +380,6 @@ func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
 	}
 	var txSetID consensus.TxSetID
 	copy(txSetID[:], ld.LedgerHash)
-	requested := a.network.TakeTxSetRequest(originPeer, txSetID)
 
 	a.mu.Lock()
 	a.sweepStaleTxSetAcquireLocked(a.now())

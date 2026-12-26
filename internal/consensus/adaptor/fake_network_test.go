@@ -49,7 +49,6 @@ type fakeNetwork struct {
 	relayProposal                    func(*consensus.Proposal, uint64) error
 	relayValidation                  func(*consensus.Validation, uint64) error
 	requestTxSet                     func(consensus.TxSetID) error
-	takeTxSetRequest                 func(uint64, consensus.TxSetID) bool
 	requestLedger                    func(consensus.LedgerID) error
 	requestTxSetMissingNodes         func(consensus.TxSetID, [][]byte, map[uint64]bool, bool) error
 	requestTxSetMissingNodesFromPeer func(consensus.TxSetID, [][]byte, uint64, bool) error
@@ -234,13 +233,6 @@ func (f *fakeNetwork) RequestLedger(id consensus.LedgerID) error {
 		return f.requestLedger(id)
 	}
 	return f.noopSender.RequestLedger(id)
-}
-
-func (f *fakeNetwork) TakeTxSetRequest(peerID uint64, id consensus.TxSetID) bool {
-	if f.takeTxSetRequest != nil {
-		return f.takeTxSetRequest(peerID, id)
-	}
-	return true
 }
 
 func (f *fakeNetwork) RequestTxSetMissingNodes(id consensus.TxSetID, nodeIDs [][]byte, excluded map[uint64]bool, indirect bool) error {

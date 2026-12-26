@@ -60,13 +60,8 @@ func (o *Overlay) SendTxSetRequest(peerID PeerID, hash [32]byte, frame []byte) e
 	return peer.sendTxSetRequest(hash, frame)
 }
 
-// TakeTxSetRequest consumes one reply and reports whether it arrived on time.
-func (o *Overlay) TakeTxSetRequest(peerID PeerID, hash [32]byte) bool {
-	peer, ok := o.getPeer(peerID)
-	if !ok {
-		return false
-	}
-	r := &peer.txSetRequests
+func (p *Peer) takeTxSetRequest(hash [32]byte) bool {
+	r := &p.txSetRequests
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	replies, ok := r.pending[hash]

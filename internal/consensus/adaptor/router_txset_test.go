@@ -126,7 +126,7 @@ func TestTxSetAcquire_TimerRetriggersWhenInboundQuiet(t *testing.T) {
 	withRetryKnobs(f.router.txSetAcquirer, 0, 20, 3, func() {
 		// First inbound response: creates the acquire (root only → incomplete)
 		// and issues the inbound missing-nodes request.
-		f.router.txSetAcquirer.HandleData(ld, 4)
+		f.router.txSetAcquirer.HandleData(ld, 4, true)
 		firstN := len(txSetNodeRequests(f.net))
 		require.GreaterOrEqual(t, firstN, 1, "inbound path issues the first missing-nodes request")
 
