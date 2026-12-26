@@ -547,8 +547,8 @@ func divideIOUComponents(numMantissa uint64, numExp int, denMantissa uint64, den
 	return quotient + 5, offset
 }
 
-// DivideByInt divides an amount by an integer using the active Number scale and
-// rounds the quotient under mode.
+// DivideByInt uses the requested rounding mode except for MPTs under
+// MPTokensV2, which always round to nearest with ties to even.
 func (c NumberContext) DivideByInt(amount Amount, divisor int64, mode RoundingMode) Amount {
 	if divisor == 0 {
 		panic("division by zero")
@@ -557,17 +557,12 @@ func (c NumberContext) DivideByInt(amount Amount, divisor int64, mode RoundingMo
 		return amount
 	}
 	if c.MPTokensV2Enabled() && (amount.IsMPT() || amount.mptRaw != nil) {
-		// MPTokensV2 routes MPT division through Number arithmetic. Rippled
-		// pins this operation to nearest rounding and does not apply the
-		// legacy +5 muldiv bias, regardless of the caller's mode.
 		quotient := c.FromAmount(amount, RoundToNearest).Div(
 			c.FromInt(divisor, RoundToNearest),
 		)
 		return c.ToAmount(quotient, amount, RoundToNearest)
 	}
 	if amount.isIntegral() {
-		// Integral assets use the same +5 muldiv nudge as rippled's divide.
-		// Keep the shared muldiv overflow and digit-drop behavior here.
 		num, numExp := rateMantissa(amount)
 		den, denExp := rateMantissa(NewXRPAmountFromInt(divisor))
 		quotient, exponent := divideIOUComponents(
