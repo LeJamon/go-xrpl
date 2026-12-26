@@ -210,11 +210,7 @@ func (a *Adaptor) GetTrustedMasterKeys() [][33]byte {
 func (a *Adaptor) GetListedAndTrustedMasterKeys() (listed, trusted [][33]byte) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	listed = slices.Clone(a.listedMasterKeys)
-	if a.publisherListings != nil {
-		listed = append(listed, a.publisherListings()...)
-	}
-	return listed, slices.Clone(a.trustedMasterKeys)
+	return slices.Concat(a.listedMasterKeys, a.publisherListings), slices.Clone(a.trustedMasterKeys)
 }
 
 // SetTrustedValidators atomically replaces the operator-trusted validator set.
@@ -225,6 +221,10 @@ func (a *Adaptor) GetListedAndTrustedMasterKeys() (listed, trusted [][33]byte) {
 // Pass (nil, nil) to clear the set (standalone transition). The single entry
 // point for every UNL-change trigger. Concurrency-safe; copies its inputs.
 func (a *Adaptor) SetTrustedValidators(validators []consensus.NodeID, masterKeys [][33]byte) {
+	a.setTrustedValidators(validators, masterKeys, nil)
+}
+
+func (a *Adaptor) setTrustedValidators(validators []consensus.NodeID, masterKeys, publisherListings [][33]byte) {
 	if len(validators) != len(masterKeys) && (len(validators) > 0 || len(masterKeys) > 0) {
 		a.logger.Warn("SetTrustedValidators: validators / masterKeys length mismatch; truncating to shorter",
 			"validators_count", len(validators),
@@ -241,7 +241,7 @@ func (a *Adaptor) SetTrustedValidators(validators []consensus.NodeID, masterKeys
 	listedValidators := slices.Clone(validators)
 	listedMasterKeys := slices.Clone(masterKeys)
 	trustedValidators, trustedMasterKeys := withoutRevoked(a.validatorManifests, listedValidators, listedMasterKeys)
-	a.publishTrustLocked(listedValidators, listedMasterKeys, trustedValidators, trustedMasterKeys)
+	a.publishTrustLocked(listedValidators, listedMasterKeys, publisherListings, trustedValidators, trustedMasterKeys)
 }
 
 // dropRevokedValidators republishes the trusted set when a revocation shrinks it.
@@ -251,12 +251,13 @@ func (a *Adaptor) dropRevokedValidators() {
 
 	a.mu.Lock()
 	listedValidators, listedMasterKeys := a.listedValidators, a.listedMasterKeys
+	publisherListings := a.publisherListings
 	trusted := len(a.trustedMasterKeys)
 	a.mu.Unlock()
 	filteredValidators, filteredMasterKeys := withoutRevoked(a.validatorManifests, listedValidators, listedMasterKeys)
 	// Revocations are permanent, so an unchanged count means the same set.
 	if len(filteredMasterKeys) != trusted {
-		a.publishTrustLocked(listedValidators, listedMasterKeys, filteredValidators, filteredMasterKeys)
+		a.publishTrustLocked(listedValidators, listedMasterKeys, publisherListings, filteredValidators, filteredMasterKeys)
 	}
 }
 
@@ -290,7 +291,7 @@ func nodeSet(nodes []consensus.NodeID) map[consensus.NodeID]struct{} {
 // so readers cannot observe a static-reload generation split.
 func (a *Adaptor) publishTrustLocked(
 	listedValidators []consensus.NodeID,
-	listedMasterKeys [][33]byte,
+	listedMasterKeys, publisherListings [][33]byte,
 	validators []consensus.NodeID,
 	masterKeys [][33]byte,
 ) {
@@ -316,6 +317,7 @@ func (a *Adaptor) publishTrustLocked(
 	a.listedValidators = listedValidators
 	a.listedSet = nodeSet(listedValidators)
 	a.listedMasterKeys = listedMasterKeys
+	a.publisherListings = publisherListings
 	a.trustedValidators = validators
 	a.trustedSet = newSet
 	a.trustedMasterKeys = masterKeys

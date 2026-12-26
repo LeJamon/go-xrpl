@@ -53,11 +53,13 @@ func TestRevokedValidatorLeavesTrustedSetAtUNLRefresh(t *testing.T) {
 
 func TestListedAndTrustedMasterKeysDuringReload(t *testing.T) {
 	publisher := [33]byte{0xed, 0x03}
-	a := New(Config{PublisherListings: func() [][33]byte { return [][33]byte{publisher} }})
+	a := New(Config{})
+	c := &Components{Adaptor: a}
+	c.updatePublisherTrust(nil, nil, [][33]byte{publisher})
 	keys := [][33]byte{{0xed, 0x01}, {0xed, 0x02}}
 	set := func(i int) {
 		key := keys[i%len(keys)]
-		a.SetTrustedValidators([]consensus.NodeID{consensus.CalcNodeID(key)}, [][33]byte{key})
+		c.ReloadStaticValidators([]consensus.NodeID{consensus.CalcNodeID(key)}, [][33]byte{key})
 	}
 	set(0)
 	done := make(chan struct{})
@@ -96,7 +98,7 @@ func TestRevokedValidatorIsNeverAddedToTrustedSet(t *testing.T) {
 	})
 	t.Run("publisher update", func(t *testing.T) {
 		c := &Components{Adaptor: New(Config{ValidatorManifests: cache})}
-		c.updatePublisherTrust(nodes, masters)
+		c.updatePublisherTrust(nodes, masters, masters)
 		check(t, c.Adaptor)
 	})
 }

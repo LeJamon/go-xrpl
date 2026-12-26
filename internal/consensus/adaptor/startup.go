@@ -57,6 +57,7 @@ type Components struct {
 	staticMasterKeys             [][33]byte
 	publisherValidators          []consensus.NodeID
 	publisherMasterKeys          [][33]byte
+	publisherListings            [][33]byte
 	configuredPublisherKeys      [][33]byte
 	configuredPublisherSites     []string
 	configuredPublisherThreshold int
@@ -552,7 +553,6 @@ func NewFromConfig(
 		// threshold) get their validations stored by the engine so a later
 		// trust change promotes what was already seen.
 		adaptorCfg.Listed = vlAgg.IsListed
-		adaptorCfg.PublisherListings = vlAgg.ListedMasterKeys
 	}
 	adaptor := New(adaptorCfg)
 
@@ -740,12 +740,8 @@ func wireValidatorListTrust(c *Components) {
 	if c.ValidatorList == nil {
 		return
 	}
-	c.ValidatorList.OnChange(func(publisherNodes []consensus.NodeID, publisherMasters [][33]byte) {
-		c.updatePublisherTrust(publisherNodes, publisherMasters)
-	})
+	c.ValidatorList.OnMembershipChange(c.updatePublisherTrust)
 	c.ValidatorList.Tick()
-	publisherNodes, publisherMasters := c.ValidatorList.TrustedValidators()
-	c.updatePublisherTrust(publisherNodes, publisherMasters)
 }
 
 // consensusServerState maps the operating mode and consensus role to the
@@ -810,12 +806,13 @@ func (c *Components) ReloadStaticValidators(validators []consensus.NodeID, maste
 	}
 }
 
-func (c *Components) updatePublisherTrust(validators []consensus.NodeID, masterKeys [][33]byte) {
+func (c *Components) updatePublisherTrust(validators []consensus.NodeID, masterKeys, listed [][33]byte) {
 	c.trustMergeMu.Lock()
 	defer c.trustMergeMu.Unlock()
 
 	c.publisherValidators = append([]consensus.NodeID(nil), validators...)
 	c.publisherMasterKeys = append([][33]byte(nil), masterKeys...)
+	c.publisherListings = append([][33]byte(nil), listed...)
 	c.applyMergedTrustLocked()
 }
 
@@ -834,7 +831,7 @@ func (c *Components) applyMergedTrustLocked() {
 		c.publisherValidators,
 		c.publisherMasterKeys,
 	)
-	c.Adaptor.SetTrustedValidators(merged, mergedMasters)
+	c.Adaptor.setTrustedValidators(merged, mergedMasters, c.publisherListings)
 }
 
 func (c *Components) ValidateValidatorReload(publisherKeys [][33]byte, publisherSites []string, publisherThreshold, staticValidatorCount int) error {

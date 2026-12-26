@@ -289,7 +289,9 @@ type Aggregator struct {
 	// onChange is captured into immutable change events while a.mu is held.
 	// Events are delivered after the mutation unlocks, so callbacks may
 	// re-enter the aggregator and slow callbacks do not hold a.mu.
-	onChange func(validators []consensus.NodeID, masterKeys [][33]byte)
+	onChange     func(validators []consensus.NodeID, masterKeys [][33]byte)
+	onMembership func(validators []consensus.NodeID, masterKeys, listed [][33]byte)
+	lastListings map[[33]byte]struct{}
 
 	// lastEmitted is the most recently published trusted set (master
 	// keys, sorted). Cached so we suppress no-op OnChange callbacks
@@ -521,6 +523,18 @@ func (a *Aggregator) OnChange(cb func(validators []consensus.NodeID, masterKeys 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.onChange = cb
+	a.onMembership = nil
+	a.lastListings = nil
+}
+
+// OnMembershipChange replaces OnChange and includes listings below the
+// trust threshold. The next recomputation delivers an initial snapshot.
+func (a *Aggregator) OnMembershipChange(cb func([]consensus.NodeID, [][33]byte, [][33]byte)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.onChange = nil
+	a.onMembership = cb
+	a.lastListings = nil
 }
 
 func (a *Aggregator) SetStaticValidatorCount(count int) {
@@ -923,16 +937,6 @@ func (a *Aggregator) IsMasterListed(master [33]byte) bool {
 	return ok
 }
 
-// ListedMasterKeys includes keys listed by fewer publishers than the
-// configured trust threshold. It does not take the aggregator lock.
-func (a *Aggregator) ListedMasterKeys() [][33]byte {
-	listed := a.listedMasters.Load()
-	if listed == nil {
-		return nil
-	}
-	return slices.Collect(maps.Keys(*listed))
-}
-
 // recomputeAndEmitLocked walks the per-publisher state, computes the
 // union of validators present in at least `threshold` publishers' lists,
 // and queues an OnChange event when either the trusted set or UNL-blocked
@@ -1002,12 +1006,21 @@ func (a *Aggregator) recomputeAndEmitLocked() {
 	quorumUnavailable := unavailable >= errorThreshold
 	a.quorumUnavailable.Store(quorumUnavailable)
 
-	if slices.Equal(trusted, a.lastEmitted) && !blockedChanged && quorumUnavailable == previousQuorumUnavailable {
+	listings := *a.listedMasters.Load()
+	listingsChanged := a.onMembership != nil && (a.lastListings == nil || !maps.Equal(listings, a.lastListings))
+	if !listingsChanged && slices.Equal(trusted, a.lastEmitted) && !blockedChanged && quorumUnavailable == previousQuorumUnavailable {
 		return
 	}
 	a.lastEmitted = append(a.lastEmitted[:0], trusted...)
 
-	if a.onChange == nil {
+	callback := a.onChange
+	if membership := a.onMembership; membership != nil {
+		a.lastListings = listings
+		callback = func(nodes []consensus.NodeID, masters [][33]byte) {
+			membership(nodes, masters, slices.Collect(maps.Keys(listings)))
+		}
+	}
+	if callback == nil {
 		return
 	}
 
@@ -1020,7 +1033,7 @@ func (a *Aggregator) recomputeAndEmitLocked() {
 		"publisher_count", len(a.publishers),
 		"threshold", a.threshold)
 	a.changes.enqueue(changeEvent{
-		callback:   a.onChange,
+		callback:   callback,
 		validators: append([]consensus.NodeID(nil), nodeIDs...),
 		masterKeys: append([][33]byte(nil), trusted...),
 	})

@@ -75,9 +75,10 @@ type Adaptor struct {
 	// (some tests). Required for NegativeUNL voting.
 	trustedMasterKeys [][33]byte
 	// listed* hold the last UNL set, revoked master keys included.
-	listedValidators []consensus.NodeID
-	listedSet        map[consensus.NodeID]struct{}
-	listedMasterKeys [][33]byte
+	listedValidators  []consensus.NodeID
+	listedSet         map[consensus.NodeID]struct{}
+	listedMasterKeys  [][33]byte
+	publisherListings [][33]byte
 	// unlRevoked is atomic because SetOperatingMode reads it under mu.
 	unlRevoked atomic.Bool
 
@@ -163,8 +164,7 @@ type Adaptor struct {
 	quorumUnavailable func() bool
 	refreshUNL        func() func()
 	// listedFn resolves validator-list membership (Aggregator.IsListed).
-	listedFn          func(consensus.NodeID) bool
-	publisherListings func() [][33]byte
+	listedFn func(consensus.NodeID) bool
 
 	// relayValidations is the operator's [relay_validations] stance.
 	// Immutable after New — read without a.mu.
@@ -403,8 +403,6 @@ type Config struct {
 	RefreshUNL func() func()
 	// Listed resolves list membership (nil: nothing is listed).
 	Listed func(consensus.NodeID) bool
-	// PublisherListings reads the immutable publisher membership snapshot.
-	PublisherListings func() [][33]byte
 }
 
 // generateCookie returns a non-zero random 64-bit cookie. On a read error it
@@ -538,7 +536,6 @@ func New(cfg Config) *Adaptor {
 		quorumUnavailable:  cfg.QuorumUnavailable,
 		refreshUNL:         cfg.RefreshUNL,
 		listedFn:           cfg.Listed,
-		publisherListings:  cfg.PublisherListings,
 		logger:             logger,
 		acceptWorker:       newLedgerAcceptWorker(),
 	}
