@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"strconv"
@@ -338,6 +339,48 @@ func TestClosedLedgerQueriesBehindValidatedLedger(t *testing.T) {
 		require.NotNil(t, rpcErr)
 		require.Equal(t, "lgrNotFound", rpcErr.ErrorString)
 	}
+}
+
+type switchingAccountService struct {
+	*rpcadapter.LedgerServiceAdapter
+	beforeRead func()
+}
+
+func (s *switchingAccountService) GetAccountInfo(ctx context.Context, account, selector string) (*types.AccountInfo, error) {
+	if s.beforeRead != nil {
+		s.beforeRead()
+		s.beforeRead = nil
+	}
+	return s.LedgerServiceAdapter.GetAccountInfo(ctx, account, selector)
+}
+
+func TestAccountInfoKeepsSelectedViewAcrossTipSwitch(t *testing.T) {
+	svc, chain := newServiceBehindValidatedLedger(t)
+	before := svc.GetCurrentLedgerIndex()
+	adapter := &switchingAccountService{
+		LedgerServiceAdapter: rpcadapter.NewLedgerServiceAdapter(svc),
+		beforeRead: func() {
+			require.NoError(t, svc.SwitchToPreferredLedger(chain[2]))
+		},
+	}
+	ctx := &types.RpcContext{
+		Context:    t.Context(),
+		ApiVersion: types.ApiVersion2,
+		Services:   types.NewTestServiceGraph(&types.ServiceContainer{Ledger: adapter}),
+	}
+	params := json.RawMessage(`{"account":"` + jtx.MasterAccount().Address + `","ledger_index":"current","signer_lists":true}`)
+	check := func(index, sequence uint32) {
+		t.Helper()
+		result, rpcErr := (&AccountInfoMethod{}).Handle(ctx, params)
+		require.Nil(t, rpcErr)
+		response := result.(map[string]any)
+		require.Equal(t, index, response["ledger_current_index"])
+		require.Equal(t, sequence, response["account_data"].(map[string]any)["Sequence"])
+	}
+	check(before, 2)
+	after := svc.GetCurrentLedgerIndex()
+	require.NotEqual(t, before, after)
+	check(after, 1)
 }
 
 func TestLedgerSelectorQueriesBehindValidatedLedger(t *testing.T) {
