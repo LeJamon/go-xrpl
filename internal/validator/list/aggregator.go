@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sort"
 	"sync"
@@ -916,6 +917,16 @@ func (a *Aggregator) IsMasterListed(master [33]byte) bool {
 	}
 	_, ok := (*listed)[master]
 	return ok
+}
+
+// ListedMasterKeys includes keys listed by fewer publishers than the
+// configured trust threshold. It does not take the aggregator lock.
+func (a *Aggregator) ListedMasterKeys() [][33]byte {
+	listed := a.listedMasters.Load()
+	if listed == nil {
+		return nil
+	}
+	return slices.Collect(maps.Keys(*listed))
 }
 
 // recomputeAndEmitLocked walks the per-publisher state, computes the

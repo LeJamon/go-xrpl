@@ -16,10 +16,9 @@ const rippledTimeLayout = "2006-Jan-02 15:04:05 UTC"
 var _ rpctypes.ValidatorListReader = (*validatorListReader)(nil)
 
 type validatorListReader struct {
-	agg               *validatorlist.Aggregator
-	trustedMasterKeys func() [][33]byte
-	listedMasterKeys  func() [][33]byte
-	unlBlocked        func() bool
+	agg           *validatorlist.Aggregator
+	trustSnapshot func() (listed, trusted [][33]byte)
+	unlBlocked    func() bool
 }
 
 func (r *validatorListReader) HasConfiguredPublishers() bool {
@@ -75,33 +74,14 @@ func (r *validatorListReader) TrustedMasterKeys() [][33]byte {
 // static and local key, each tagged with current trust membership. A revoked
 // key stays listed and is not trusted, matching rippled's keyListings_.
 func (r *validatorListReader) ListedValidators() []rpctypes.ListedValidator {
-	if r == nil {
+	if r == nil || r.trustSnapshot == nil {
 		return nil
 	}
-	var listedMasters, trustedMasters [][33]byte
-	if r.listedMasterKeys != nil {
-		listedMasters = r.listedMasterKeys()
-	}
-	if r.trustedMasterKeys != nil {
-		trustedMasters = r.trustedMasterKeys()
-	}
-	var publishers []validatorlist.PublisherInfo
-	if r.agg != nil {
-		publishers = r.agg.PublisherSnapshot()
-	}
-	return projectListedValidators(publishers, listedMasters, trustedMasters)
+	return projectListedValidators(r.trustSnapshot())
 }
 
-func projectListedValidators(
-	publishers []validatorlist.PublisherInfo,
-	listedMasters, trustedMasters [][33]byte,
-) []rpctypes.ListedValidator {
+func projectListedValidators(listedMasters, trustedMasters [][33]byte) []rpctypes.ListedValidator {
 	listed := make(map[[33]byte]bool, len(listedMasters))
-	for _, publisher := range publishers {
-		for _, key := range publisher.Validators {
-			listed[key] = false
-		}
-	}
 	for _, key := range listedMasters {
 		listed[key] = false
 	}

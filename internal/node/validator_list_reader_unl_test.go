@@ -5,14 +5,13 @@ import (
 	"testing"
 
 	rpctypes "github.com/LeJamon/go-xrpl/internal/rpc/types"
-	validatorlist "github.com/LeJamon/go-xrpl/internal/validator/list"
 	"github.com/stretchr/testify/require"
 )
 
 func TestListedValidatorsCombinesTrustSources(t *testing.T) {
 	local, publisher, revoked, belowThreshold := [33]byte{0xed, 1}, [33]byte{0xed, 2}, [33]byte{0xed, 3}, [33]byte{0xed, 4}
-	publishers := []validatorlist.PublisherInfo{{Validators: [][33]byte{belowThreshold, publisher, revoked}}}
-	got := projectListedValidators(publishers, [][33]byte{local, publisher, revoked}, [][33]byte{local, publisher})
+	listed := [][33]byte{local, publisher, revoked, belowThreshold, publisher, revoked}
+	got := projectListedValidators(listed, [][33]byte{local, publisher})
 	require.Equal(t, []rpctypes.ListedValidator{
 		{MasterKey: local, Trusted: true},
 		{MasterKey: publisher, Trusted: true},
@@ -24,8 +23,7 @@ func TestListedValidatorsCombinesTrustSources(t *testing.T) {
 func TestUnlListRPCWithoutPublishers(t *testing.T) {
 	var listed, trusted [][33]byte
 	reader := &validatorListReader{
-		listedMasterKeys:  func() [][33]byte { return listed },
-		trustedMasterKeys: func() [][33]byte { return trusted },
+		trustSnapshot: func() ([][33]byte, [][33]byte) { return listed, trusted },
 	}
 	require.JSONEq(t, `{"unl":null}`, string(validatorListRPCJSON(t, "unl_list", reader)))
 

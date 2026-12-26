@@ -9,7 +9,7 @@ import (
 
 type validatorStatus interface {
 	GetTrustedMasterKeys() [][33]byte
-	GetListedMasterKeys() [][33]byte
+	GetListedAndTrustedMasterKeys() (listed, trusted [][33]byte)
 	IsUNLBlocked() bool
 	GetNegativeUNLMasters() [][33]byte
 	GetValidatorSigningKey() ([33]byte, error)
@@ -27,10 +27,9 @@ func bindValidatorStatus(dst *types.ServiceGraphBuilder, validators validatorSta
 		}
 	}
 	dst.ValidatorList = &validatorListReader{
-		agg:               list,
-		trustedMasterKeys: validators.GetTrustedMasterKeys,
-		listedMasterKeys:  validators.GetListedMasterKeys,
-		unlBlocked:        validators.IsUNLBlocked,
+		agg:           list,
+		trustSnapshot: validators.GetListedAndTrustedMasterKeys,
+		unlBlocked:    validators.IsUNLBlocked,
 	}
 	dst.UNLBlocked = validators.IsUNLBlocked
 

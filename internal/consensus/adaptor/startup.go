@@ -552,6 +552,7 @@ func NewFromConfig(
 		// threshold) get their validations stored by the engine so a later
 		// trust change promotes what was already seen.
 		adaptorCfg.Listed = vlAgg.IsListed
+		adaptorCfg.PublisherListings = vlAgg.ListedMasterKeys
 	}
 	adaptor := New(adaptorCfg)
 

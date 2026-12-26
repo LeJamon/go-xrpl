@@ -45,8 +45,34 @@ func TestRevokedValidatorLeavesTrustedSetAtUNLRefresh(t *testing.T) {
 	require.Equal(t, 4, a.GetQuorum())
 	require.False(t, a.IsTrusted(nodes[0]))
 	require.True(t, a.IsListed(nodes[0]))
-	require.Equal(t, masters, a.GetListedMasterKeys())
+	listed, trusted := a.GetListedAndTrustedMasterKeys()
+	require.Equal(t, masters, listed)
+	require.Equal(t, masters[1:], trusted)
 	require.False(t, a.IsUNLBlocked())
+}
+
+func TestListedAndTrustedMasterKeysDuringReload(t *testing.T) {
+	publisher := [33]byte{0xed, 0x03}
+	a := New(Config{PublisherListings: func() [][33]byte { return [][33]byte{publisher} }})
+	keys := [][33]byte{{0xed, 0x01}, {0xed, 0x02}}
+	set := func(i int) {
+		key := keys[i%len(keys)]
+		a.SetTrustedValidators([]consensus.NodeID{consensus.CalcNodeID(key)}, [][33]byte{key})
+	}
+	set(0)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 500 {
+			set(i)
+		}
+	}()
+	defer func() { <-done }()
+	for range 500 {
+		listed, trusted := a.GetListedAndTrustedMasterKeys()
+		require.Len(t, trusted, 1)
+		require.Equal(t, [][33]byte{trusted[0], publisher}, listed)
+	}
 }
 
 func TestRevokedValidatorIsNeverAddedToTrustedSet(t *testing.T) {

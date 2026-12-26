@@ -166,7 +166,8 @@ type Adaptor struct {
 	// cache writes and list broadcasts remain on the periodic publisher tick.
 	refreshUNL func()
 	// listedFn resolves validator-list membership (Aggregator.IsListed).
-	listedFn func(consensus.NodeID) bool
+	listedFn          func(consensus.NodeID) bool
+	publisherListings func() [][33]byte
 
 	// relayValidations is the operator's [relay_validations] stance.
 	// Immutable after New — read without a.mu.
@@ -405,6 +406,8 @@ type Config struct {
 	RefreshUNL func()
 	// Listed resolves list membership (nil: nothing is listed).
 	Listed func(consensus.NodeID) bool
+	// PublisherListings reads the immutable publisher membership snapshot.
+	PublisherListings func() [][33]byte
 }
 
 // generateCookie returns a non-zero random 64-bit cookie. On a read error it
@@ -538,6 +541,7 @@ func New(cfg Config) *Adaptor {
 		quorumUnavailable:  cfg.QuorumUnavailable,
 		refreshUNL:         cfg.RefreshUNL,
 		listedFn:           cfg.Listed,
+		publisherListings:  cfg.PublisherListings,
 		logger:             logger,
 		acceptWorker:       newLedgerAcceptWorker(),
 	}
