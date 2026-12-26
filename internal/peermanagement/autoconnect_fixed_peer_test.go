@@ -65,3 +65,44 @@ func TestDroppedFixedPeerWaitsBeforeRedialWhenOrdinarySlotsAreFull(t *testing.T)
 	now = now.Add(recentConnectAttempt)
 	assert.Equal(t, []string{fixed}, d.SelectPeersToConnect(0))
 }
+
+func TestColdInboundCoveredFixedPeerWaitsBeforeRedial(t *testing.T) {
+	const fixed = "192.0.2.40:51235"
+	now := time.Unix(11_000, 0)
+	d := NewDiscovery(&Config{
+		FixedPeers: []string{fixed},
+		Clock:      func() time.Time { return now },
+	}, make(chan Event, 1))
+	d.AddPeer(fixed, 0, 0)
+	d.SyncConnectedHosts(map[string]struct{}{"192.0.2.40": {}})
+
+	now = now.Add(2 * recentConnectAttempt)
+	require.Empty(t, d.selectPeersToConnect(0, true))
+	d.SyncConnectedState(nil)
+
+	assert.Empty(t, d.selectPeersToConnect(0, true))
+	now = now.Add(recentConnectAttempt - time.Nanosecond)
+	assert.Empty(t, d.selectPeersToConnect(0, true))
+	now = now.Add(time.Nanosecond)
+	assert.Equal(t, []string{fixed}, d.selectPeersToConnect(0, true))
+}
+
+func TestColdLongLivedFixedPeerWaitsBeforeRedial(t *testing.T) {
+	const fixed = "192.0.2.41:51235"
+	now := time.Unix(12_000, 0)
+	d := NewDiscovery(&Config{
+		FixedPeers: []string{fixed},
+		Clock:      func() time.Time { return now },
+	}, make(chan Event, 1))
+	d.MarkConnected(fixed, PeerID(1))
+
+	now = now.Add(2 * recentConnectAttempt)
+	require.Empty(t, d.selectPeersToConnect(0, true))
+	d.MarkDisconnected(PeerID(1))
+
+	assert.Empty(t, d.selectPeersToConnect(0, true))
+	now = now.Add(recentConnectAttempt - time.Nanosecond)
+	assert.Empty(t, d.selectPeersToConnect(0, true))
+	now = now.Add(time.Nanosecond)
+	assert.Equal(t, []string{fixed}, d.selectPeersToConnect(0, true))
+}

@@ -614,12 +614,13 @@ func (d *Discovery) selectPeersToConnect(count int, bootstrap bool) []string {
 	var fixedCandidates []string
 	var candidates []string
 	seenHosts := make(map[string]struct{})
+	connectedUntil := now.Add(recentConnectAttempt)
 	for _, peer := range d.peers {
 		if peer.Connected {
 			host := connectAttemptHost(peer.Address)
 			seenHosts[host] = struct{}{}
-			if !bootstrap {
-				d.recentAttempts[host] = now.Add(recentConnectAttempt)
+			if d.recentAttempts[host].Before(connectedUntil) {
+				d.recentAttempts[host] = connectedUntil
 			}
 		}
 	}
