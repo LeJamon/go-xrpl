@@ -619,6 +619,8 @@ func (p *SitePoller) fetchSite(ctx context.Context, s *siteState) {
 	p.mu.Lock()
 	uri := s.targetURI
 	interval := s.interval
+	nextAt := time.Now().UTC().Add(interval)
+	s.nextRefresh = nextAt
 	p.mu.Unlock()
 	if uri == "" {
 		uri = s.uri
@@ -628,7 +630,7 @@ func (p *SitePoller) fetchSite(ctx context.Context, s *siteState) {
 	// where nextRefresh is set before makeRequest. Without this the
 	// validator_list_sites RPC reports a stale, already-past
 	// next_refresh_time for the duration of an in-flight fetch.
-	p.aggregator.setNextRefreshOccurrence(s.uri, s.occurrence, time.Now().UTC().Add(interval))
+	p.aggregator.setNextRefreshOccurrence(s.uri, s.occurrence, nextAt)
 
 	result, err := p.fetch(ctx, uri, func(target string) {
 		p.mu.Lock()
@@ -686,24 +688,18 @@ func (p *SitePoller) fetchSite(ctx context.Context, s *siteState) {
 		)
 	}
 
-	// Capture time AFTER apply completes — mirrors rippled
-	// ValidatorSite.cpp:430 which writes `Site::Status{clock_type::now(), ...}`
-	// at the apply boundary, not pre-fetch. The RPC `last_refresh_time`
-	// reflects when the list was applied, not when the fetch began.
-	applyTime := time.Now().UTC()
-
-	// Push the canonical accepted form out to peers. Mirrors rippled
-	// applyListsAndBroadcast at ValidatorSite.cpp:418-427.
 	if disp.ShouldRelay() && pubKey != (PublisherKey{}) {
 		p.aggregator.BroadcastLatest(pubKey, 0)
 	}
 
+	applyTime := time.Now().UTC()
 	if message := env.RefreshMinutes.conversionError; message != "" {
 		p.recordFailureWithDisposition(s, false, message, "invalid refresh interval", Invalid, "uri", responseURI, "error", message)
 		return
 	}
 	if refresh := env.RefreshMinutes.interval; refresh > 0 {
 		interval = refresh
+		nextAt = applyTime.Add(interval)
 	}
 
 	// A successfully parsed response has an empty status message even
@@ -712,7 +708,6 @@ func (p *SitePoller) fetchSite(ctx context.Context, s *siteState) {
 	if disp.ShouldRelay() {
 		lastSuccess = applyTime
 	}
-	nextAt := applyTime.Add(interval)
 	p.aggregator.updateSiteStateOccurrence(s.uri, s.occurrence, applyTime, lastSuccess, "", disp, int(interval/time.Second), nextAt)
 
 	p.mu.Lock()
@@ -741,11 +736,10 @@ func (p *SitePoller) recordFailureWithDisposition(s *siteState, retry bool, last
 	now := time.Now().UTC()
 	p.logger.Warn(logMsg, logFields...)
 	p.mu.Lock()
-	nextAt := now.Add(s.interval)
 	if retry {
-		nextAt = now.Add(errorRetryInterval)
+		s.nextRefresh = now.Add(errorRetryInterval)
 	}
-	s.nextRefresh = nextAt
+	nextAt := s.nextRefresh
 	p.mu.Unlock()
 	p.aggregator.updateSiteStateOccurrence(s.uri, s.occurrence, now, time.Time{}, lastErr, disposition, 0, nextAt)
 }

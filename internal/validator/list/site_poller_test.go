@@ -237,6 +237,9 @@ func TestSitePoller_RefreshesNextRefreshBeforeFetch(t *testing.T) {
 		if !got.After(time.Now()) {
 			t.Fatalf("next_refresh_time not refreshed before fetch: got %v, want a future time", got)
 		}
+		if after := waitForSiteRefresh(t, agg).NextRefresh; !after.Equal(got) {
+			t.Fatalf("response without refresh_interval moved deadline from %v to %v", got, after)
+		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("poller never fetched the site")
 	}
