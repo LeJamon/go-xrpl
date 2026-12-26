@@ -652,6 +652,7 @@ func (r *nodeRuntime) configureConsensus() error {
 		)
 	}
 	if relay != nil {
+		r.ledger.SetTransactionRouter(relay)
 		r.ledgerAdapter.SetTxBroadcaster(relay.RelaySubmittedTransaction)
 		r.ledger.SetTxRelay(relay.RelayRecoveredTransaction)
 	}

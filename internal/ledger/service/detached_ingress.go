@@ -13,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
 	"github.com/LeJamon/go-xrpl/internal/txq"
 )
 
@@ -150,6 +151,7 @@ type detachedIngressCommitData struct {
 }
 
 type detachedIngressSnapshot struct {
+	router     TransactionRouter
 	openView   *openledger.OpenLedger
 	current    *ledger.Ledger
 	queue      *txq.TxQ
@@ -215,6 +217,7 @@ func (s *Service) captureDetachedIngress(req detachedIngressRequest) (detachedIn
 	}
 
 	s.mu.RLock()
+	router := s.txRouter
 	openView := s.openLedgerView
 	current := (*ledger.Ledger)(nil)
 	if openView != nil {
@@ -260,6 +263,7 @@ func (s *Service) captureDetachedIngress(req detachedIngressRequest) (detachedIn
 	s.openLedgerMu.Unlock()
 
 	return detachedIngressSnapshot{
+		router:     router,
 		openView:   openView,
 		current:    current,
 		queue:      queue,
@@ -308,6 +312,12 @@ func (s *Service) submitDetachedIngressOwned(req detachedIngressRequest) (
 		snapshot, err := s.captureDetachedIngress(req)
 		if err != nil {
 			return failure, nil, nil, openledger.ApplyConfig{}, err
+		}
+		if snapshot.router != nil && snapshot.router.TransactionKnownBad(req.pendingTx.Hash) {
+			return failure, snapshot.current, snapshot.queue, snapshot.config, &detachedIngressValidationError{
+				kind: detachedIngressSignatureFailure,
+				err:  txengine.ErrInvalidSignature,
+			}
 		}
 
 		if req.signatureEligible && !snapshot.config.SkipSignatureVerification {
@@ -571,6 +581,9 @@ func (s *Service) commitDetachedIngress(
 	if stale {
 		s.openLedgerMu.Unlock()
 		return false, nil
+	}
+	if outcome.Result.IsTem() && snapshot.router != nil {
+		snapshot.router.MarkTransactionBad(req.pendingTx.Hash)
 	}
 	// Publish the relay disposition before a successor can promote this transaction.
 	if outcome.Class == openledger.ResultSuccess {

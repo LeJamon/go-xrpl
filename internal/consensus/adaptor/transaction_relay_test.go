@@ -1,0 +1,70 @@
+package adaptor
+
+import (
+	"encoding/hex"
+	"testing"
+	"time"
+
+	"github.com/LeJamon/go-xrpl/internal/peermanagement"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
+	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
+	jtx "github.com/LeJamon/go-xrpl/internal/testing"
+	"github.com/LeJamon/go-xrpl/internal/testing/payment"
+	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/stretchr/testify/require"
+)
+
+func TestMalformedRelayVerdictSharedAcrossIngress(t *testing.T) {
+	env := jtx.NewTestEnv(t)
+	env.SetVerifySignatures(true)
+	master := jtx.MasterAccount()
+	txn := payment.Pay(master, jtx.NewAccount("malformed-relay"), 0).Fee(10).Sequence(1).Build()
+	env.SignWith(txn, master)
+	blob, err := tx.SerializeTransaction(txn)
+	require.NoError(t, err)
+	for _, origin := range []string{"rpc", "peer", "txset"} {
+		t.Run(origin, func(t *testing.T) {
+			f := newRouterFixture(t, withEngine(&mockEngine{}))
+			overlay := &transactionRelayRecorder{}
+			f.router.overlay = overlay
+			now := time.Now()
+			f.router.txSeen.now = func() time.Time { return now }
+			f.svc.SetTransactionRouter(f.router)
+			f.svc.SetServerStateFunc(func() string { return "tracking" })
+			adapter := rpcadapter.NewLedgerServiceAdapter(f.svc)
+			adapter.SetTxBroadcaster(f.router.RelaySubmittedTransaction)
+			submit := func() (string, bool) {
+				result, err := adapter.SubmitTransaction(nil, hex.EncodeToString(blob))
+				require.NoError(t, err)
+				return result.EngineResult, result.Broadcast
+			}
+			peer := func() transactionDispatchResult {
+				return f.router.handleTransaction(&peermanagement.InboundMessage{
+					PeerID: 1, Type: message.TypeTransaction,
+					Tx: &message.Transaction{RawTransaction: blob, Status: message.TxStatusNew},
+				})
+			}
+			switch origin {
+			case "rpc":
+				result, broadcast := submit()
+				require.Equal(t, ter.TemBAD_AMOUNT.String(), result)
+				require.True(t, broadcast)
+				require.Len(t, overlay.relays, 1)
+			case "peer":
+				require.False(t, peer().relayed)
+			case "txset":
+				f.router.txSetAcquirer.learnTxFromLeaf(1, txLeafWire(blob))
+			}
+			overlay.relays = nil
+			for _, elapsed := range []time.Duration{0, transactionRelayInterval + time.Second} {
+				now = now.Add(elapsed)
+				result, broadcast := submit()
+				require.Equal(t, ter.TemBAD_SIGNATURE.String(), result)
+				require.False(t, broadcast)
+			}
+			require.Equal(t, "transaction-known-bad-signature", peer().chargeContext)
+			require.Empty(t, overlay.relays)
+		})
+	}
+}

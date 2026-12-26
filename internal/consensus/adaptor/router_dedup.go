@@ -269,11 +269,26 @@ func (s *transactionSuppression) shouldRelay(hash [32]byte, origin uint64) (map[
 
 func (s *transactionSuppression) markBad(hash [32]byte) {
 	s.mu.Lock()
-	if entry := s.entries[hash]; entry != nil {
-		entry.bad = true
-		entry.processedAt[0] = s.now()
-	}
+	now := s.now()
+	entry := s.entryLocked(hash, 0, now)
+	entry.bad = true
+	entry.processedAt[0] = now
 	s.mu.Unlock()
+}
+
+func (r *TransactionRelay) TransactionKnownBad(hash [32]byte) bool {
+	s := r.txSeen
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.entryLocked(hash, 0, s.now()).bad
+}
+
+func (r *TransactionRelay) MarkTransactionBad(hash [32]byte) {
+	s := r.txSeen
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// A local submission does not start the peer processing interval.
+	s.entryLocked(hash, 0, s.now()).bad = true
 }
 
 // markBadSignature records a signature failure in the namespace that produced

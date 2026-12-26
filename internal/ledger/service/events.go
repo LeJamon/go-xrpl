@@ -474,6 +474,17 @@ func (s *Service) SignalServerStatusPublication(publication ServerStatusPublicat
 	return s.eventPublisher.dispatchServerStatusPublication(publication)
 }
 
+type TransactionRouter interface {
+	TransactionKnownBad(hash [32]byte) bool
+	MarkTransactionBad(hash [32]byte)
+}
+
+func (s *Service) SetTransactionRouter(router TransactionRouter) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.txRouter = router
+}
+
 // SetTxRelay registers the per-tx broadcast handler invoked synchronously by
 // ledger transitions. The handler must not block or call back into Service.
 // Pass nil to unwire.

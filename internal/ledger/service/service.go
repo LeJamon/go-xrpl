@@ -377,6 +377,7 @@ type Service struct {
 	// applies or ages out, with stale entries swept on the validated path.
 	localTxs         *localtxs.LocalTxs
 	heldTransactions heldTransactions
+	txRouter         TransactionRouter
 
 	// txRelay re-broadcasts a recovered tx blob to peers, threaded into
 	// OpenLedger.Accept's relay callback so post-LCL replayed txs re-propagate.
