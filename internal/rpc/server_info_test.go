@@ -628,26 +628,31 @@ func TestServerInfoResponseFields(t *testing.T) {
 	})
 }
 
-func TestServerInfoDisabledQuorumUsesRippledWireValue(t *testing.T) {
-	mock := newMockLedgerServiceServerInfo()
-	mock.standalone = false
-	container := mutableServicesForServerInfo(mock)
-	container.ValidationQuorum = func() int { return math.MaxInt }
-	services := types.NewTestServiceGraph(container)
-	method := &handlers.ServerInfoMethod{}
-	ctx := &types.RpcContext{
-		Context: context.Background(), Role: types.RoleGuest,
-		ApiVersion: types.ApiVersion1, Services: services,
+func TestServerStatusValidationQuorumWireValue(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		quorum func() int
+		want   float64
+	}{
+		{"before consensus starts", nil, 1},
+		{"empty trusted set", func() int { return 0 }, 0},
+		{"unavailable publisher list", func() int { return math.MaxInt }, math.MaxUint32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := newMockLedgerServiceServerInfo()
+			mock.standalone = false
+			container := mutableServicesForServerInfo(mock)
+			container.ValidationQuorum = tc.quorum
+			ctx := &types.RpcContext{Context: t.Context(), Services: types.NewTestServiceGraph(container)}
+			for _, human := range []bool{true, false} {
+				encoded, err := json.Marshal(callServerStatus(t, ctx, human))
+				require.NoError(t, err)
+				var info map[string]any
+				require.NoError(t, json.Unmarshal(encoded, &info))
+				assert.Equal(t, tc.want, info["validation_quorum"])
+			}
+		})
 	}
-
-	result, rpcErr := method.Handle(ctx, nil)
-	require.Nil(t, rpcErr)
-	encoded, err := json.Marshal(result)
-	require.NoError(t, err)
-	var resp map[string]any
-	require.NoError(t, json.Unmarshal(encoded, &resp))
-	info := resp["info"].(map[string]any)
-	assert.Equal(t, float64(math.MaxUint32), info["validation_quorum"])
 }
 
 // TestServerInfoValidatedLedgerFields tests the validated_ledger nested object fields
@@ -2062,6 +2067,25 @@ func TestServerInfoPubkeyValidator(t *testing.T) {
 		require.True(t, present)
 		assert.Equal(t, wantMaster, info["pubkey_validator"], "must emit master, not signing")
 		assert.NotEqual(t, wantSigning, info["pubkey_validator"])
+	})
+
+	t.Run("master key survives a signing key rotation or revocation", func(t *testing.T) {
+		signing := [33]byte(makeSigningKey(0x02))
+		master := [33]byte(makeSigningKey(0x03))
+		lookup := &fakeManifestLookupServerInfo{masterFor: map[[33]byte][33]byte{signing: master}}
+		container := mutableServicesForServerInfo(newMockLedgerServiceServerInfo())
+		container.ValidatorPublicKey = signing[:]
+		container.Manifests = lookup
+		ctx := &types.RpcContext{
+			Context: t.Context(), Role: types.RoleAdmin, Services: types.NewTestServiceGraph(container),
+		}
+		want, err := addresscodec.EncodeNodePublicKey(master[:])
+		require.NoError(t, err)
+		delete(lookup.masterFor, signing)
+		require.Equal(t, signing, lookup.GetMasterKey(signing))
+		for _, human := range []bool{true, false} {
+			require.Equal(t, want, callServerStatus(t, ctx, human)["pubkey_validator"])
+		}
 	})
 
 	t.Run("admin + not a validator → none", func(t *testing.T) {

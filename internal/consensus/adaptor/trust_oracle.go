@@ -3,6 +3,7 @@ package adaptor
 import (
 	"bytes"
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -11,41 +12,34 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/version"
 )
 
 func (a *Adaptor) IsValidator() bool {
-	return a.identity != nil && a.validatorIdentityActive() && !a.replayBlocked()
+	return a.identity != nil && a.withCurrentSigningKey(func() {}) && !a.replayBlocked()
 }
 
-func (a *Adaptor) validatorIdentityActive() bool {
-	if a == nil || a.identity == nil || a.identity.Manifest == nil || a.validatorManifests == nil {
+func (a *Adaptor) withCurrentSigningKey(fn func()) bool {
+	if a.validatorManifests == nil {
+		fn()
 		return true
 	}
-	return a.validatorManifests.WithCurrent(
-		a.identity.MasterKey,
-		a.identity.SigningKey,
-		a.identity.Manifest.Sequence(),
-		func() {},
-	)
+	id := a.identity
+	if id.Manifest == nil {
+		return a.validatorManifests.WithMasterKey(id.MasterKey, fn)
+	}
+	return a.validatorManifests.WithCurrent(id.MasterKey, id.SigningKey, id.Manifest.Sequence(), fn)
 }
 
 func (a *Adaptor) withValidatorIdentity(fn func() error) error {
 	if a.identity == nil {
 		return errNoValidatorKey
 	}
-	if a.identity.Manifest == nil || a.validatorManifests == nil {
-		return a.withValidatorDuty(fn)
-	}
 	var err error
-	if !a.validatorManifests.WithCurrent(
-		a.identity.MasterKey,
-		a.identity.SigningKey,
-		a.identity.Manifest.Sequence(),
-		func() { err = a.withValidatorDuty(fn) },
-	) {
+	if !a.withCurrentSigningKey(func() { err = a.withValidatorDuty(fn) }) {
 		return errValidatorManifestInactive
 	}
 	return err
@@ -69,18 +63,12 @@ func (a *Adaptor) GetValidatorSigningKey() ([33]byte, error) {
 }
 
 func (a *Adaptor) SignProposal(proposal *consensus.Proposal) error {
-	if a.identity == nil {
-		return errNoValidatorKey
-	}
 	return a.withValidatorIdentity(func() error {
 		return a.identity.SignProposal(proposal)
 	})
 }
 
 func (a *Adaptor) SignValidation(validation *consensus.Validation) error {
-	if a.identity == nil {
-		return errNoValidatorKey
-	}
 	return a.withValidatorIdentity(func() error {
 		return a.identity.SignValidation(validation)
 	})
@@ -104,10 +92,16 @@ func (a *Adaptor) IsTrusted(node consensus.NodeID) bool {
 	return ok
 }
 
-// IsListed implements consensus.ListedOracle: whether node appears in at
-// least one live publisher list without (necessarily) being trusted.
+// IsListed implements consensus.ListedOracle: a configured or
+// publisher-listed validator, trusted or not.
 func (a *Adaptor) IsListed(node consensus.NodeID) bool {
-	return a.listedFn != nil && a.listedFn(node)
+	if a.listedFn != nil && a.listedFn(node) {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.listedSet[node]
+	return ok
 }
 
 // RelayUntrustedValidations implements consensus.ValidationRelayPolicy:
@@ -211,13 +205,25 @@ func (a *Adaptor) GetTrustedMasterKeys() [][33]byte {
 	return result
 }
 
+// GetListedAndTrustedMasterKeys reads both sets at the same point in a reload.
+// The publisher snapshot also includes keys below the trust threshold.
+func (a *Adaptor) GetListedAndTrustedMasterKeys() (listed, trusted [][33]byte) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Concat(a.listedMasterKeys, a.publisherListings), slices.Clone(a.trustedMasterKeys)
+}
+
 // SetTrustedValidators atomically replaces the operator-trusted validator set.
+// Validators whose master key is revoked stay listed but are not trusted.
 //
 // validators and masterKeys are index-aligned and MUST be the same length; a
 // mismatch is logged at WARN and the longer slice truncated (defensive only).
-// Pass (nil, nil) to clear the set (standalone transition). The single entry
-// point for every UNL-change trigger. Concurrency-safe; copies its inputs.
+// Pass (nil, nil) to clear the set (standalone transition).
 func (a *Adaptor) SetTrustedValidators(validators []consensus.NodeID, masterKeys [][33]byte) {
+	a.setTrustedValidators(validators, masterKeys, nil)
+}
+
+func (a *Adaptor) setTrustedValidators(validators []consensus.NodeID, masterKeys, publisherListings [][33]byte) {
 	if len(validators) != len(masterKeys) && (len(validators) > 0 || len(masterKeys) > 0) {
 		a.logger.Warn("SetTrustedValidators: validators / masterKeys length mismatch; truncating to shorter",
 			"validators_count", len(validators),
@@ -228,20 +234,63 @@ func (a *Adaptor) SetTrustedValidators(validators []consensus.NodeID, masterKeys
 		masterKeys = masterKeys[:n]
 	}
 
-	vCopy := make([]consensus.NodeID, len(validators))
-	copy(vCopy, validators)
-	newSet := make(map[consensus.NodeID]struct{}, len(validators))
-	for _, v := range validators {
-		newSet[v] = struct{}{}
-	}
-	var mkCopy [][33]byte
-	if len(masterKeys) > 0 {
-		mkCopy = make([][33]byte, len(masterKeys))
-		copy(mkCopy, masterKeys)
-	}
-
 	a.trustTransitionMu.Lock()
 	defer a.trustTransitionMu.Unlock()
+
+	listedValidators := slices.Clone(validators)
+	listedMasterKeys := slices.Clone(masterKeys)
+	trustedValidators, trustedMasterKeys := withoutRevoked(a.validatorManifests, listedValidators, listedMasterKeys)
+	a.publishTrustLocked(listedValidators, listedMasterKeys, publisherListings, trustedValidators, trustedMasterKeys)
+}
+
+func (a *Adaptor) dropRevokedValidators() {
+	a.trustTransitionMu.Lock()
+	defer a.trustTransitionMu.Unlock()
+
+	a.mu.Lock()
+	listedValidators, listedMasterKeys := a.listedValidators, a.listedMasterKeys
+	publisherListings := a.publisherListings
+	trusted := len(a.trustedMasterKeys)
+	a.mu.Unlock()
+	filteredValidators, filteredMasterKeys := withoutRevoked(a.validatorManifests, listedValidators, listedMasterKeys)
+	// Revocations are permanent, so an unchanged count means the same set.
+	if len(filteredMasterKeys) != trusted {
+		a.publishTrustLocked(listedValidators, listedMasterKeys, publisherListings, filteredValidators, filteredMasterKeys)
+	}
+}
+
+func withoutRevoked(manifests *manifest.Cache, validators []consensus.NodeID, masterKeys [][33]byte) ([]consensus.NodeID, [][33]byte) {
+	if manifests == nil || len(masterKeys) != len(validators) {
+		return slices.Clone(validators), slices.Clone(masterKeys)
+	}
+	kept := make([]consensus.NodeID, 0, len(validators))
+	keptMasterKeys := make([][33]byte, 0, len(masterKeys))
+	for i, masterKey := range masterKeys {
+		if manifests.Revoked(masterKey) {
+			continue
+		}
+		kept = append(kept, validators[i])
+		keptMasterKeys = append(keptMasterKeys, masterKey)
+	}
+	return kept, keptMasterKeys
+}
+
+func nodeSet(nodes []consensus.NodeID) map[consensus.NodeID]struct{} {
+	set := make(map[consensus.NodeID]struct{}, len(nodes))
+	for _, n := range nodes {
+		set[n] = struct{}{}
+	}
+	return set
+}
+
+// publishTrustLocked takes ownership of its inputs. Caller holds trustTransitionMu.
+func (a *Adaptor) publishTrustLocked(
+	listedValidators []consensus.NodeID,
+	listedMasterKeys, publisherListings [][33]byte,
+	validators []consensus.NodeID,
+	masterKeys [][33]byte,
+) {
+	newSet := nodeSet(validators)
 
 	a.trustUpdateMu.Lock()
 	a.trustTransitioning.Store(true)
@@ -254,15 +303,20 @@ func (a *Adaptor) SetTrustedValidators(validators []consensus.NodeID, masterKeys
 	}()
 
 	negUNL := a.GetNegativeUNL()
-	quorum := quorumForTrustedSet(newSet, len(vCopy), negUNL)
+	quorum := quorumForTrustedSet(newSet, len(validators), negUNL)
 	if a.publisherQuorumUnavailable() {
 		quorum = math.MaxInt
 	}
 
 	a.mu.Lock()
-	a.trustedValidators = vCopy
+	a.listedValidators = listedValidators
+	a.listedSet = nodeSet(listedValidators)
+	a.listedMasterKeys = listedMasterKeys
+	a.publisherListings = publisherListings
+	a.trustedValidators = validators
 	a.trustedSet = newSet
-	a.trustedMasterKeys = mkCopy
+	a.trustedMasterKeys = masterKeys
+	a.unlRevoked.Store(len(listedMasterKeys) > 0 && len(masterKeys) == 0)
 	onTrustChanged := a.onTrustChanged
 	onTrustSettled := a.onTrustSettled
 	a.mu.Unlock()
@@ -271,7 +325,7 @@ func (a *Adaptor) SetTrustedValidators(validators []consensus.NodeID, masterKeys
 	// unlocked read is safe (trustedVotes has its own mutex). Called after
 	// releasing a.mu to avoid lock nesting.
 	if a.trustedVotes != nil {
-		a.trustedVotes.trustChanged(vCopy)
+		a.trustedVotes.trustChanged(validators)
 	}
 	if a.IsUNLBlocked() && a.GetOperatingMode() > consensus.OpModeConnected {
 		a.SetOperatingMode(consensus.OpModeConnected)
@@ -284,7 +338,7 @@ func (a *Adaptor) SetTrustedValidators(validators []consensus.NodeID, masterKeys
 	a.trustUpdateMu.Unlock()
 	trustLocked = false
 	if onTrustChanged != nil {
-		onTrustChanged(vCopy, quorum)
+		onTrustChanged(validators, quorum)
 	}
 	// The tracker callback is intentionally run while the transition gate is
 	// closed. Recheck once the matching snapshot is installed and the gate is
@@ -344,23 +398,9 @@ func quorumForTrustedSet(trustedSet map[consensus.NodeID]struct{}, trusted int, 
 	return computeQuorum(trusted, disabled)
 }
 
-// computeQuorum is the pure arithmetic behind GetQuorum: the minimum trusted,
-// non-negUNL signatures to fully validate a ledger.
-//
-//   - standalone (trusted==0): 0 — no quorum gate.
-//   - effective > 0: max(ceil(0.8 * effective), ceil(0.6 * trusted)). The 0.6
-//     term is the AbsoluteMinimumQuorum floor (negative-UNL amendment) so a
-//     large negUNL can't drop the bar below 60% of the full UNL.
-//   - effective <= 0 (whole UNL on negUNL): math.MaxInt — an unreachable
-//     quorum so no transient vote fires a spurious full-validation callback.
+// The 60% floor applies even when every trusted validator is disabled.
 func computeQuorum(trusted, disabled int) int {
-	if trusted == 0 {
-		return 0
-	}
 	effective := trusted - disabled
-	if effective <= 0 {
-		return math.MaxInt
-	}
 	return max((effective*4+4)/5, (trusted*3+4)/5)
 }
 
@@ -501,27 +541,32 @@ func (a *Adaptor) GetFeeVote(current consensus.Ledger) consensus.FeeVoteResult {
 	return result
 }
 
-// currentAmendmentStances returns the validator's live per-amendment vote
-// stances. With a live amendment table wired, stances are derived fresh from it
-// (registry defaults, then operator veto → abstain, upvote → VoteUp) so changes
-// take effect without restart; otherwise the construction-time map is returned.
 func (a *Adaptor) currentAmendmentStances() map[[32]byte]amendmentvote.Stance {
 	if a.amendmentTable == nil {
 		return a.amendmentStances
 	}
+	operatorVotes := a.amendmentTable.VoteSnapshot()
 	stances := make(map[[32]byte]amendmentvote.Stance)
 	for _, f := range amendment.AllFeatures() {
 		switch {
 		case f.Vote == amendment.VoteObsolete:
 			stances[f.ID] = amendmentvote.VoteObsolete
-		case a.amendmentTable.IsVetoed(f.ID):
+		case operatorVotes.Vetoed[f.ID]:
 			// vetoed → abstain (leave unset)
-		case f.Supported == amendment.SupportedYes && a.amendmentTable.IsUpVoted(f.ID):
-			// Operator upvote, supported amendments only.
+		case operatorVotes.UpVoted[f.ID]:
 			stances[f.ID] = amendmentvote.VoteUp
 		case f.Supported == amendment.SupportedYes && f.Vote == amendment.VoteDefaultYes && !f.Retired:
 			stances[f.ID] = amendmentvote.VoteUp
 		}
+	}
+	for id := range operatorVotes.UpVoted {
+		if amendment.FeatureByID(id) != nil || operatorVotes.Vetoed[id] {
+			continue
+		}
+		// Unknown amendments are tracked when an operator upvotes a persisted
+		// or RPC-created table entry. They participate in flag-ledger state
+		// changes but never in validation announcements.
+		stances[id] = amendmentvote.VoteUp
 	}
 	return stances
 }
@@ -560,10 +605,10 @@ func featureEnabled(rules *amendment.Rules, name string, unknownDefault bool) bo
 	return rules.Enabled(f.ID)
 }
 
-// GetAmendmentVote returns the amendment IDs this validator votes FOR on the
-// next flag ledger, filtered against already-enabled amendments and canonically
-// sorted (so equal stances yield byte-identical validations). nil when there's
-// nothing to vote for.
+// GetAmendmentVote returns the supported amendment IDs this validator votes FOR
+// on the next flag ledger, filtered against already-enabled amendments and
+// canonically sorted (so equal stances yield byte-identical validations). nil
+// when there's nothing to vote for.
 func (a *Adaptor) GetAmendmentVote() [][32]byte {
 	stances := a.currentAmendmentStances()
 	if len(stances) == 0 {
@@ -577,6 +622,10 @@ func (a *Adaptor) GetAmendmentVote() [][32]byte {
 	out := make([][32]byte, 0, len(stances))
 	for id, stance := range stances {
 		if stance != amendmentvote.VoteUp {
+			continue
+		}
+		feature := amendment.FeatureByID(id)
+		if feature == nil || feature.Supported != amendment.SupportedYes || feature.Vote == amendment.VoteObsolete || feature.Retired {
 			continue
 		}
 		if rules != nil && rules.Enabled(id) {
@@ -627,30 +676,19 @@ func (a *Adaptor) IsStandalone() bool {
 	return a.ledgerService.IsStandalone()
 }
 
-// IsUNLBlocked reports the validator-list UNL lock-down. Always false when
-// no publisher lists are configured.
+// IsUNLBlocked reports the UNL lock-down: an expired publisher list, or no
+// listed validator left to trust.
 func (a *Adaptor) IsUNLBlocked() bool {
-	if a.unlBlocked == nil {
-		return false
-	}
-	return a.unlBlocked()
+	return a.unlRevoked.Load() || (a.unlBlocked != nil && a.unlBlocked())
 }
 
-// RefreshUNLState kicks off a live re-evaluation of the aggregator's trust
-// view (promote rotations, latch/clear the lock-down flag) so the consensus
-// bow-out reacts to an expiring list within a round or two instead of only on
-// the standalone refresh tick. No-op without publisher lists.
-func (a *Adaptor) RefreshUNLState() {
-	if a.refreshUNL == nil {
-		return
+func (a *Adaptor) RefreshUNLState() func() {
+	var afterUnlock func()
+	if a.refreshUNL != nil {
+		afterUnlock = a.refreshUNL()
 	}
-	if !a.refreshInFlight.CompareAndSwap(false, true) {
-		return
-	}
-	go func() {
-		defer a.refreshInFlight.Store(false)
-		a.refreshUNL()
-	}()
+	a.dropRevokedValidators()
+	return afterUnlock
 }
 
 // IsAmendmentBlocked reports whether an unsupported amendment has activated.

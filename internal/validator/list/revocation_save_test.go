@@ -15,8 +15,6 @@ func TestAggregator_AcceptedRevocationIsSavedAtOnce(t *testing.T) {
 	dir := t.TempDir()
 	store, err := manifest.OpenSQLiteStore(ctx, dir)
 	require.NoError(t, err)
-	adder, ok := store.(manifest.PublisherAdder)
-	require.True(t, ok)
 
 	pub := newPublisher(t, 0xa1, 0xa2)
 	var saved int
@@ -27,7 +25,7 @@ func TestAggregator_AcceptedRevocationIsSavedAtOnce(t *testing.T) {
 		PublisherManifests: manifest.NewCache(),
 		SaveRevocation: func(raw []byte) error {
 			saved++
-			return adder.AddPublisher(ctx, raw)
+			return store.Add(ctx, manifest.StoredManifests{Publishers: [][]byte{raw}})
 		},
 		Clock: fixedClock(),
 	})

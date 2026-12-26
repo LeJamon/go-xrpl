@@ -60,6 +60,7 @@ func TestComponentsSerializesStaticAndPublisherTrustUpdates(t *testing.T) {
 	c.updatePublisherTrust(
 		[]consensus.NodeID{oldPublisher},
 		[][33]byte{oldPublisherMaster},
+		[][33]byte{oldPublisherMaster},
 	)
 
 	entered := make(chan struct{})
@@ -101,6 +102,7 @@ func TestComponentsSerializesStaticAndPublisherTrustUpdates(t *testing.T) {
 		publisherObservedContention <- true
 		c.updatePublisherTrust(
 			[]consensus.NodeID{newPublisher},
+			[][33]byte{newPublisherMaster},
 			[][33]byte{newPublisherMaster},
 		)
 		close(publisherDone)

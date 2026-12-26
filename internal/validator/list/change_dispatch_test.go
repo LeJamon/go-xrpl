@@ -4,9 +4,11 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/stretchr/testify/require"
 )
 
 func TestChangeDispatcherReentryPanicAndOrder(t *testing.T) {
@@ -66,6 +68,82 @@ func TestChangeDispatcherSlowCallbackDoesNotBlockAggregator(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("dispatcher did not finish")
 	}
+}
+
+func TestPublisherListingsFollowQueuedTrustChanges(t *testing.T) {
+	first, second := PublisherKey{0xed, 1}, PublisherKey{0xed, 2}
+	agg, err := New(Config{PublisherKeys: []PublisherKey{first, second}, Threshold: 2})
+	require.NoError(t, err)
+	old, current, extra := [33]byte{0xed, 3}, [33]byte{0xed, 4}, [33]byte{0xed, 5}
+	type membership struct{ trusted, listed [][33]byte }
+	var snapshots []membership
+	entered, release := make(chan struct{}), make(chan struct{})
+	agg.OnMembershipChange(func(_ []consensus.NodeID, trusted, listed [][33]byte) {
+		if len(snapshots) == 0 {
+			close(entered)
+			<-release
+		}
+		snapshots = append(snapshots, membership{trusted, listed})
+	})
+	update := func(key [33]byte, others ...[33]byte) {
+		agg.mu.Lock()
+		defer agg.mu.Unlock()
+		agg.state[first].Status, agg.state[second].Status = StatusAvailable, StatusAvailable
+		agg.state[first].Validators = append([][33]byte{key}, others...)
+		agg.state[second].Validators = [][33]byte{key}
+		agg.recomputeAndEmitLocked()
+	}
+	update(old)
+	agg.dispatchChangesAsync()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("initial membership callback did not start")
+	}
+	update(current)
+	update(current, extra)
+	close(release)
+	agg.dispatchChangesAndWait()
+
+	require.Len(t, snapshots, 3)
+	require.Equal(t, membership{[][33]byte{old}, [][33]byte{old}}, snapshots[0])
+	require.Equal(t, membership{[][33]byte{current}, [][33]byte{current}}, snapshots[1])
+	require.Equal(t, [][33]byte{current}, snapshots[2].trusted)
+	require.ElementsMatch(t, [][33]byte{current, extra}, snapshots[2].listed)
+}
+
+func TestChangeDispatcherDrainAndWaitIncludesActiveDrainer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		agg := &Aggregator{}
+		release := make(chan struct{})
+		agg.changes.enqueue(changeEvent{callback: func(_ []consensus.NodeID, _ [][33]byte) {
+			<-release
+		}})
+		agg.dispatchChangesAsync()
+		synctest.Wait()
+
+		delivered := false
+		agg.changes.enqueue(changeEvent{callback: func(_ []consensus.NodeID, _ [][33]byte) {
+			delivered = true
+		}})
+		done := make(chan struct{})
+		go func() {
+			agg.dispatchChangesAndWait()
+			close(done)
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("refresh returned while the previous callback was blocked")
+		default:
+		}
+		close(release)
+		<-done
+		if !delivered {
+			t.Fatal("refresh returned before the queued callback ran")
+		}
+	})
 }
 
 func TestChangeDispatcherRetainsPayloadAndClonesDelivery(t *testing.T) {

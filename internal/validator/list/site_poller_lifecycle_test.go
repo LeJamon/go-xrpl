@@ -3,6 +3,7 @@ package list
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -129,4 +130,88 @@ func TestSitePollerConcurrentStartStop(t *testing.T) {
 	}
 	<-done
 	poller.Stop()
+}
+
+func TestSitePollerRefreshInterval(t *testing.T) {
+	const envelope = `{"manifest":"","blob":"","signature":"","version":1%s}`
+	for _, tc := range []struct {
+		name            string
+		fields          []string
+		want            time.Duration
+		fromLastFetched bool
+	}{
+		{"default when absent", []string{``}, 5 * time.Minute, false},
+		{"in range", []string{`,"refresh_interval":120`}, 2 * time.Hour, true},
+		{"kept when absent later", []string{`,"refresh_interval":60`, ``}, time.Hour, false},
+		{"kept when null later", []string{`,"refresh_interval":60`, `,"refresh_interval":null`}, time.Hour, false},
+		{"kept when not numeric later", []string{`,"refresh_interval":60`, `,"refresh_interval":"90"`}, time.Hour, false},
+		{"kept on conversion error", []string{`,"refresh_interval":60`, `,"refresh_interval":-1`}, time.Hour, false},
+		{"kept on parse error", []string{`,"refresh_interval":60`, `,"refresh_interval":4294967296`}, time.Hour, false},
+		{"zero", []string{`,"refresh_interval":0`}, time.Minute, true},
+		{"zero after an hour", []string{`,"refresh_interval":60`, `,"refresh_interval":0`}, time.Minute, true},
+		{"below one", []string{`,"refresh_interval":0.5`}, time.Minute, true},
+		{"boolean", []string{`,"refresh_interval":true`}, time.Minute, true},
+		{"truncated", []string{`,"refresh_interval":2.9`}, 2 * time.Minute, true},
+		{"above a day", []string{`,"refresh_interval":1441`}, 24 * time.Hour, true},
+		{"largest uint32", []string{`,"refresh_interval":4294967295`}, 24 * time.Hour, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var fetched int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, envelope, tc.fields[fetched])
+				fetched++
+			}))
+			defer server.Close()
+			poller := newPollerForLifecycleTest(t, server.URL)
+			started := time.Now().UTC()
+			for range tc.fields {
+				poller.fetchSite(t.Context(), poller.sites[0])
+			}
+			finished := time.Now().UTC()
+			site := poller.aggregator.SiteSnapshot()[0]
+			if tc.fromLastFetched {
+				if got := site.NextRefresh.Sub(site.LastFetched); got != tc.want {
+					t.Errorf("next refresh after %v, want %v", got, tc.want)
+				}
+			} else if site.NextRefresh.Before(started.Add(tc.want)) || site.NextRefresh.After(finished.Add(tc.want)) {
+				t.Errorf("next refresh %v not anchored to request window [%v, %v]", site.NextRefresh, started.Add(tc.want), finished.Add(tc.want))
+			}
+			if got := time.Duration(site.RefreshSeconds) * time.Second; got != tc.want {
+				t.Errorf("reported interval = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSitePollerRetryAfterFailedFetch(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	badJSONServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("{"))
+	}))
+	defer badJSONServer.Close()
+	for _, tc := range []struct {
+		name  string
+		uri   string
+		want  time.Duration
+		retry bool
+	}{
+		{"http error retries early", server.URL, 30 * time.Second, true},
+		{"file error waits the interval", "file://" + t.TempDir() + "/missing.json", 5 * time.Minute, false},
+		{"parse error waits the interval", badJSONServer.URL, 5 * time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			poller := newPollerForLifecycleTest(t, tc.uri)
+			started := time.Now().UTC()
+			poller.fetchSite(t.Context(), poller.sites[0])
+			finished := time.Now().UTC()
+			site := poller.aggregator.SiteSnapshot()[0]
+			got := site.NextRefresh.Sub(site.LastFetched)
+			if tc.retry && got != tc.want {
+				t.Errorf("next refresh after %v, want %v", got, tc.want)
+			} else if !tc.retry && (site.NextRefresh.Before(started.Add(tc.want)) || site.NextRefresh.After(finished.Add(tc.want))) {
+				t.Errorf("next refresh %v not anchored to request window [%v, %v]", site.NextRefresh, started.Add(tc.want), finished.Add(tc.want))
+			}
+		})
+	}
 }

@@ -349,14 +349,13 @@ func (e *Engine) refreshValidationConfigDeferredLocked() int {
 
 // refreshUNLStateDeferredLocked requires e.mu and an active post-unlock scope.
 func (e *Engine) refreshUNLStateDeferredLocked() {
-	tracker := e.validationTracker
-	if tracker == nil {
-		e.adaptor.RefreshUNLState()
-		return
+	if tracker := e.validationTracker; tracker != nil {
+		tracker.beginFinalityDeferral()
+		e.pendingPostUnlock = append(e.pendingPostUnlock, tracker.endFinalityDeferral)
 	}
-	tracker.beginFinalityDeferral()
-	e.adaptor.RefreshUNLState()
-	e.pendingPostUnlock = append(e.pendingPostUnlock, tracker.endFinalityDeferral)
+	if afterUnlock := e.adaptor.RefreshUNLState(); afterUnlock != nil {
+		e.pendingPostUnlock = append(e.pendingPostUnlock, afterUnlock)
+	}
 }
 
 var _ consensus.EngineTerminal = (*Engine)(nil)
@@ -1015,6 +1014,9 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		e.firstRound = false
 	}
 
+	// NegativeUNL deltas and proposal replay must use this round's trusted set.
+	e.refreshUNLStateDeferredLocked()
+
 	// Before the mode switch so it runs in every mode (preStartRound parity).
 	e.driveNegativeUNLNewValidatorsLocked()
 
@@ -1031,13 +1033,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		}
 	}
 
-	// Kick off a trust-view refresh so the bow-out reacts to an expiring list
-	// within a round or two rather than only on the aggregator's 30s tick
-	// (rippled recomputes via updateTrusted at every ledger close).
-	e.refreshUNLStateDeferredLocked()
-	// RefreshUNLState may synchronously publish a trust-change callback in
-	// tests and lightweight adaptors. Apply its queued removals before the
-	// round resets or replays any buffered proposal state.
+	// Apply queued removals before the round resets or replays buffered proposals.
 	e.purgePendingTrustLocked()
 
 	// Voluntary bow-out: an expired validator list means our trust view is

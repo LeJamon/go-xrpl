@@ -122,6 +122,7 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 	}
 
 	accepted := make([][]byte, 0, min(count, manifestFrameMaxEntries))
+	var listed [][]byte
 	valid := false
 	untrusted := 0
 	skippedUntrusted := false
@@ -153,6 +154,9 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 		switch d := r.manifests.ApplyManifest(parsed, policy); d {
 		case manifest.Accepted:
 			valid = true
+			if policy == manifest.Uncapped {
+				listed = append(listed, wire)
+			}
 			if r.manifests.RelayEligible(parsed.MasterKey()) {
 				accepted = append(accepted, wire)
 			}
@@ -178,6 +182,11 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 	})
 	if skippedUntrusted && !msg.ChargePeer(resource.FeeMalformedRequest(), "too many untrusted manifests") {
 		r.gossip.IncPeerBadData(uint64(msg.PeerID), "manifests-untrusted-limit")
+	}
+	if len(listed) > 0 && r.saveListedManifests != nil {
+		if err := r.saveListedManifests(listed); err != nil {
+			r.logger.Error("failed to save listed validator manifests", "error", err, "peer", msg.PeerID)
+		}
 	}
 	r.relayManifests(accepted)
 	return valid

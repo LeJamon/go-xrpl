@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sort"
 	"sync"
@@ -288,7 +289,9 @@ type Aggregator struct {
 	// onChange is captured into immutable change events while a.mu is held.
 	// Events are delivered after the mutation unlocks, so callbacks may
 	// re-enter the aggregator and slow callbacks do not hold a.mu.
-	onChange func(validators []consensus.NodeID, masterKeys [][33]byte)
+	onChange     func(validators []consensus.NodeID, masterKeys [][33]byte)
+	onMembership func(validators []consensus.NodeID, masterKeys, listed [][33]byte)
+	lastListings map[[33]byte]struct{}
 
 	// lastEmitted is the most recently published trusted set (master
 	// keys, sorted). Cached so we suppress no-op OnChange callbacks
@@ -520,6 +523,18 @@ func (a *Aggregator) OnChange(cb func(validators []consensus.NodeID, masterKeys 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.onChange = cb
+	a.onMembership = nil
+	a.lastListings = nil
+}
+
+// OnMembershipChange replaces OnChange and includes listings below the
+// trust threshold. The next recomputation delivers an initial snapshot.
+func (a *Aggregator) OnMembershipChange(cb func([]consensus.NodeID, [][33]byte, [][33]byte)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.onChange = nil
+	a.onMembership = cb
+	a.lastListings = nil
 }
 
 func (a *Aggregator) SetStaticValidatorCount(count int) {
@@ -771,34 +786,51 @@ func (a *Aggregator) updateSiteStateOccurrence(uri string, occurrence int, lastF
 	}
 }
 
-// Tick performs a time-driven promotion sweep across every publisher
-// and emits OnChange if the resulting trusted union changed. Callers
-// should invoke this periodically (rippled drives it from updateTrusted
-// at every ledger close, ValidatorList.cpp:1910-1928); without an
-// external tick a pending rotation announced during a quiet period
-// remains pending.
-//
-// Safe to call from any goroutine. Briefly takes the aggregator lock.
-func (a *Aggregator) Tick() {
+type promotion struct {
+	publisher PublisherKey
+	sequence  uint32
+}
+
+func (a *Aggregator) refreshTrust() []promotion {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	now := a.clock()
-	type promotion struct {
-		publisher PublisherKey
-		sequence  uint32
-	}
-	promoted := make([]promotion, 0, len(a.state))
+	var promoted []promotion
 	for pubKey, s := range a.state {
 		if sequence := a.promoteRemainingLocked(s, now); sequence != 0 {
 			promoted = append(promoted, promotion{publisher: pubKey, sequence: sequence})
 		}
 	}
 	a.recomputeAndEmitLocked()
-	a.mu.Unlock()
-	a.flushCacheWrites()
-	a.dispatchChanges()
+	return promoted
+}
+
+func (a *Aggregator) broadcastPromotions(promoted []promotion) {
 	for _, item := range promoted {
 		a.broadcastLatest(item.publisher, 0, item.sequence)
 	}
+}
+
+// RefreshTrust waits for trust changes to reach consensus and returns any
+// publisher I/O to run after the engine lock is released.
+func (a *Aggregator) RefreshTrust() func() {
+	promoted := a.refreshTrust()
+	a.dispatchChangesAndWait()
+	if len(promoted) == 0 {
+		return nil
+	}
+	return func() {
+		a.flushCacheWrites()
+		a.broadcastPromotions(promoted)
+	}
+}
+
+// Tick promotes pending lists and broadcasts rotations.
+func (a *Aggregator) Tick() {
+	promoted := a.refreshTrust()
+	a.flushCacheWrites()
+	a.dispatchChanges()
+	a.broadcastPromotions(promoted)
 }
 
 // handleRevocation removes a publisher's contribution when its master
@@ -832,8 +864,8 @@ func (a *Aggregator) handleRevocation(pubKey PublisherKey, asyncDispatch bool) {
 	a.recomputeAndEmitLocked()
 }
 
-// computeValidatorCountsLocked counts, per validator master key, how many
-// publishers with a live (available, effective, unexpired) list carry
+// computeValidatorCountsLocked counts, per unrevoked validator master key, how
+// many publishers with a live (available, effective, unexpired) list carry
 // it. Caller must hold a.mu and filters by threshold afterwards. As a
 // side effect the listed-NodeID snapshot is republished, so IsListed
 // tracks every count recompute (ingest, Tick, trusted-set reads).
@@ -861,6 +893,9 @@ func (a *Aggregator) computeValidatorCountsLocked(now time.Time) map[[33]byte]in
 				continue
 			}
 			seen[k] = struct{}{}
+			if a.validatorManifests != nil && a.validatorManifests.Revoked(k) {
+				continue
+			}
 			counts[k]++
 		}
 	}
@@ -902,11 +937,7 @@ func (a *Aggregator) IsMasterListed(master [33]byte) bool {
 	return ok
 }
 
-// recomputeAndEmitLocked walks the per-publisher state, computes the
-// union of validators present in at least `threshold` publishers' lists,
-// and queues an OnChange event when either the trusted set or UNL-blocked
-// state changes. Caller MUST hold a.mu; delivery happens after the caller
-// unlocks via dispatchChanges.
+// Caller holds a.mu. Deliver queued changes after unlocking.
 func (a *Aggregator) recomputeAndEmitLocked() {
 	if a.threshold <= 0 || len(a.publishers) == 0 {
 		return
@@ -971,12 +1002,21 @@ func (a *Aggregator) recomputeAndEmitLocked() {
 	quorumUnavailable := unavailable >= errorThreshold
 	a.quorumUnavailable.Store(quorumUnavailable)
 
-	if slices.Equal(trusted, a.lastEmitted) && !blockedChanged && quorumUnavailable == previousQuorumUnavailable {
+	listings := *a.listedMasters.Load()
+	listingsChanged := a.onMembership != nil && (a.lastListings == nil || !maps.Equal(listings, a.lastListings))
+	if !listingsChanged && slices.Equal(trusted, a.lastEmitted) && !blockedChanged && quorumUnavailable == previousQuorumUnavailable {
 		return
 	}
 	a.lastEmitted = append(a.lastEmitted[:0], trusted...)
 
-	if a.onChange == nil {
+	callback := a.onChange
+	if membership := a.onMembership; membership != nil {
+		a.lastListings = listings
+		callback = func(nodes []consensus.NodeID, masters [][33]byte) {
+			membership(nodes, masters, slices.Collect(maps.Keys(listings)))
+		}
+	}
+	if callback == nil {
 		return
 	}
 
@@ -989,7 +1029,7 @@ func (a *Aggregator) recomputeAndEmitLocked() {
 		"publisher_count", len(a.publishers),
 		"threshold", a.threshold)
 	a.changes.enqueue(changeEvent{
-		callback:   a.onChange,
+		callback:   callback,
 		validators: append([]consensus.NodeID(nil), nodeIDs...),
 		masterKeys: append([][33]byte(nil), trusted...),
 	})

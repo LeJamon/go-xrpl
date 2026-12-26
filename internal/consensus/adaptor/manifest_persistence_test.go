@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/config"
+	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/stretchr/testify/require"
 )
@@ -26,6 +28,11 @@ type recordingManifestStore struct {
 
 func (s *recordingManifestStore) Load(context.Context) (manifest.StoredManifests, error) {
 	return manifest.StoredManifests{}, nil
+}
+
+func (s *recordingManifestStore) Add(context.Context, manifest.StoredManifests) error {
+	s.events = append(s.events, "add")
+	return nil
 }
 
 func (s *recordingManifestStore) Replace(_ context.Context, stored manifest.StoredManifests) error {
@@ -46,14 +53,23 @@ func TestComponentsStopPersistsRoleFilteredManifestsAndReportsFailures(t *testin
 	validatorCache := manifest.NewCache()
 	publisherCache := manifest.NewCache()
 
-	unlisted := applyTokenManifest(t, validatorCache, 0x41, 0x42, 1)
+	_ = applyTokenManifest(t, validatorCache, 0x41, 0x42, 1)
 	validatorRevocation := revokedManifest(t, 0x43)
 	require.Equal(t, manifest.Accepted, validatorCache.ApplyManifest(validatorRevocation, manifest.Uncapped))
+	require.Equal(t, manifest.Accepted, validatorCache.ApplyManifest(revokedManifest(t, 0x49), manifest.Uncapped))
+	listed := validatorRevocation.MasterKey()
+	a := New(Config{
+		Validators:          []consensus.NodeID{consensus.CalcNodeID(listed)},
+		ValidatorMasterKeys: [][33]byte{listed},
+		ValidatorManifests:  validatorCache,
+	})
+	require.False(t, a.IsTrusted(consensus.CalcNodeID(listed)))
 
 	configured := applyTokenManifest(t, publisherCache, 0x44, 0x45, 1)
 	_ = applyTokenManifest(t, publisherCache, 0x46, 0x47, 1)
 	publisherRevocation := revokedManifest(t, 0x48)
 	require.Equal(t, manifest.Accepted, publisherCache.ApplyManifest(publisherRevocation, manifest.Uncapped))
+	require.Equal(t, manifest.Accepted, publisherCache.ApplyManifest(revokedManifest(t, 0x4a), manifest.Uncapped))
 
 	saveErr := errors.New("save failed")
 	closeErr := errors.New("close failed")
@@ -70,10 +86,11 @@ func TestComponentsStopPersistsRoleFilteredManifestsAndReportsFailures(t *testin
 		return nil
 	}}
 	components := &Components{
+		Adaptor:                 a,
 		Engine:                  engine,
 		ValidatorManifests:      validatorCache,
 		PublisherManifests:      publisherCache,
-		configuredPublisherKeys: [][33]byte{configured},
+		configuredPublisherKeys: [][33]byte{configured, publisherRevocation.MasterKey()},
 		manifestStore:           store,
 	}
 
@@ -81,14 +98,49 @@ func TestComponentsStopPersistsRoleFilteredManifestsAndReportsFailures(t *testin
 	require.ErrorIs(t, err, saveErr)
 	require.ErrorIs(t, err, closeErr)
 	require.Equal(t, []string{"replace", "close"}, store.events)
-	require.NotContains(t, manifestMasters(t, store.stored.Validators), unlisted)
-	require.Contains(t, manifestMasters(t, store.stored.Validators), validatorRevocation.MasterKey())
-	require.Contains(t, manifestMasters(t, store.stored.Publishers), configured)
-	require.Contains(t, manifestMasters(t, store.stored.Publishers), publisherRevocation.MasterKey())
-	require.Len(t, store.stored.Publishers, 2)
+	require.Equal(t, [][]byte{validatorRevocation.Serialized()}, store.stored.Validators)
+	require.ElementsMatch(t, components.configuredPublisherKeys, manifestMasters(t, store.stored.Publishers))
 
 	require.ErrorIs(t, components.Stop(), saveErr)
 	require.Equal(t, []string{"replace", "close"}, store.events)
+}
+
+func TestAcceptedManifestOfListedValidatorIsSavedAtOnce(t *testing.T) {
+	const listedSeed = 0x43
+	revocation := revokedManifest(t, listedSeed)
+	master := revocation.MasterKey()
+	encoded, err := addresscodec.EncodeNodePublicKey(master[:])
+	require.NoError(t, err)
+	cfg := &config.Config{DatabasePath: t.TempDir()}
+	cfg.Validators.Validators = []string{encoded}
+	c, err := NewFromConfig(t.Context(), cfg, newTestService(t), nil, Resources{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, c.Stop()) })
+
+	savedWithoutStop := func() [][]byte {
+		store, err := manifest.OpenSQLiteStore(t.Context(), cfg.LocalStateDir())
+		require.NoError(t, err)
+		defer store.Close()
+		stored, err := store.Load(t.Context())
+		require.NoError(t, err)
+		require.Empty(t, stored.Publishers)
+		return stored.Validators
+	}
+
+	unlisted := buildWireManifest(t, 1, 0x51, 0x52)
+	first := buildWireManifest(t, 1, listedSeed, 0x44)
+	rotation := buildWireManifest(t, 2, listedSeed, 0x45)
+	require.True(t, c.Router.handleManifests(manifestMessage(t, 7, unlisted, first)))
+	require.Equal(t, [][]byte{first}, savedWithoutStop())
+	require.True(t, c.Router.handleManifests(manifestMessage(t, 7, rotation, first)))
+	require.Equal(t, [][]byte{first, rotation}, savedWithoutStop())
+	require.True(t, c.Router.handleManifests(manifestMessage(t, 7, revocation.Serialized())))
+
+	saved := savedWithoutStop()
+	require.Equal(t, [][]byte{first, rotation, revocation.Serialized()}, saved)
+	restored := manifest.NewCache()
+	restoreManifests("validator", restored, saved)
+	require.True(t, restored.Revoked(master))
 }
 
 func TestRestoreManifestsRejectsInvalidRowsAndKeepsRevocation(t *testing.T) {
