@@ -2069,6 +2069,25 @@ func TestServerInfoPubkeyValidator(t *testing.T) {
 		assert.NotEqual(t, wantSigning, info["pubkey_validator"])
 	})
 
+	t.Run("master key survives a signing key rotation or revocation", func(t *testing.T) {
+		signing := [33]byte(makeSigningKey(0x02))
+		master := [33]byte(makeSigningKey(0x03))
+		lookup := &fakeManifestLookupServerInfo{masterFor: map[[33]byte][33]byte{signing: master}}
+		container := mutableServicesForServerInfo(newMockLedgerServiceServerInfo())
+		container.ValidatorPublicKey = signing[:]
+		container.Manifests = lookup
+		ctx := &types.RpcContext{
+			Context: t.Context(), Role: types.RoleAdmin, Services: types.NewTestServiceGraph(container),
+		}
+		want, err := addresscodec.EncodeNodePublicKey(master[:])
+		require.NoError(t, err)
+		delete(lookup.masterFor, signing)
+		require.Equal(t, signing, lookup.GetMasterKey(signing))
+		for _, human := range []bool{true, false} {
+			require.Equal(t, want, callServerStatus(t, ctx, human)["pubkey_validator"])
+		}
+	})
+
 	t.Run("admin + not a validator → none", func(t *testing.T) {
 		info, present := buildInfo(t, true, nil, nil)
 		require.True(t, present)
