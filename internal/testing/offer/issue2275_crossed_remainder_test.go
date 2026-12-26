@@ -51,6 +51,30 @@ func TestIssue2275_CrossBelowRemainderPrecision(t *testing.T) {
 		RequireOfferCount(t, env, taker, 0)
 	})
 
+	t.Run("ImmediateOrCancel kill keeps the offers the cross removed", func(t *testing.T) {
+		env, gw, taker := setup(t, func(*jtx.TestEnv) uint64 { return uint64(jtx.XRP(10_000)) })
+		unfunded := jtx.NewAccount("unfunded")
+		env.FundAmount(unfunded, uint64(jtx.XRP(10_000)))
+		env.Close()
+		env.Trust(unfunded, jtx.USD(gw, 1_000))
+		env.Close()
+		for _, owner := range []*jtx.Account{unfunded, taker} {
+			jtx.RequireTxSuccess(t, env.Submit(payment.PayIssued(gw, owner, jtx.USD(gw, 2)).Build()))
+			jtx.RequireTxSuccess(t, env.Submit(OfferCreate(owner, jtx.EUR(gw, 1), jtx.USD(gw, 2)).Build()))
+		}
+		jtx.RequireTxSuccess(t, env.Submit(payment.PayIssued(unfunded, gw, jtx.USD(gw, 2)).Build()))
+		env.Close()
+
+		result := env.Submit(OfferCreate(taker, huge(gw, "USD"), huge(gw, "EUR")).ImmediateOrCancel().Build())
+		jtx.RequireTxClaimed(t, result, jtx.TecKILLED)
+
+		RequireOfferCount(t, env, unfunded, 1)
+		RequireOfferCount(t, env, taker, 1)
+		jtx.RequireOwnerCount(t, env, unfunded, 2)
+		jtx.RequireOwnerCount(t, env, taker, 3)
+		jtx.RequireIOUBalance(t, env, taker, gw, "EUR", 10)
+	})
+
 	t.Run("Under-reserve offer is not placed", func(t *testing.T) {
 		env, gw, taker := setup(t, func(env *jtx.TestEnv) uint64 { return Reserve(env, 2) + env.BaseFee() })
 

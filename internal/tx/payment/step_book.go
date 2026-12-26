@@ -388,11 +388,6 @@ func (s *BookStep) tryConsumeOffer(
 // quality-limit checks, transfer-rate adjustment and the funding cap), then
 // hands the resulting amounts to the direction-specific callback.
 //
-// remainingZero reports whether the direction's remaining amount is exhausted
-// (it stops the iteration); callback decides full vs partial take, consumes the
-// offer and updates the direction's accumulators. callback returns false to stop
-// iteration (e.g. quality level changed via the threshold check).
-//
 // Reference: rippled BookStep.cpp forEachOffer lines 717-873 (the C++ version
 // takes a single per-direction Callback; revImp/fwdImp supply it).
 func (s *BookStep) forEachOffer(
@@ -400,7 +395,6 @@ func (s *BookStep) forEachOffer(
 	afView *PaymentSandbox,
 	ofrsToRm map[[32]byte]bool,
 	trIn, trOut uint32,
-	remainingZero func() bool,
 	callback func(offerExec) bool,
 ) {
 	visited := make(map[[32]byte]bool)
@@ -698,7 +692,7 @@ func (s *BookStep) forEachOffer(
 	// rippled's do-while: `do { if(!execOffer(tip)) break; } while(step())`. The
 	// loop is NOT bounded by remaining-amount at the top; instead each step()
 	// (getNextOfferSkipVisited) grooms the unfunded/became/tiny run it advances
-	// over, and the callback returns false once the demand is met (remainingZero
+	// over, and the callback returns false once the demand is met (checked
 	// at entry) or a partial fill leaves a still-funded tip. So after the take
 	// that meets demand, the loop runs one more getNextOfferSkipVisited — which
 	// grooms the trailing run in the SAME (committed) pass — before the next
@@ -734,27 +728,6 @@ func (s *BookStep) forEachOffer(
 			if !tryAMM(&lobQ) {
 				break
 			}
-			// If the AMM (sized up to the LOB quality) already satisfied the
-			// remaining output, stop before crossing the CLOB tip — rippled's
-			// forEachOffer ends at remainingOut==0 and never reaches the next offer,
-			// so the tip must not be touched by a zero cross.
-			//
-			// The self-crossed run behind a demand-satisfying AMM is NOT drained
-			// here: when the AMM offer's quality differs from the LOB tip (the
-			// changeSpotPriceQuality case), rippled's do-while breaks on the
-			// same-quality gate (ofrQ != offer.quality()) BEFORE limitSelfCrossQuality
-			// runs, so rippled leaves the self-cross too — removing it only on a later
-			// flow iteration whose AMM offer is suppressed (spot-price gate) and whose
-			// quality then matches. goXRPL's main loop reproduces that gate and removes
-			// the self-cross on that later iteration as well (verified against rippled
-			// testDirectToDirectPath, AMM B=320.02 with cam's offer1 removed). Draining
-			// the self-cross here unconditionally would instead break the gate and let
-			// the next iteration re-consume the AMM unbounded by any LOB tip, draining
-			// the pool past the taker's limit (B=309) — a divergence, not a fix.
-			// Reference: rippled BookStep.cpp forEachOffer do-while 855-863.
-			if remainingZero() {
-				break
-			}
 		}
 
 		offerOwner, _ := state.DecodeAccountID(offer.Account)
@@ -784,8 +757,7 @@ func (s *BookStep) forEachOffer(
 		}
 
 		// Per-advance became-unfunded deletion. rippled's forEachOffer do-while
-		// runs offers.step() after execOffer returns true (the requested amount is
-		// not yet satisfied and the walk continues); that step()'s BookTip::step
+		// runs offers.step() after execOffer returns true. BookTip::step
 		// first deletes the just-consumed tip from the view (offerDelete of
 		// m_entry) before advancing to the next offer (BookTip.cpp:35-42). goXRPL's
 		// consumeOffer only erases a tip whose remainder reached zero, so a
@@ -794,12 +766,7 @@ func (s *BookStep) forEachOffer(
 		// zero owner funds (a became-unfunded tip). Delete it here, as the walk
 		// advances past it, so a later tip or the AMM satisfying the demand does
 		// not leave it stale in the book (its better quality would otherwise be
-		// re-read on the next pass/iteration). The trailing-drain block below only
-		// fires when the LAST crossed tip is the fully-consumed one
-		// (lastTipFullyConsumed && remainingZero), so it misses an earlier
-		// funded-cap tip when the demand is met by a subsequent offer or the AMM. A
-		// tip that exactly meets demand breaks above (execOffer returned false) and
-		// is not reached here, matching rippled's do-while break-without-step.
+		// re-read on the next pass/iteration).
 		// removeConsumedTipIfUnfunded only deletes when the owner is now drained
 		// (funded amount zero) and writes straight into sb, so a limiting-step
 		// reset rolls it back with the rest of an over-extended pass (issue #1029)
@@ -977,8 +944,7 @@ func (s *BookStep) Rev(
 		return s.lastTipFullyConsumed
 	}
 
-	s.forEachOffer(sb, afView, ofrsToRm, trIn, trOut,
-		func() bool { return !remainingOut.IsPositive() }, revCallback)
+	s.forEachOffer(sb, afView, ofrsToRm, trIn, trOut, revCallback)
 
 	s.markInactiveIfOffersExhausted()
 
@@ -1211,8 +1177,7 @@ func (s *BookStep) Fwd(
 		return s.lastTipFullyConsumed
 	}
 
-	s.forEachOffer(sb, afView, ofrsToRm, trIn, trOut,
-		func() bool { return !remainingIn.IsPositive() }, fwdCallback)
+	s.forEachOffer(sb, afView, ofrsToRm, trIn, trOut, fwdCallback)
 
 	s.markInactiveIfOffersExhausted()
 
