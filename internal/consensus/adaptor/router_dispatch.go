@@ -477,8 +477,6 @@ func (r *Router) observeValidation(hash [32]byte, peer uint64) (firstSeen, bad b
 	return first, bad
 }
 
-// suppressOwnValidation makes copies relayed back by peers duplicates without
-// letting peer traffic evict the local validation from the shared cache.
 func (r *Router) suppressOwnValidation(validation *consensus.Validation) {
 	if r.ownValidations == nil {
 		return

@@ -362,7 +362,6 @@ func (s *Service) RetryLedgerPublication(ctx context.Context) (uint32, [32]byte)
 	return s.publishHeldLedgers(workCtx)
 }
 
-// publishHeldLedgers queues in order the held ledgers up to the validated one.
 func (s *Service) publishHeldLedgers(ctx context.Context) (uint32, [32]byte) {
 	tip := s.GetValidatedLedger()
 	var previous uint32

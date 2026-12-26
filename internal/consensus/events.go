@@ -233,7 +233,6 @@ func (eb *EventBus) Publish(event Event) bool {
 }
 
 // PublishReliable queues an event, waiting for buffer space when necessary.
-// It returns false when the bus is not running or shutdown begins.
 func (eb *EventBus) PublishReliable(event Event) bool {
 	eb.mu.Lock()
 	if !eb.started || eb.stopped {
