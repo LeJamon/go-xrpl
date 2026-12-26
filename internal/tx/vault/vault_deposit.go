@@ -364,39 +364,26 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	}
 
-	// Update the vault totals.
-	newTotal := assetsTotalN.Add(assetsDepositedN)
-	availN, _ := vaultNumberForRules(vd.AssetsAvailable, rules)
-	if !vinfo.FixedPrecision() {
-		vd.AssetsTotal = numberToString(newTotal)
-		vd.AssetsAvailable = numberToString(availN.Add(assetsDepositedN))
-	}
-
-	// Enforce the maximum after the increment.
-	if vd.AssetsMaximum != "" {
-		maxN, _ := vaultNumberForRules(vd.AssetsMaximum, rules)
-		if maxN.Signum() != 0 && newTotal.Cmp(maxN) > 0 {
-			return ter.TecLIMIT_EXCEEDED
-		}
-	}
-
+	var newTotal state.XRPLNumber
 	if vinfo.FixedPrecision() {
 		if result = CheckOptionalVaultInflow(vinfo, assetsDepositedN, rules); result != ter.TesSUCCESS {
 			return result
 		}
-		if result = UpdateVaultFixedBalances(ctx, vaultKey, assetsDepositedN, zeroNumberForRules(rules), zeroNumberForRules(rules), zeroNumberForRules(rules)); result != ter.TesSUCCESS {
+		zero := zeroNumberForRules(rules)
+		if result = adjustVaultFixedBalances(vd, assetsDepositedN, zero, zero, zero, rules); result != ter.TesSUCCESS {
 			return result
 		}
+		newTotal = fixedTotal(mustVaultNumber(vd.AssetsAvailable, rules), mustVaultNumber(vd.AssetsDeployed, rules))
 	} else {
-		if err := associateVaultAsset(vd, rules); err != nil {
-			return ter.TefINTERNAL
-		}
-		newVault, serr := serializeVaultForRules(vd, rules)
-		if serr != nil {
-			return ter.TefINTERNAL
-		}
-		if uerr := ctx.View.Update(vaultKey, newVault); uerr != nil {
-			return ter.TefINTERNAL
+		newTotal = assetsTotalN.Add(assetsDepositedN)
+		availN, _ := vaultNumberForRules(vd.AssetsAvailable, rules)
+		vd.AssetsTotal = numberToString(newTotal)
+		vd.AssetsAvailable = numberToString(availN.Add(assetsDepositedN))
+	}
+	if vd.AssetsMaximum != "" {
+		maxN, _ := vaultNumberForRules(vd.AssetsMaximum, rules)
+		if maxN.Signum() != 0 && newTotal.Cmp(maxN) > 0 {
+			return ter.TecLIMIT_EXCEEDED
 		}
 	}
 
@@ -416,5 +403,5 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) ter.Result {
 		return res
 	}
 
-	return ter.TesSUCCESS
+	return storeVaultBalances(ctx, vaultKey, vd)
 }

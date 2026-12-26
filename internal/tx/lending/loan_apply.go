@@ -135,7 +135,6 @@ func (l *LoanDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 	if verr != nil || vinfo == nil {
 		return ter.TefBAD_LEDGER
 	}
-	integral := assetIntegral(vinfo.Asset)
 
 	if r, e := state.DirRemove(ctx.View, keylet.OwnerDir(b.Account), loan.LoanBrokerNode, loanKey.Key, false); e != nil || !r.Success {
 		return ter.TefBAD_LEDGER
@@ -155,7 +154,6 @@ func (l *LoanDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 	if b.OwnerCount == 0 && lendNumForRules(b.DebtTotal, ctx.Rules()).Signum() != 0 {
 		b.DebtTotal = ""
 	}
-	associateBrokerAsset(b, integral, ctx.Rules())
 	if res := updateBroker(ctx, brokerKey, b); res != ter.TesSUCCESS {
 		return res
 	}
@@ -168,7 +166,7 @@ func (l *LoanDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 	} else if e := tx.AdjustOwnerCount(ctx.View, loan.Borrower, -1); e != nil {
 		return ter.TefINTERNAL
 	}
-	return ter.TesSUCCESS
+	return associateVaultAsset(vinfo, ctx.Rules())
 }
 
 // -------------------- LoanManage --------------------
@@ -244,7 +242,6 @@ func (l *LoanManage) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 
 	flags := l.GetFlags()
-	integral := assetIntegral(vinfo.Asset)
 	var result ter.Result
 	switch {
 	case flags&TfLoanDefault != 0:
@@ -261,7 +258,7 @@ func (l *LoanManage) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Vault to the asset precision on every successful path. Pre-amendment only
 	// the noop path did so.
 	if result == ter.TesSUCCESS && ctx.Rules().Enabled(amendment.FeatureFixCleanup3_1_3) {
-		if r := l.associateEntities(ctx, loanKey, brokerKey, vaultKey, integral); r != ter.TesSUCCESS {
+		if r := l.associateEntities(ctx, loanKey, brokerKey, vaultKey, vinfo.Asset); r != ter.TesSUCCESS {
 			return r
 		}
 	}
@@ -271,12 +268,12 @@ func (l *LoanManage) Apply(ctx *tx.ApplyContext) ter.Result {
 // associateEntities rounds the NUMBER fields of the Loan, LoanBroker, and Vault
 // to the vault asset's precision after a successful default/impair/unimpair, so
 // no accounting field carries sub-precision dust (rippled associateAsset).
-func (l *LoanManage) associateEntities(ctx *tx.ApplyContext, loanKey, brokerKey, vaultKey keylet.Keylet, integral bool) ter.Result {
+func (l *LoanManage) associateEntities(ctx *tx.ApplyContext, loanKey, brokerKey, vaultKey keylet.Keylet, asset tx.Asset) ter.Result {
 	loan, err := readLoan(ctx.View, loanKey)
 	if err != nil || loan == nil {
 		return ter.TefBAD_LEDGER
 	}
-	associateLoanAsset(loan, integral, ctx.Rules())
+	associateLoanAsset(loan, asset, ctx.Rules())
 	if r := updateLoan(ctx, loanKey, loan); r != ter.TesSUCCESS {
 		return r
 	}
@@ -284,7 +281,7 @@ func (l *LoanManage) associateEntities(ctx *tx.ApplyContext, loanKey, brokerKey,
 	if berr != nil || b == nil {
 		return ter.TefBAD_LEDGER
 	}
-	associateBrokerAsset(b, integral, ctx.Rules())
+	associateBrokerAsset(b, asset, ctx.Rules())
 	if r := updateBroker(ctx, brokerKey, b); r != ter.TesSUCCESS {
 		return r
 	}
@@ -480,7 +477,7 @@ func (l *LoanManage) defaultLoanFixed(ctx *tx.ApplyContext, loanKey keylet.Keyle
 	}
 	b.DebtTotal = numStr(debtTotal.Sub(principal))
 	b.CoverAvailable = numStr(coverAvailable.Sub(covered))
-	associateBrokerAsset(b, assetIntegral(v.Asset), rules)
+	associateBrokerAsset(b, v.Asset, rules)
 	if r := updateBroker(ctx, brokerKey, b); r != ter.TesSUCCESS {
 		return r
 	}

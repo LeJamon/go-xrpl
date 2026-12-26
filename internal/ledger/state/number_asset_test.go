@@ -45,6 +45,34 @@ func TestRoundToAsset_IOU(t *testing.T) {
 	})
 }
 
+func TestRoundToDrops(t *testing.T) {
+	t.Parallel()
+	drops := func(mantissa int64, exponent int) XRPLNumber {
+		return NewXRPLNumberScaled(mantissa, exponent, MantissaScaleLarge, RoundToNearest)
+	}
+	maximum := int64(MaxNativeDrops)
+	for _, mode := range []RoundingMode{RoundToNearest, RoundTowardsZero, RoundDownward, RoundUpward} {
+		for _, value := range []XRPLNumber{
+			drops(0, 0), drops(4, -1), drops(25, -1), drops(75, -1), drops(1234567, -3), drops(maximum, 0), drops(maximum*10-15, -1),
+		} {
+			want := value.RoundToAssetScale(true, 0, mode)
+			require.Equal(t, want, value.RoundToDrops(mode), "%s under mode %v", value, mode)
+			require.Equal(t, want.Negate(), value.Negate().RoundToDrops(mode), "-%s under mode %v", value, mode)
+		}
+		for _, n := range []XRPLNumber{drops(maximum+1, 0), drops(maximum+1, 0).Negate()} {
+			require.PanicsWithValue(t, "Native currency amount out of range", func() { n.RoundToDrops(mode) })
+		}
+	}
+	require.Equal(t, drops(-3, 0), drops(-25, -1).RoundToDrops(RoundUpward))
+	require.Equal(t, drops(-2, 0), drops(-25, -1).RoundToDrops(RoundDownward))
+	for _, sign := range []int64{1, -1} {
+		above := drops(sign*(maximum*10+4), -1)
+		require.Equal(t, drops(sign*maximum, 0), above.RoundToDrops(RoundToNearest))
+		require.Equal(t, drops(sign*maximum, 0), above.RoundToDrops(RoundDownward))
+		require.PanicsWithValue(t, "Native currency amount out of range", func() { above.RoundToDrops(RoundUpward) })
+	}
+}
+
 func TestAssetExponent_Zero(t *testing.T) {
 	t.Parallel()
 	zero := NewXRPLNumberScaled(0, 0, MantissaScaleLarge, RoundToNearest)

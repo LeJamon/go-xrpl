@@ -23,8 +23,8 @@ func TestBrokerMinimumCover_AmendmentScale(t *testing.T) {
 	debt := lmath.Num(7, -3)
 	rate := uint32(33333)
 
-	postVaultScale := minimumBrokerCover(debt, rate, -6, false) // fixCleanup3_2_0 path
-	preDebtScale := brokerCoverRateAtScale(debt, rate, -9, false)
+	postVaultScale := minimumBrokerCover(debt, rate, -6, lmath.Asset{}) // fixCleanup3_2_0 path
+	preDebtScale := brokerCoverRateAtScale(debt, rate, -9, lmath.Asset{})
 	preRaw := brokerCoverRate(debt, rate)
 
 	if postVaultScale.Equal(preDebtScale) {
@@ -38,7 +38,7 @@ func TestBrokerMinimumCover_AmendmentScale(t *testing.T) {
 
 	// Integral assets round to whole units regardless of scale, so the fix is a
 	// no-op: 50% of 3 drops ceils to 2 in both eras.
-	postXRP := minimumBrokerCover(lmath.FromDrops(3), 50000, 0, true)
+	postXRP := minimumBrokerCover(lmath.FromDrops(3), 50000, 0, lmath.Asset{Integral: true, Native: true})
 	preXRP := brokerCoverRate(lmath.FromDrops(3), 50000)
 	if !postXRP.Equal(lmath.FromDrops(2)) {
 		t.Fatalf("integral post cover = %s, want 2", numStr(postXRP))
@@ -124,5 +124,24 @@ func TestCreditToPosteriorBrokerCoverScaleTruncatesIntegralAsset(t *testing.T) {
 		if got := creditToPosteriorBrokerCoverScale(v, b, lmath.Num(106, -1), nil); !got.Equal(lmath.FromDrops(10)) {
 			t.Errorf("broker cover credit for %+v = %s, want 10", asset, numStr(got))
 		}
+	}
+}
+
+func TestCreditToPosteriorBrokerCoverScaleFloorsTheExactSum(t *testing.T) {
+	asset := tx.Asset{Currency: "USD", Issuer: "r3KMm9e9mW6Y4J6Yv8qQ8F5wF7s6fP4eTQ"}
+	v := &vault.VaultLending{
+		VaultInfo: vault.VaultInfo{Asset: asset},
+		LEVersion: vault.VaultVersionFixedPrecision,
+		Scale:     6,
+	}
+	b := &loanBrokerData{CoverAvailable: "9e-6"}
+	raw := lmath.Num(12345678901234561, -6)
+	want := lmath.Num(1234567890123456, -5)
+	got := creditToPosteriorBrokerCoverScale(v, b, raw, nil)
+	if !got.Equal(want) {
+		t.Fatalf("creditToPosteriorBrokerCoverScale() = %s, want %s", numStr(got), numStr(want))
+	}
+	if got.Cmp(raw) > 0 {
+		t.Fatalf("credit %s exceeds raw %s", numStr(got), numStr(raw))
 	}
 }

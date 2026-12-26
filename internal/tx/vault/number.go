@@ -50,7 +50,8 @@ func amountToNumberForRules(a state.Amount, rules *amendment.Rules) (state.XRPLN
 }
 
 func associateVaultAsset(vd *vaultData, rules *amendment.Rules) error {
-	integral := vd.AssetIsMPT || isNativeAsset(vd.Asset)
+	native := vaultAssetOf(vd).IsNative()
+	integral := vd.AssetIsMPT || native
 	for _, field := range []*string{
 		&vd.AssetsTotal,
 		&vd.AssetsAvailable,
@@ -62,6 +63,9 @@ func associateVaultAsset(vd *vaultData, rules *amendment.Rules) error {
 		value, err := vaultNumberForRules(*field, rules)
 		if err != nil {
 			return err
+		}
+		if native {
+			value = value.RoundToDrops(state.RoundToNearest)
 		}
 		rounded, remove := state.AssociateAssetField(value, integral, true)
 		if remove {

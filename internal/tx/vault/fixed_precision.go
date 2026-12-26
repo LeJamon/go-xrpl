@@ -72,20 +72,23 @@ func vaultLiveScale(v *VaultLending, total state.XRPLNumber, rules *amendment.Ru
 			return baseScaleForAsset(v.Asset, v.Scale)
 		}
 	}
-	var prototype state.Amount
-	switch {
-	case v.Asset.IsMPT():
-		prototype = state.NewMPTAmountWithIssuanceID(0, v.Asset.Issuer, v.Asset.MPTIssuanceID)
-	case isNativeAsset(v.Asset):
-		prototype = state.NewXRPAmountFromInt(0)
-	default:
-		prototype = state.NewIssuedAmountFromValue(0, 0, v.Asset.Currency, v.Asset.Issuer)
-	}
+	prototype := vaultAssetPrototype(v.Asset)
 	exponent := tx.NumberContextForRules(rules).ToAmount(total, prototype, mode).Exponent()
 	if v.FixedPrecision() {
 		return max(baseScaleForAsset(v.Asset, v.Scale), exponent)
 	}
 	return exponent
+}
+
+func vaultAssetPrototype(asset tx.Asset) state.Amount {
+	switch {
+	case asset.IsMPT():
+		return state.NewMPTAmountWithIssuanceID(0, asset.Issuer, asset.MPTIssuanceID)
+	case isNativeAsset(asset):
+		return state.NewXRPAmountFromInt(0)
+	default:
+		return state.NewIssuedAmountFromValue(0, 0, asset.Currency, asset.Issuer)
+	}
 }
 
 func mustVaultNumber(value string, rules *amendment.Rules) state.XRPLNumber {
@@ -119,6 +122,33 @@ func posteriorScale(v *VaultLending, reference, delta state.XRPLNumber, rules *a
 	return vaultLiveScale(v, reference.Add(delta), rules)
 }
 
+// CreditToPosteriorScale rounds down the new IOU balance, then rounds
+// the difference down to 16 significant digits.
+func CreditToPosteriorScale(
+	v *VaultLending,
+	reference, raw state.XRPLNumber,
+	rules *amendment.Rules,
+) state.XRPLNumber {
+	if v == nil || !v.FixedPrecision() {
+		return raw
+	}
+	if isNativeAsset(v.Asset) {
+		return raw.RoundToDrops(state.RoundDownward)
+	}
+	if v.Asset.IsMPT() {
+		return raw.RoundToAssetScale(true, 0, state.RoundDownward)
+	}
+	sum := reference.AddRounded(raw, state.RoundDownward)
+	grid := vaultLiveScale(v, sum, rules)
+	flooredSum := sum.RoundToAssetScale(false, grid, state.RoundDownward)
+	credit := flooredSum.AddRounded(reference.Negate(), state.RoundDownward)
+	numbers := tx.NumberContextForRules(rules)
+	return numbers.FromAmount(
+		numbers.ToAmount(credit, vaultAssetPrototype(v.Asset), state.RoundDownward),
+		state.RoundToNearest,
+	)
+}
+
 // CreditToPosteriorVaultScale floors an inflow so the stored available balance
 // remains on the posterior asset grid. It returns an effective amount that may
 // be smaller than raw by a sub-ULP remainder.
@@ -126,14 +156,8 @@ func CreditToPosteriorVaultScale(v *VaultLending, raw state.XRPLNumber, rules *a
 	if v == nil || !v.FixedPrecision() {
 		return raw
 	}
-	if vaultAssetIntegral(v.Asset) {
-		return raw.RoundToAssetScale(true, 0, state.RoundDownward)
-	}
 	reference := mustVaultNumber(v.AssetsAvailable, rules)
-	post := reference.AddRounded(raw, state.RoundDownward)
-	grid := posteriorScale(v, reference, raw, rules)
-	floored := post.RoundToAssetScale(false, grid, state.RoundDownward)
-	return floored.Sub(reference)
+	return CreditToPosteriorScale(v, reference, raw, rules)
 }
 
 // RoundToPosteriorVaultScale rounds a vault cash amount at the scale selected
@@ -204,16 +228,11 @@ func IsOnVaultBaseGrid(v *VaultLending, value state.XRPLNumber, rules *amendment
 
 // IsOnAssetBaseGrid validates a value against an asset's 16-digit form and an
 // explicit decimal grid. It is shared by VaultCreate and existing-vault paths.
-func IsOnAssetBaseGrid(asset tx.Asset, value state.XRPLNumber, baseScale int) (ok bool) {
-	defer func() {
-		if recover() != nil {
-			ok = false
-		}
-	}()
-	if value.RoundToAsset(vaultAssetIntegral(asset)).Cmp(value) != 0 {
-		return false
-	}
-	return value.RoundToAssetScale(vaultAssetIntegral(asset), baseScale, state.RoundTowardsZero).Cmp(value) == 0
+func IsOnAssetBaseGrid(asset tx.Asset, value state.XRPLNumber, baseScale int) bool {
+	integral := vaultAssetIntegral(asset)
+	return IsRepresentable(asset, value) &&
+		value.RoundToAsset(integral).Cmp(value) == 0 &&
+		value.RoundToAssetScale(integral, baseScale, state.RoundTowardsZero).Cmp(value) == 0
 }
 
 func baseScaleForAsset(asset tx.Asset, scale uint8) int {
@@ -251,7 +270,17 @@ func UpdateVaultFixedBalances(
 	if err != nil || vd == nil || vd.LEVersion != VaultVersionFixedPrecision {
 		return ter.TefBAD_LEDGER
 	}
-	rules := ctx.Rules()
+	if result := adjustVaultFixedBalances(vd, cash, deployed, loss, yield, ctx.Rules()); result != ter.TesSUCCESS {
+		return result
+	}
+	return storeVaultBalances(ctx, vaultKey, vd)
+}
+
+func adjustVaultFixedBalances(
+	vd *vaultData,
+	cash, deployed, loss, yield state.XRPLNumber,
+	rules *amendment.Rules,
+) ter.Result {
 	integral := vd.AssetIsMPT || isNativeAsset(vd.Asset)
 	availableAfter := mustVaultNumber(vd.AssetsAvailable, rules).Add(cash).RoundToAsset(integral)
 	deployedAfter := mustVaultNumber(vd.AssetsDeployed, rules).Add(deployed)
@@ -275,15 +304,5 @@ func UpdateVaultFixedBalances(
 	vd.LossUnrealized = numberToString(lossAfter)
 	vd.YieldUnrealized = numberToString(yieldAfter)
 	vd.AssetsTotal = numberToString(fixedCachedTotal(availableAfter, deployedAfter, integral))
-	if err := associateVaultAsset(vd, rules); err != nil {
-		return ter.TefINTERNAL
-	}
-	data, err := serializeVaultForRules(vd, rules)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-	if err := ctx.View.Update(vaultKey, data); err != nil {
-		return ter.TefINTERNAL
-	}
 	return ter.TesSUCCESS
 }

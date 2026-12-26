@@ -806,6 +806,10 @@ func decodeMPTID(s string) ([24]byte, bool) {
 func sendAssetFromVault(ctx *tx.ApplyContext, vaultAccountID, dstID [20]byte, asset tx.Asset, assetsN state.XRPLNumber) ter.Result {
 	if isNativeAsset(asset) {
 		drops := uint64(assetsN.ToInt64WithMode(state.RoundTowardsZero))
+		// Writing the accounts back unchanged would count as a zero vault payment in ValidVault.
+		if drops == 0 {
+			return ter.TesSUCCESS
+		}
 		vaultAcct, err := tx.ReadAccountRoot(ctx.View, vaultAccountID)
 		if err != nil || vaultAcct == nil {
 			return ter.TefINTERNAL
