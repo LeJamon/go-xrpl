@@ -800,7 +800,7 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 		}
 	}
 
-	if r.peerDiverged(msg.PeerID) || r.needsNetworkLedger() {
+	if msg.PeerDiverged || r.needsNetworkLedger() {
 		return dispatch
 	}
 
@@ -982,11 +982,6 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 		)
 	}
 	return dispatch
-}
-
-func (r *Router) peerDiverged(peerID peermanagement.PeerID) bool {
-	view, ok := r.peerSessions.(peerTrackingView)
-	return ok && view.PeerTracking(peerID) == peermanagement.PeerTrackingDiverged
 }
 
 func (r *Router) needsNetworkLedger() bool {

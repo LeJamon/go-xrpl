@@ -66,7 +66,6 @@ var _ interface {
 	peerSessionView
 	peerCountView
 	peerLedgerHintView
-	peerTrackingView
 	peerBootstrapAcknowledger
 	peerLister
 } = (*peermanagement.Overlay)(nil)
@@ -79,10 +78,6 @@ const networkPeerQuorum = 1
 
 type peerLedgerHintView interface {
 	PeerClosedLedger(peermanagement.PeerID) ([32]byte, bool)
-}
-
-type peerTrackingView interface {
-	PeerTracking(peermanagement.PeerID) peermanagement.PeerTracking
 }
 
 // FastSyncMetrics is a bounded snapshot of finality and recovery outcomes.

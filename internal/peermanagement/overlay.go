@@ -551,15 +551,6 @@ func (o *Overlay) PeerClosedLedger(peerID PeerID) ([32]byte, bool) {
 	return peer.ClosedLedger()
 }
 
-// PeerTracking reports how the peer's ledger compares with the validated chain.
-func (o *Overlay) PeerTracking(peerID PeerID) PeerTracking {
-	peer, ok := o.getPeer(peerID)
-	if !ok {
-		return PeerTrackingUnknown
-	}
-	return peer.Tracking()
-}
-
 // PeerLedgerAvailability returns the peer's ledger advertisement and retained range.
 func (o *Overlay) PeerLedgerAvailability(peerID PeerID, hash [32]byte, seq uint32) (has bool, first, last uint32) {
 	peer, ok := o.getPeer(peerID)

@@ -277,6 +277,7 @@ type peerIntake struct {
 	acquisitionEvents      chan<- Event
 	manifestMessages       chan<- *InboundMessage
 	manifestEnqueue        func(*InboundMessage) bool
+	prepareStatus          func(*Peer, []byte) *message.StatusChange
 	inboundReadBudget      *readBudget
 	manifestSpoolDir       string
 	// Zero means DefaultMaxManifestPayload.
@@ -350,6 +351,16 @@ func inboundFrameReservation(header message.Header) int64 {
 func (p *Peer) dispatchEvent(evt Event) bool {
 	if evt.Type == EventMessageReceived {
 		evt.ReceivedAt = time.Now()
+		// Status and transaction frames take different queues after dispatch.
+		// Apply status and capture tracking while still in wire order.
+		switch evt.MessageType {
+		case message.TypeStatusChange:
+			if p.prepareStatus != nil {
+				evt.decodedStatus = p.prepareStatus(p, evt.Payload)
+			}
+		case message.TypeTransaction, message.TypeTransactions:
+			evt.peerDiverged = p.Tracking() == PeerTrackingDiverged
+		}
 		switch describeMessage(evt.MessageType).lane {
 		case laneManifests:
 			if evt.charge == nil {

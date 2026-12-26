@@ -1,6 +1,7 @@
 package peermanagement
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -72,8 +73,56 @@ func TestOverlay_CheckTrackingUsesAdvertisedLastSequence(t *testing.T) {
 	assert.Equal(t, PeerTrackingConverged, near.Tracking())
 	assert.Equal(t, PeerTrackingDiverged, far.Tracking())
 	assert.Equal(t, PeerTrackingUnknown, unknown.Tracking())
-	assert.Equal(t, PeerTrackingDiverged, o.PeerTracking(2))
-	assert.Equal(t, PeerTrackingUnknown, o.PeerTracking(4), "peer not connected")
+}
+
+func TestTransactionTrackingFollowsWireOrder(t *testing.T) {
+	p := newTrackingPeer(t)
+	o := newTestOverlayWithPeers(map[PeerID]*Peer{p.ID(): p})
+	o.cfg.EnableTxReduceRelay = true
+	o.events = make(chan Event, 4)
+	o.consensusControlEvents = make(chan Event, 2)
+	o.txMessages = make(chan *InboundMessage, 4)
+	o.validLedgerProvider = func() (uint32, time.Duration, bool) { return 5000, time.Second, true }
+	p.peerIntake = o.peerIntake()
+	p.capabilities = NewPeerCapabilities()
+	p.capabilities.Features.Enable(FeatureTxReduceRelay)
+	var published []string
+	o.SetPeerStatusPublisher(func(u PeerStatusUpdate) { published = append(published, u.LedgerHash) })
+
+	send := func(m message.Message) {
+		t.Helper()
+		payload, err := message.Encode(m)
+		require.NoError(t, err)
+		require.True(t, p.dispatchEvent(Event{
+			Type: EventMessageReceived, PeerID: p.ID(), MessageType: m.Type(), Payload: payload,
+		}))
+	}
+	tx := message.Transaction{RawTransaction: []byte{1}, Status: message.TxStatusCurrent}
+	for i, seq := range []uint32{4500, 5000} {
+		hash := make([]byte, 32)
+		hash[0] = byte(i + 1)
+		send(&message.StatusChange{LedgerSeq: seq, LedgerHash: hash})
+		send(&tx)
+		send(&message.Transactions{Transactions: []message.Transaction{tx}})
+	}
+
+	// Drain transactions before either status reaches the control worker.
+	require.Len(t, o.consensusControlEvents, 2)
+	require.Len(t, o.events, 4)
+	for range 4 {
+		o.onMessageReceived(<-o.events)
+	}
+	require.Len(t, o.txMessages, 4)
+	for _, diverged := range []bool{true, true, false, false} {
+		msg := <-o.txMessages
+		assert.Equal(t, diverged, msg.PeerDiverged)
+		require.NoError(t, msg.Close())
+	}
+	for range 2 {
+		o.handleStatusChange(<-o.consensusControlEvents)
+		assert.Equal(t, PeerTrackingConverged, p.Tracking())
+	}
+	assert.Equal(t, []string{"01" + strings.Repeat("0", 62), "02" + strings.Repeat("0", 62)}, published)
 }
 
 func TestOverlay_handleStatusChange_UpdatesTracking(t *testing.T) {

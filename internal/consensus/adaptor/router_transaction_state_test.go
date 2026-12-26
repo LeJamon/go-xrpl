@@ -7,24 +7,12 @@ import (
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-type trackingPeerSessions map[peermanagement.PeerID]peermanagement.PeerTracking
-
-func (s trackingPeerSessions) IsPeerConnected(id peermanagement.PeerID) bool {
-	_, ok := s[id]
-	return ok
-}
-
-func (s trackingPeerSessions) PeerTracking(id peermanagement.PeerID) peermanagement.PeerTracking {
-	return s[id]
-}
 
 func withNetworkStartup() fixtureOption {
 	return withServiceConfig(func(c *service.Config) {
@@ -39,15 +27,14 @@ func statePaymentBlob(t *testing.T) []byte {
 }
 
 func TestPeerTransactionFromDivergedPeerIsIgnored(t *testing.T) {
-	f := newRouterFixture(t, withEngine(&mockEngine{}), withPeerSessions(trackingPeerSessions{
-		7: peermanagement.PeerTrackingDiverged,
-		8: peermanagement.PeerTrackingConverged,
-		9: peermanagement.PeerTrackingUnknown,
-	}))
+	f := newRouterFixture(t, withEngine(&mockEngine{}))
 	blob := statePaymentBlob(t)
 
-	assert.Zero(t, f.router.handleTransaction(routerIngressMessage(blob, 7)))
-	assert.Zero(t, f.router.handleTransaction(routerIngressMessage([]byte{1}, 7)), "malformed blob")
+	for _, raw := range [][]byte{blob, {1}} {
+		msg := routerIngressMessage(raw, 7)
+		msg.PeerDiverged = true
+		assert.Zero(t, f.router.handleTransaction(msg))
+	}
 	assert.Zero(t, f.router.TransactionIngressMetrics().ParseWork)
 
 	assert.True(t, f.router.handleTransaction(routerIngressMessage(blob, 8)).relayed)

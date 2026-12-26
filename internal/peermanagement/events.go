@@ -194,6 +194,8 @@ type Event struct {
 	Payload []byte
 
 	decodedEndpoints *message.Endpoints
+	decodedStatus    *message.StatusChange
+	peerDiverged     bool
 	manifestCount    int
 
 	// ManifestFrame carries an oversized manifest payload spooled to disk.
@@ -242,6 +244,7 @@ func (e *Event) release() {
 func (e *Event) inboundMessage() *InboundMessage {
 	msg := &InboundMessage{
 		PeerID:        e.PeerID,
+		PeerDiverged:  e.peerDiverged,
 		Type:          e.MessageType,
 		Payload:       e.Payload,
 		ManifestFrame: e.ManifestFrame,
@@ -267,6 +270,7 @@ func (e *Event) selectCharge(fee resource.Charge, chargeContext string) bool {
 func (e *Event) retainedInboundMessage() *InboundMessage {
 	return &InboundMessage{
 		PeerID:        e.PeerID,
+		PeerDiverged:  e.peerDiverged,
 		Type:          e.MessageType,
 		Payload:       e.Payload,
 		ManifestFrame: e.ManifestFrame,
@@ -282,6 +286,10 @@ func (e *Event) retainedInboundMessage() *InboundMessage {
 type InboundMessage struct {
 	// PeerID identifies the sender.
 	PeerID PeerID
+
+	// PeerDiverged records the sender's tracking state when a transaction
+	// or batch arrived, before a later status change can affect it.
+	PeerDiverged bool
 
 	// Type is the message type.
 	Type message.MessageType

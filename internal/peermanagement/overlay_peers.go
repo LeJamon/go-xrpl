@@ -867,6 +867,7 @@ func (o *Overlay) peerIntake() peerIntake {
 		acquisitionEvents:      o.acquisitionEvents,
 		manifestMessages:       o.manifestMessages,
 		manifestEnqueue:        o.enqueueManifest,
+		prepareStatus:          o.prepareStatusChange,
 		inboundReadBudget:      o.inboundReadBudget,
 		manifestSpoolDir:       o.manifestSpoolDir,
 		manifestPayloadLimit:   o.cfg.MaxManifestPayload,
