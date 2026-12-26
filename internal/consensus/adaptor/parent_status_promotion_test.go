@@ -37,17 +37,27 @@ func TestOnConsensusReached_PeersStillOnParent(t *testing.T) {
 }
 
 func TestOnConsensusReached_SilentPeerIsNotCountedInLaterRounds(t *testing.T) {
-	a := newTestAdaptor(t)
+	f := newRouterFixture(t, withEngine(&mockEngine{}))
+	a := f.adaptor
 	a.SetOperatingMode(consensus.OpModeFull)
-	first := stubLedger{id: consensus.LedgerID{0xAA}, seq: 3, parentID: consensus.LedgerID{0x99}, closeTime: a.Now()}
-	second := stubLedger{id: consensus.LedgerID{0xAB}, seq: 4, parentID: first.id, closeTime: a.Now()}
-	a.UpdatePeerLCL(1, first.parentID)
+	parent := f.svc.GetClosedLedger()
+	first := stubLedger{id: consensus.LedgerID{0xAA}, seq: parent.Sequence() + 1, parentID: parent.Hash(), closeTime: a.Now()}
+	second := stubLedger{id: consensus.LedgerID{0xAB}, seq: first.seq + 1, parentID: first.id, closeTime: a.Now()}
+	f.router.handleStatusChange(statusChangeMessage(t, 1, parent.Sequence(), parent.Hash()))
+	require.Equal(t, []consensus.LedgerID{first.parentID}, a.PeerReportedLedgers())
 
 	a.OnConsensusReached(first, nil, 0)
+	require.Empty(t, a.PeerReportedLedgers())
 	a.SetOperatingMode(consensus.OpModeConnected)
 	a.OnConsensusReached(second, nil, 0)
-
 	require.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
+
+	other := consensus.LedgerID{0xBB}
+	f.router.handleStatusChange(statusChangeMessage(t, 1, first.seq, other))
+	require.Equal(t, []consensus.LedgerID{other}, a.PeerReportedLedgers())
+	a.SetOperatingMode(consensus.OpModeConnected)
+	a.OnConsensusReached(stubLedger{id: consensus.LedgerID{0xAC}, seq: second.seq + 1, parentID: second.id, closeTime: a.Now()}, nil, 0)
+	require.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
 }
 
 func TestOnConsensusReached_TrustedValidationsStillOnParent(t *testing.T) {
