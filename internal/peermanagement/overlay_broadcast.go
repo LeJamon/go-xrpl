@@ -215,6 +215,12 @@ func (o *Overlay) broadcastExceptSet(excluded map[PeerID]bool, msg []byte, prior
 		}
 		return o.Broadcast(msg)
 	}
+	return o.sendExceptSet(excluded, func(peer *Peer) error {
+		return sendPeer(peer, msg, priority)
+	})
+}
+
+func (o *Overlay) sendExceptSet(excluded map[PeerID]bool, send func(*Peer) error) error {
 	peers := o.connectedPeers()
 	connected, eligible := 0, 0
 	for _, target := range peers {
@@ -232,7 +238,7 @@ func (o *Overlay) broadcastExceptSet(excluded map[PeerID]bool, msg []byte, prior
 		if !ignoreExclusion && excluded[target.id] {
 			continue
 		}
-		result.record(sendPeer(target.peer, msg, priority))
+		result.record(send(target.peer))
 	}
 	err := result.err()
 	o.logFanoutFailure(err)

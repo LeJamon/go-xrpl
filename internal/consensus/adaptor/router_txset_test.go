@@ -114,9 +114,6 @@ func TestTxSetIngress_DispatchRoutesCandidateSets(t *testing.T) {
 // falls silent mid-acquire, maintenanceTick's tx-set Tick is the only thing
 // that re-drives the request — mirroring rippled's
 // TransactionAcquire::onTimer.
-//
-// When inbound responses stop, the timer re-requests the still-missing nodes
-// on each tick while the acquire is incomplete.
 func TestTxSetAcquire_TimerRetriggersWhenInboundQuiet(t *testing.T) {
 	f := newRouterFixture(t, withEngine(&mockEngine{}))
 	ld, txSetID := rootOnlyTxSetLedgerData(t, 8)
@@ -126,11 +123,13 @@ func TestTxSetAcquire_TimerRetriggersWhenInboundQuiet(t *testing.T) {
 	withRetryKnobs(f.router.txSetAcquirer, 0, 20, 3, func() {
 		// First inbound response: creates the acquire (root only → incomplete)
 		// and issues the inbound missing-nodes request.
-		f.router.txSetAcquirer.HandleData(ld, 4)
+		f.router.txSetAcquirer.HandleData(ld, 4, true)
 		firstN := len(txSetNodeRequests(f.net))
 		require.GreaterOrEqual(t, firstN, 1, "inbound path issues the first missing-nodes request")
 
-		// Peer goes silent. The timer must re-request without any new inbound.
+		f.router.maintenanceTick()
+		require.Len(t, txSetNodeRequests(f.net), firstN, "the first tick observes progress")
+
 		f.router.maintenanceTick()
 		require.Greater(t, len(txSetNodeRequests(f.net)), firstN,
 			"timer must re-request missing nodes when inbound responses stop (issue #724)")

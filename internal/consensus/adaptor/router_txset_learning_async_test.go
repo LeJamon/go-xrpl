@@ -119,7 +119,7 @@ func TestTxSetLearningSaturationPreservesConsensusSet(t *testing.T) {
 	var setID consensus.TxSetID
 	copy(setID[:], data.LedgerHash)
 	r.txSetAcquirer.StillNeeded(setID)
-	r.txSetAcquirer.HandleData(data, 7)
+	r.txSetAcquirer.HandleData(data, 7, true)
 	require.Equal(t, uint64(1), r.DroppedTxJobs())
 	require.Len(t, r.txSetLearnJobs, 1, "learning must remain bounded")
 	require.Equal(t, []consensus.TxSetID{setID}, engine.txSets)

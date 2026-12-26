@@ -43,6 +43,7 @@ type routerLedgers interface {
 	GetLedgerBySequenceContext(ctx context.Context, seq uint32) (*ledger.Ledger, error)
 	GetValidatedLedgerIndex() uint32
 	GetValidatedLedgerAge() time.Duration
+	NeedsInitialSync() bool
 	PrewarmSignaturesContext(ctx context.Context, blobs [][]byte)
 	SetReplayHooks(hooks service.ReplayHooks)
 }

@@ -388,37 +388,26 @@ func (o *Overlay) dispatchProofPathRequest(evt Event) {
 		})
 }
 
-func (o *Overlay) handleStatusChange(evt Event) {
-	decoded, err := message.Decode(message.TypeStatusChange, evt.Payload)
+func (o *Overlay) prepareStatusChange(peer *Peer, payload []byte) *message.StatusChange {
+	decoded, err := message.Decode(message.TypeStatusChange, payload)
 	if err != nil {
-		slog.Debug("StatusChange decode failed", "t", "Overlay", "peer", evt.PeerID, "err", err)
-		return
+		slog.Debug("StatusChange decode failed", "t", "Overlay", "peer", peer.id, "err", err)
+		return nil
 	}
 	sc, ok := decoded.(*message.StatusChange)
 	if !ok {
-		return
-	}
-	peer, exists := o.getPeer(evt.PeerID)
-	if !exists {
-		return
+		return nil
 	}
 	if !sc.HasNetworkTime() {
 		sc.NetworkTime = uint64(protocol.RippleSeconds(time.Now()))
 		sc.NetworkTimeSet = true
 	}
 
-	effectiveStatus := peer.applyStatusChange(sc)
-
-	// lostSync returns before either the tracking check or the
-	// publish runs, so a lostSync update never surfaces as a
-	// peer_status WebSocket event.
+	peer.applyStatusChange(sc)
 	if sc.HasNewEvent() && sc.NewEvent == message.NodeEventLostSync {
-		return
+		return sc
 	}
 
-	// The tracking check is gated on a fresh (<2 min) validated
-	// ledger. The gate must NOT short-circuit the publish below,
-	// which runs unconditionally for non-lostSync messages.
 	if sc.HasLedgerSeq() {
 		if provider := o.validLedgerProvider; provider != nil {
 			if validSeq, age, ok := provider(); ok && validSeq != 0 && age < 2*time.Minute {
@@ -427,17 +416,28 @@ func (o *Overlay) handleStatusChange(evt Event) {
 		}
 	}
 
-	// Publish to peer_status subscribers.
+	return sc
+}
+
+func (o *Overlay) handleStatusChange(evt Event) {
+	peer, exists := o.getPeer(evt.PeerID)
+	if !exists {
+		return
+	}
+	sc := evt.decodedStatus
+	if sc == nil {
+		sc = o.prepareStatusChange(peer, evt.Payload)
+	}
+	if sc == nil || (sc.HasNewEvent() && sc.NewEvent == message.NodeEventLostSync) {
+		return
+	}
+
 	if pub := o.peerStatusPublisherSnapshot(); pub != nil {
-		// Emit ledger_hash whenever the wire carried the field,
-		// sourcing the value from the peer's post-apply closed-ledger
-		// state. When the wire bytes were malformed, applyStatusChange
-		// clears that storage and the all-zeros 64-char hex string is
-		// emitted.
+		// A later status may already have replaced the peer's closed ledger.
 		var ledgerHash string
 		if sc.HasLedgerHash() {
-			if h, ok := peer.ClosedLedger(); ok {
-				ledgerHash = protocol.UpperHex(h[:])
+			if len(sc.LedgerHash) == 32 {
+				ledgerHash = protocol.UpperHex(sc.LedgerHash)
 			} else {
 				ledgerHash = strings.Repeat("0", 64)
 			}
@@ -457,7 +457,7 @@ func (o *Overlay) handleStatusChange(evt Event) {
 		}
 		var status, action string
 		if sc.HasNewStatus() {
-			status = peerStatusUpperName(effectiveStatus)
+			status = peerStatusUpperName(sc.NewStatus)
 		}
 		if sc.HasNewEvent() {
 			action = peerStatusActionName(sc.NewEvent)

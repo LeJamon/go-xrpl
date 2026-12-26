@@ -197,7 +197,8 @@ func (c *catchupReplayCoordinator) armHistoryBackfill() {
 			c.discardHistoryAcquisition(candidate, "newer_history_target")
 		}
 	}
-	if c.registry.CountReason(inbound.ReasonHistory) >= 1 || c.registry.isAcquiring(target.hash) {
+	if c.registry.CountReason(inbound.ReasonHistory) >= 1 || c.registry.isAcquiring(target.hash) ||
+		c.admission.catchupRetryBlocked(target.hash, time.Now()) {
 		return
 	}
 	peer, ok := c.admission.resolveAcquisitionPeer(target.seq, target.hash, target.peerID)
