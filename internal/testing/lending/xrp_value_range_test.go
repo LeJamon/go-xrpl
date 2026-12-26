@@ -2,6 +2,7 @@ package lending_test
 
 import (
 	"math"
+	"strconv"
 	"testing"
 
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
@@ -77,6 +78,43 @@ func TestVaultDepositAssetsTotalAboveXRPMaximum(t *testing.T) {
 	requireExceptionWithoutWrites(t, f.env, func() jtx.TxResult {
 		return f.env.Submit(vault.NewVaultDeposit(f.owner.Address, f.vaultID, tx.NewXRPAmount(deposit)))
 	})
+}
+
+func TestVaultDepositXRPShortfallBeforeTotalOverflow(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		open bool
+		want ter.Result
+	}{
+		{"open", true, ter.TelFAILED_PROCESSING},
+		{"closed", false, ter.TecFAILED_PROCESSING},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newXRPVaultFixture(t, vaultVersionLegacy, nil, 6_000_000_000_000_000)
+			jtx.RequireTxSuccess(t, f.submitLoan("1600000000000000", withThirtyYearsInterest))
+			const amount = 47_000_000_000_000_000
+			holder := f.holders[0]
+			f.env.Pay(holder, amount)
+			balance, sequence := f.env.Balance(holder), f.env.Seq(holder)
+			before := f.vault()
+
+			// Leave less than the deposit even after rounding it down to whole shares.
+			fee := balance - amount + 1_000
+			deposit := vault.NewVaultDeposit(holder.Address, f.vaultID, tx.NewXRPAmount(amount))
+			deposit.Common.Fee = strconv.FormatUint(fee, 10)
+			f.env.SetOpenLedger(tc.open)
+			result := f.env.Submit(deposit)
+			require.Equal(t, tc.want.String(), result.Code)
+			require.Equal(t, !tc.open, result.Applied)
+			if !tc.open {
+				balance -= fee
+				sequence++
+			}
+			require.Equal(t, balance, f.env.Balance(holder))
+			require.Equal(t, sequence, f.env.Seq(holder))
+			require.Equal(t, before, f.vault())
+		})
+	}
 }
 
 func TestLoanPayLateInterestAboveXRPMaximum(t *testing.T) {

@@ -364,22 +364,7 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	}
 
-	// Update the vault totals.
 	newTotal := assetsTotalN.Add(assetsDepositedN)
-	availN, _ := vaultNumberForRules(vd.AssetsAvailable, rules)
-	if !vinfo.FixedPrecision() {
-		vd.AssetsTotal = numberToString(newTotal)
-		vd.AssetsAvailable = numberToString(availN.Add(assetsDepositedN))
-	}
-
-	// Enforce the maximum after the increment.
-	if vd.AssetsMaximum != "" {
-		maxN, _ := vaultNumberForRules(vd.AssetsMaximum, rules)
-		if maxN.Signum() != 0 && newTotal.Cmp(maxN) > 0 {
-			return ter.TecLIMIT_EXCEEDED
-		}
-	}
-
 	if vinfo.FixedPrecision() {
 		if result = CheckOptionalVaultInflow(vinfo, assetsDepositedN, rules); result != ter.TesSUCCESS {
 			return result
@@ -387,16 +372,11 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) ter.Result {
 		if result = UpdateVaultFixedBalances(ctx, vaultKey, assetsDepositedN, zeroNumberForRules(rules), zeroNumberForRules(rules), zeroNumberForRules(rules)); result != ter.TesSUCCESS {
 			return result
 		}
-	} else {
-		if err := associateVaultAsset(vd, rules); err != nil {
-			return ter.TefINTERNAL
-		}
-		newVault, serr := serializeVaultForRules(vd, rules)
-		if serr != nil {
-			return ter.TefINTERNAL
-		}
-		if uerr := ctx.View.Update(vaultKey, newVault); uerr != nil {
-			return ter.TefINTERNAL
+	}
+	if vd.AssetsMaximum != "" {
+		maxN, _ := vaultNumberForRules(vd.AssetsMaximum, rules)
+		if maxN.Signum() != 0 && newTotal.Cmp(maxN) > 0 {
+			return ter.TecLIMIT_EXCEEDED
 		}
 	}
 
@@ -416,5 +396,20 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) ter.Result {
 		return res
 	}
 
+	if !vinfo.FixedPrecision() {
+		availN, _ := vaultNumberForRules(vd.AssetsAvailable, rules)
+		vd.AssetsTotal = numberToString(newTotal)
+		vd.AssetsAvailable = numberToString(availN.Add(assetsDepositedN))
+		if err := associateVaultAsset(vd, rules); err != nil {
+			return ter.TefINTERNAL
+		}
+		newVault, err := serializeVaultForRules(vd, rules)
+		if err != nil {
+			return ter.TefINTERNAL
+		}
+		if err := ctx.View.Update(vaultKey, newVault); err != nil {
+			return ter.TefINTERNAL
+		}
+	}
 	return ter.TesSUCCESS
 }
