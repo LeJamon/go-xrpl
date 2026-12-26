@@ -339,6 +339,18 @@ func (l *LoanSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	loanSeq := b.LoanSequence
 	loanKey := keylet.Loan(brokerID, loanSeq)
 
+	if vinfo.FixedPrecision() {
+		if r := vault.UpdateVaultFixedBalances(ctx, vaultKey, principal.Negate(), newDebtDelta, lmath.NumScaled(0, 0, lendingNumberScale(ctx.Rules())), loanState.InterestDue); r != ter.TesSUCCESS {
+			return r
+		}
+	}
+	adjustBrokerDebtTotalForVault(b, vinfo, newDebtDelta, vaultScale, ctx.Rules())
+	b.OwnerCount++
+	b.LoanSequence++
+	if b.LoanSequence == 0 {
+		return ter.TecMAX_SEQUENCE_REACHED
+	}
+
 	brokerDir, err := state.DirInsertOwner(ctx.View, b.Account, loanKey.Key)
 	if err != nil {
 		return ter.TecDIR_FULL
@@ -385,13 +397,8 @@ func (l *LoanSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	if l.GetFlags()&TfLoanOverpayment != 0 {
 		loan.Flags |= LsfLoanOverpayment
 	}
-	associateLoanAsset(loan, asset, ctx.Rules())
 
-	if vinfo.FixedPrecision() {
-		if r := vault.UpdateVaultFixedBalances(ctx, vaultKey, principal.Negate(), newDebtDelta, lmath.NumScaled(0, 0, lendingNumberScale(ctx.Rules())), loanState.InterestDue); r != ter.TesSUCCESS {
-			return r
-		}
-	} else {
+	if !vinfo.FixedPrecision() {
 		newAvailable := vaultAvailable.Sub(principal)
 		newTotal := vaultTotal.Add(accountingDeltas.assetsTotal)
 		if r := vault.UpdateVaultTotals(ctx, vaultKey, numStr(newTotal), numStr(newAvailable), vinfo.LossUnrealized); r != ter.TesSUCCESS {
@@ -399,18 +406,8 @@ func (l *LoanSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	}
 
-	// Broker: grow debt, count the loan, advance the loan sequence.
-	if vinfo.FixedPrecision() {
-		b.DebtTotal = numStr(number(b.DebtTotal).Add(newDebtDelta))
-	} else {
-		b.DebtTotal = numStr(lmath.AdjustImprecise(mAsset, number(b.DebtTotal), newDebtDelta, vaultScale))
-	}
-	b.OwnerCount++
-	b.LoanSequence++
-	if b.LoanSequence == 0 {
-		return ter.TecMAX_SEQUENCE_REACHED
-	}
 	associateBrokerAsset(b, asset, ctx.Rules())
+	associateLoanAsset(loan, asset, ctx.Rules())
 	if r := updateBroker(ctx, brokerKey, b); r != ter.TesSUCCESS {
 		return r
 	}
