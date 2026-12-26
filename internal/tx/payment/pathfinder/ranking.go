@@ -69,7 +69,7 @@ func (pf *Pathfinder) rankMinAmount(maxPaths int) tx.Amount {
 	if value, ok := pf.dstAmount.MPTRaw(); ok {
 		return ctx.ToAmount(ctx.Int(value).Div(ctx.Int(divisor)), pf.dstAmount, state.RoundToNearest)
 	}
-	return ctx.DivideByInt(pf.dstAmount, divisor)
+	return ctx.DivideByInt(pf.dstAmount, divisor, state.RoundToNearest)
 }
 
 // rankPaths evaluates each path and builds the ranked list.

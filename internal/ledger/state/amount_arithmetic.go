@@ -505,7 +505,7 @@ func pow10Big(n int) *big.Int {
 // result: it forms the quotient muldiv(numMantissa, 10^17, denMantissa) + 5 at
 // exponent numExp-denExp-17, then lets the standard IOU canonicalization round
 // it back into [10^15, 10^16). That canonicalization is switchover-gated —
-// round-to-nearest-ties-to-even when fixUniversalNumber is enabled (the mainnet
+// rounding under mode when fixUniversalNumber is enabled (the mainnet
 // regime), truncation otherwise — so GetRate and Amount.Div share one rounding
 // rule instead of each hard-coding a different one.
 //
@@ -520,13 +520,14 @@ func divideIOUWithNumberContext(
 	negative bool,
 	currency, issuer string,
 	ctx NumberContext,
+	mode RoundingMode,
 ) Amount {
 	mantissa, exponent := divideIOUComponents(numMantissa, numExp, denMantissa, denExp, ctx.MPTokensV2Enabled())
 	signedMantissa := int64(mantissa)
 	if negative {
 		signedMantissa = -signedMantissa
 	}
-	return ctx.IssuedAmount(signedMantissa, exponent, currency, issuer, RoundToNearest)
+	return ctx.IssuedAmount(signedMantissa, exponent, currency, issuer, mode)
 }
 
 func divideIOUComponents(numMantissa uint64, numExp int, denMantissa uint64, denExp int, dropDigit bool) (uint64, int) {
@@ -546,48 +547,47 @@ func divideIOUComponents(numMantissa uint64, numExp int, denMantissa uint64, den
 	return quotient + 5, offset
 }
 
-// DivideByInt divides an amount by an integer using the active Number scale.
-func (c NumberContext) DivideByInt(amount Amount, divisor int64) Amount {
+// DivideByInt uses the requested rounding mode except for MPTs under
+// MPTokensV2, which always round to nearest with ties to even.
+func (c NumberContext) DivideByInt(amount Amount, divisor int64, mode RoundingMode) Amount {
 	if divisor == 0 {
 		panic("division by zero")
 	}
 	if amount.IsZero() {
 		return amount
 	}
+	if c.MPTokensV2Enabled() && (amount.IsMPT() || amount.mptRaw != nil) {
+		quotient := c.FromAmount(amount, RoundToNearest).Div(
+			c.FromInt(divisor, RoundToNearest),
+		)
+		return c.ToAmount(quotient, amount, RoundToNearest)
+	}
 	if amount.isIntegral() {
-		// Integral assets use the same +5 muldiv nudge as rippled's divide,
-		// which makes a half-unit probe useful. Build the intermediate as a
-		// big.Int so a large MPT numerator cannot overflow uint64 before it is
-		// normalized into Number's mantissa range.
 		num, numExp := rateMantissa(amount)
 		den, denExp := rateMantissa(NewXRPAmountFromInt(divisor))
-		q := new(big.Int).Mul(new(big.Int).SetUint64(num), tenTo17)
-		q.Quo(q, new(big.Int).SetUint64(den))
-		exponent := numExp - denExp - 17
-		if c.MPTokensV2Enabled() && q.Cmp(big.NewInt(int64(maxInt64Value-5))) > 0 {
-			q.Quo(q, big.NewInt(10))
-			exponent++
-		}
-		q.Add(q, big.NewInt(5))
+		quotient, exponent := divideIOUComponents(
+			num,
+			numExp,
+			den,
+			denExp,
+			c.MPTokensV2Enabled(),
+		)
 		if exponent <= -20 {
-			return c.ToAmount(c.Int(0), amount, RoundToNearest)
+			return c.ToAmount(c.Int(0), amount, mode)
 		}
 		negative := amount.IsNegative() != (divisor < 0)
-		if q.IsUint64() {
-			n := XRPLNumber{
-				negative: negative,
-				mantissa: q.Uint64(),
-				exponent: exponent,
-				scale:    c.Scale(),
-			}
-			return c.ToAmount(n, amount, RoundToNearest)
+		n := XRPLNumber{
+			negative: negative,
+			mantissa: quotient,
+			exponent: exponent,
+			scale:    c.Scale(),
 		}
-		return c.ToAmount(normalizeFromBig(negative, q, exponent, c.Scale(), RoundToNearest), amount, RoundToNearest)
+		return c.ToAmount(n, amount, mode)
 	}
 	num, numExp := rateMantissa(amount)
 	den, denExp := rateMantissa(NewXRPAmountFromInt(divisor))
 	negative := amount.IsNegative() != (divisor < 0)
-	return divideIOUWithNumberContext(num, numExp, den, denExp, negative, amount.Currency, amount.Issuer, c)
+	return divideIOUWithNumberContext(num, numExp, den, denExp, negative, amount.Currency, amount.Issuer, c, mode)
 }
 
 // divideNoIssueNumber is the Number path of divide(num, den, noIssue()) for an
@@ -623,6 +623,7 @@ func DivideNoIssueWithNumberContext(num, den Amount, ctx NumberContext) Amount {
 		"",
 		"",
 		NewNumberContext(MantissaScaleLarge, true).WithMPTokensV2(ctx.MPTokensV2Enabled()),
+		RoundToNearest,
 	)
 }
 

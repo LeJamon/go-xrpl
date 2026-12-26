@@ -161,6 +161,7 @@ func GetRateWithNumberContext(
 		"",
 		"",
 		ctx,
+		RoundToNearest,
 	)
 	if r.IsZero() {
 		return 0
