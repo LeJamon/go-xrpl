@@ -8,6 +8,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestEngine_PreferredChildWhileAncestryLoads(t *testing.T) {
+	base := newMockAdaptor()
+	parent := base.lastLCL
+	child := &mockLedger{id: consensus.LedgerID{2}, seq: parent.Seq() + 1, parentID: parent.ID()}
+	node := consensus.NodeID{3}
+	tracker := NewValidationTracker(1)
+	tracker.SetNow(base.Now)
+	tracker.SetTrustedAndQuorum([]consensus.NodeID{node}, 1)
+	tracker.setLedgerAncestryProvider(newMapAncestryProvider())
+	require.True(t, tracker.Add(makeTrustedValidation(node, child.ID(), child.Seq(), base.Now())))
+
+	engine := NewEngine(base, DefaultConfig())
+	engine.validationTracker = tracker
+	engine.prevLedger = parent
+	require.Equal(t, child.ID(), engine.getNetworkLedger())
+	base.ledgers[child.ID()] = child
+	require.Equal(t, parent.ID(), engine.getNetworkLedger())
+}
+
 func TestEngine_PreferredLedgerKnownOnlyAsAncestor(t *testing.T) {
 	for _, tt := range []struct {
 		name string
