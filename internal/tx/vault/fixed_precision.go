@@ -72,20 +72,23 @@ func vaultLiveScale(v *VaultLending, total state.XRPLNumber, rules *amendment.Ru
 			return baseScaleForAsset(v.Asset, v.Scale)
 		}
 	}
-	var prototype state.Amount
-	switch {
-	case v.Asset.IsMPT():
-		prototype = state.NewMPTAmountWithIssuanceID(0, v.Asset.Issuer, v.Asset.MPTIssuanceID)
-	case isNativeAsset(v.Asset):
-		prototype = state.NewXRPAmountFromInt(0)
-	default:
-		prototype = state.NewIssuedAmountFromValue(0, 0, v.Asset.Currency, v.Asset.Issuer)
-	}
+	prototype := vaultAssetPrototype(v.Asset)
 	exponent := tx.NumberContextForRules(rules).ToAmount(total, prototype, mode).Exponent()
 	if v.FixedPrecision() {
 		return max(baseScaleForAsset(v.Asset, v.Scale), exponent)
 	}
 	return exponent
+}
+
+func vaultAssetPrototype(asset tx.Asset) state.Amount {
+	switch {
+	case asset.IsMPT():
+		return state.NewMPTAmountWithIssuanceID(0, asset.Issuer, asset.MPTIssuanceID)
+	case isNativeAsset(asset):
+		return state.NewXRPAmountFromInt(0)
+	default:
+		return state.NewIssuedAmountFromValue(0, 0, asset.Currency, asset.Issuer)
+	}
 }
 
 func mustVaultNumber(value string, rules *amendment.Rules) state.XRPLNumber {
@@ -119,6 +122,33 @@ func posteriorScale(v *VaultLending, reference, delta state.XRPLNumber, rules *a
 	return vaultLiveScale(v, reference.Add(delta), rules)
 }
 
+// CreditToPosteriorScale floors the exact reference-plus-credit sum on its
+// posterior grid, then returns the 16-digit downward-rounded difference.
+func CreditToPosteriorScale(
+	v *VaultLending,
+	reference, raw state.XRPLNumber,
+	rules *amendment.Rules,
+) state.XRPLNumber {
+	if v == nil || !v.FixedPrecision() {
+		return raw
+	}
+	if isNativeAsset(v.Asset) {
+		return raw.RoundToDrops(state.RoundDownward)
+	}
+	if v.Asset.IsMPT() {
+		return raw.RoundToAssetScale(true, 0, state.RoundDownward)
+	}
+	sum := reference.AddRounded(raw, state.RoundDownward)
+	grid := vaultLiveScale(v, sum, rules)
+	flooredSum := sum.RoundToAssetScale(false, grid, state.RoundDownward)
+	credit := flooredSum.AddRounded(reference.Negate(), state.RoundDownward)
+	numbers := tx.NumberContextForRules(rules)
+	return numbers.FromAmount(
+		numbers.ToAmount(credit, vaultAssetPrototype(v.Asset), state.RoundDownward),
+		state.RoundToNearest,
+	)
+}
+
 // CreditToPosteriorVaultScale floors an inflow so the stored available balance
 // remains on the posterior asset grid. It returns an effective amount that may
 // be smaller than raw by a sub-ULP remainder.
@@ -126,14 +156,8 @@ func CreditToPosteriorVaultScale(v *VaultLending, raw state.XRPLNumber, rules *a
 	if v == nil || !v.FixedPrecision() {
 		return raw
 	}
-	if vaultAssetIntegral(v.Asset) {
-		return raw.RoundToAssetScale(true, 0, state.RoundDownward)
-	}
 	reference := mustVaultNumber(v.AssetsAvailable, rules)
-	post := reference.AddRounded(raw, state.RoundDownward)
-	grid := posteriorScale(v, reference, raw, rules)
-	floored := post.RoundToAssetScale(false, grid, state.RoundDownward)
-	return floored.Sub(reference)
+	return CreditToPosteriorScale(v, reference, raw, rules)
 }
 
 // RoundToPosteriorVaultScale rounds a vault cash amount at the scale selected

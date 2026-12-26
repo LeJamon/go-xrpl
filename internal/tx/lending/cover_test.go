@@ -126,3 +126,22 @@ func TestCreditToPosteriorBrokerCoverScaleTruncatesIntegralAsset(t *testing.T) {
 		}
 	}
 }
+
+func TestCreditToPosteriorBrokerCoverScaleFloorsTheExactSum(t *testing.T) {
+	asset := tx.Asset{Currency: "USD", Issuer: "r3KMm9e9mW6Y4J6Yv8qQ8F5wF7s6fP4eTQ"}
+	v := &vault.VaultLending{
+		VaultInfo: vault.VaultInfo{Asset: asset},
+		LEVersion: vault.VaultVersionFixedPrecision,
+		Scale:     6,
+	}
+	b := &loanBrokerData{CoverAvailable: "9e-6"}
+	raw := lmath.Num(12345678901234561, -6)
+	want := lmath.Num(1234567890123456, -5)
+	got := creditToPosteriorBrokerCoverScale(v, b, raw, nil)
+	if !got.Equal(want) {
+		t.Fatalf("creditToPosteriorBrokerCoverScale() = %s, want %s", numStr(got), numStr(want))
+	}
+	if got.Cmp(raw) > 0 {
+		t.Fatalf("credit %s exceeds raw %s", numStr(got), numStr(raw))
+	}
+}
