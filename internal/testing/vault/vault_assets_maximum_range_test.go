@@ -111,6 +111,31 @@ func TestVaultAssetsMaximumOutOfRange(t *testing.T) {
 	}
 }
 
+func TestFixedPrecisionVaultXRPMaximumBeforeCleanup350(t *testing.T) {
+	env := newAssetsMaximumEnv(t, false)
+	env.EnableFeature("LendingProtocolV1_1")
+	env.EnableFeature("LendingProtocolV1_2")
+	env.EnableFeature("fixCleanup3_4_0")
+	env.Close()
+	owner := jtx.NewAccount("owner")
+	env.Fund(owner)
+
+	xrp := tx.Asset{Currency: "XRP"}
+	const limit = "100000000000000000"
+	over := "100000000000000001"
+	result, key := submitVaultCreateWithMaximum(env, owner, xrp, over)
+	jtx.RequireTxClaimed(t, result, ter.TecPRECISION_LOSS.String())
+	require.False(t, env.LedgerEntryExists(key))
+
+	result, key = submitVaultCreateWithMaximum(env, owner, xrp, limit)
+	jtx.RequireTxSuccess(t, result)
+	env.Close()
+	set := vault.NewVaultSet(owner.Address, vaultIDFromKey(key))
+	set.AssetsMaximum = &over
+	jtx.RequireTxClaimed(t, env.Submit(set), ter.TecPRECISION_LOSS.String())
+	requireAssetsMaximum(t, env, key, limit)
+}
+
 // Reference: rippled VaultScale_test.cpp testAssetsMaximum, the cases whose
 // result depends on fixCleanup3_5_0.
 func TestVaultAssetsMaximumScale(t *testing.T) {

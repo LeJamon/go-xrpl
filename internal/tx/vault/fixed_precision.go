@@ -204,16 +204,11 @@ func IsOnVaultBaseGrid(v *VaultLending, value state.XRPLNumber, rules *amendment
 
 // IsOnAssetBaseGrid validates a value against an asset's 16-digit form and an
 // explicit decimal grid. It is shared by VaultCreate and existing-vault paths.
-func IsOnAssetBaseGrid(asset tx.Asset, value state.XRPLNumber, baseScale int) (ok bool) {
-	defer func() {
-		if recover() != nil {
-			ok = false
-		}
-	}()
-	if value.RoundToAsset(vaultAssetIntegral(asset)).Cmp(value) != 0 {
-		return false
-	}
-	return value.RoundToAssetScale(vaultAssetIntegral(asset), baseScale, state.RoundTowardsZero).Cmp(value) == 0
+func IsOnAssetBaseGrid(asset tx.Asset, value state.XRPLNumber, baseScale int) bool {
+	integral := vaultAssetIntegral(asset)
+	return IsRepresentable(asset, value) &&
+		value.RoundToAsset(integral).Cmp(value) == 0 &&
+		value.RoundToAssetScale(integral, baseScale, state.RoundTowardsZero).Cmp(value) == 0
 }
 
 func baseScaleForAsset(asset tx.Asset, scale uint8) int {
