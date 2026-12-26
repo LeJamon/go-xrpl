@@ -387,23 +387,9 @@ func quorumForTrustedSet(trustedSet map[consensus.NodeID]struct{}, trusted int, 
 	return computeQuorum(trusted, disabled)
 }
 
-// computeQuorum is the pure arithmetic behind GetQuorum: the minimum trusted,
-// non-negUNL signatures to fully validate a ledger.
-//
-//   - standalone (trusted==0): 0 — no quorum gate.
-//   - effective > 0: max(ceil(0.8 * effective), ceil(0.6 * trusted)). The 0.6
-//     term is the AbsoluteMinimumQuorum floor (negative-UNL amendment) so a
-//     large negUNL can't drop the bar below 60% of the full UNL.
-//   - effective <= 0 (whole UNL on negUNL): math.MaxInt — an unreachable
-//     quorum so no transient vote fires a spurious full-validation callback.
+// The 60% floor applies even when every trusted validator is disabled.
 func computeQuorum(trusted, disabled int) int {
-	if trusted == 0 {
-		return 0
-	}
 	effective := trusted - disabled
-	if effective <= 0 {
-		return math.MaxInt
-	}
 	return max((effective*4+4)/5, (trusted*3+4)/5)
 }
 

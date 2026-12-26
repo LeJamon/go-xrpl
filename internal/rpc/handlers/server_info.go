@@ -684,9 +684,7 @@ func getPeerCount(ctx *types.RpcContext) int {
 // to 1 before the consensus subsystem is wired.
 func resolveValidationQuorum(services *types.ServiceGraph) uint32 {
 	if services != nil && services.ValidationQuorum() != nil {
-		if q := services.ValidationQuorum()(); q > 0 {
-			return validationQuorumForRPC(q)
-		}
+		return validationQuorumForRPC(services.ValidationQuorum()())
 	}
 	return 1
 }

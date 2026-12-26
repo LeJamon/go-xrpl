@@ -93,10 +93,12 @@ func TestUNLIsBlockedWhileEveryValidatorIsRevoked(t *testing.T) {
 	require.Equal(t, manifest.Accepted, cache.ApplyManifest(revocation, manifest.Uncapped))
 	a.SetTrustedValidators(nodes, masters)
 	require.True(t, a.IsUNLBlocked())
+	require.Zero(t, a.GetQuorum())
 	require.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
 	require.True(t, New(Config{ValidatorManifests: cache, Validators: nodes, ValidatorMasterKeys: masters}).IsUNLBlocked())
 
 	replacement := [33]byte{0xED, 0x01}
 	a.SetTrustedValidators([]consensus.NodeID{consensus.CalcNodeID(replacement)}, [][33]byte{replacement})
 	require.False(t, a.IsUNLBlocked())
+	require.Equal(t, 1, a.GetQuorum())
 }
