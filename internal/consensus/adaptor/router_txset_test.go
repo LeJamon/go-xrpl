@@ -114,9 +114,6 @@ func TestTxSetIngress_DispatchRoutesCandidateSets(t *testing.T) {
 // falls silent mid-acquire, maintenanceTick's tx-set Tick is the only thing
 // that re-drives the request — mirroring rippled's
 // TransactionAcquire::onTimer.
-//
-// When inbound responses stop, the timer re-requests the still-missing nodes
-// on each tick while the acquire is incomplete.
 func TestTxSetAcquire_TimerRetriggersWhenInboundQuiet(t *testing.T) {
 	f := newRouterFixture(t, withEngine(&mockEngine{}))
 	ld, txSetID := rootOnlyTxSetLedgerData(t, 8)

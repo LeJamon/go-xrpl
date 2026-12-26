@@ -55,7 +55,6 @@ func (o *Overlay) BroadcastTxSetRequest(hash [32]byte, excluded map[PeerID]bool,
 	})
 }
 
-// SendTxSetRequest asks one peer for missing nodes of a transaction set.
 func (o *Overlay) SendTxSetRequest(peerID PeerID, hash [32]byte, frame []byte) error {
 	peer, ok := o.getPeer(peerID)
 	if !ok {

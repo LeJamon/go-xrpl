@@ -762,7 +762,6 @@ type transactionDispatchResult struct {
 	relayed       bool
 }
 
-// maxTransactionLedgerAge is the oldest validated ledger peer transactions are checked against.
 const maxTransactionLedgerAge = 4 * time.Minute
 
 func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch transactionDispatchResult) {

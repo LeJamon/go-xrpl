@@ -250,11 +250,6 @@ func (a *txSetAcquirer) makeTxSetAcquireRoomLocked() bool {
 	return true
 }
 
-// txSetRetryKnobs collects the tunable parameters of the tx-set acquire
-// retry loop. The inbound path pipelines a re-request on every
-// progressing reply (rate-limited by the RTT itself); the 250ms timer
-// drives stalled acquires and owns the give-up decision.
-//
 //   - MinInterval: spacing between timer ticks for one acquisition.
 //   - MaxStallTicks: total ticks without progress before giving up.
 //   - PeerNonProgressThreshold: consecutive non-progressing
@@ -929,9 +924,6 @@ func (a *txSetAcquirer) Tick(now time.Time) {
 			"t", "consensus", "event", "txset-timer-root",
 			"txset", fmt.Sprintf("%x", id[:8]),
 		)
-		// Broadcast the root fetch (post-stall → indirect). Uses the
-		// missing-nodes path, not RequestTxSet, so onTxSetRequested does not
-		// reset the stall accounting we just advanced.
 		if err := a.network.RequestTxSetMissingNodes(id, [][]byte{make([]byte, shamap.NodeIDSize)}, nil, true); err != nil {
 			a.logger.Info("tx-set sync: timer root request failed",
 				"t", "consensus", "event", "txset-reject",

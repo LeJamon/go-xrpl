@@ -122,10 +122,6 @@ func rootOnlyTxSetLedgerData(t *testing.T, leafCount int) (*message.LedgerData, 
 	return ldFromWire(txSetID, wireNodes[:1]), consensus.TxSetID(txSetID)
 }
 
-// emptyTxSetLedgerData returns a TMLedgerData for txSetID carrying no
-// nodes at all. Used to drive the non-progress branch once state
-// already exists from a prior reply: rootAdded stays false and
-// added stays 0, so the peer's non-progress counter increments.
 func emptyTxSetLedgerData(txSetID consensus.TxSetID) *message.LedgerData {
 	return &message.LedgerData{
 		InfoType:   message.LedgerInfoTsCandidate,
@@ -609,7 +605,6 @@ func TestTxSetAcquire_RootlessReplyDoesNotCompleteEmpty(t *testing.T) {
 		require.Empty(t, h.delivered,
 			"a rootless reply must not complete-empty and feed the engine")
 
-		// Acquire retained, rootless and not done.
 		state, tracked := h.state(txSetID)
 		require.True(t, tracked, "the acquire must be retained, not deleted")
 		require.False(t, state.haveRoot, "no root installed from a non-root-only reply")
@@ -891,8 +886,6 @@ func TestTxSetRetry_ProgressResetsNonProgressCounter(t *testing.T) {
 		// Non-progress reply — counter[peer] = 1.
 		h.HandleData(noProgressLD, peer)
 
-		// Progress reply: a new node resets counter[peer] to 0 and
-		// pipelines another request.
 		h.HandleData(ldFromWire(rawID, wireNodes[1:2]), peer)
 		require.Equal(t, 2, len(txSetNodeRequests(h.net)))
 
