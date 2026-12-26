@@ -35,6 +35,90 @@ func validV1Envelope(t *testing.T, pub *publisherFixture, validators [][33]byte)
 	return body
 }
 
+func withRefreshInterval(t *testing.T, body []byte, value string) []byte {
+	t.Helper()
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		t.Fatalf("unmarshal envelope: %v", err)
+	}
+	envelope["refresh_interval"] = json.RawMessage(value)
+	body, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatalf("marshal envelope with refresh interval: %v", err)
+	}
+	return body
+}
+
+func waitForSiteRefresh(t *testing.T, agg *list.Aggregator) list.SiteInfo {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		snapshot := agg.SiteSnapshot()
+		if len(snapshot) == 1 && !snapshot[0].LastFetched.IsZero() {
+			return snapshot[0]
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("site did not finish a fetch")
+	return list.SiteInfo{}
+}
+
+func TestSitePollerRefreshIntervalAsUIntSemantics(t *testing.T) {
+	for i, tc := range []struct {
+		name        string
+		value       string
+		wantError   string
+		wantDisp    list.Disposition
+		wantApplied bool
+	}{
+		{name: "integer above uint32 is bad json", value: "4294967296", wantError: "bad json", wantDisp: list.Malformed},
+		{name: "integer below int32 is bad json", value: "-2147483649", wantError: "bad json", wantDisp: list.Malformed},
+		{name: "invalid real is bad json", value: "1e400", wantError: "bad json", wantDisp: list.Malformed},
+		{name: "real underflow is bad json", value: "1e-400", wantError: "bad json", wantDisp: list.Malformed},
+		{name: "negative integer applies then fails", value: "-1", wantError: "Negative integer can not be converted to unsigned integer", wantDisp: list.Invalid, wantApplied: true},
+		{name: "negative real applies then fails", value: "-1.5", wantError: "Real out of unsigned integer range", wantDisp: list.Invalid, wantApplied: true},
+		{name: "real above uint32 applies then fails", value: "4294967296.5", wantError: "Real out of unsigned integer range", wantDisp: list.Invalid, wantApplied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pub := newPublisher(t, byte(0x80+i), byte(0x90+i))
+			body := withRefreshInterval(t, validV1Envelope(t, pub, [][33]byte{derivedValidatorKey(byte(0xa0 + i))}), tc.value)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write(body)
+			}))
+			defer server.Close()
+
+			agg, err := list.New(list.Config{
+				PublisherKeys:      []list.PublisherKey{list.PublisherKey(pub.masterPub)},
+				SiteURIs:           []string{server.URL},
+				Threshold:          1,
+				ValidatorManifests: manifest.NewCache(),
+				PublisherManifests: manifest.NewCache(),
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			poller, err := list.NewSitePoller([]string{server.URL}, agg, nil)
+			if err != nil {
+				t.Fatalf("NewSitePoller: %v", err)
+			}
+			poller.Start(t.Context())
+			defer poller.Stop()
+			site := waitForSiteRefresh(t, agg)
+			if site.LastError != tc.wantError {
+				t.Fatalf("last_refresh_message = %q, want %q", site.LastError, tc.wantError)
+			}
+			if site.LastDisposition != tc.wantDisp {
+				t.Fatalf("last disposition = %s, want %s", site.LastDisposition, tc.wantDisp)
+			}
+			publishers := agg.PublisherSnapshot()
+			applied := len(publishers) == 1 && publishers[0].Sequence == 1
+			if applied != tc.wantApplied {
+				t.Fatalf("list applied = %v, want %v; publishers = %+v", applied, tc.wantApplied, publishers)
+			}
+		})
+	}
+}
+
 // TestSitePoller_DoubleStartSingleLoop verifies that a second Start is a
 // no-op: a rogue second runLoop would fetch concurrently with the first,
 // pushing the observed peak in-flight count above one. The single-goroutine

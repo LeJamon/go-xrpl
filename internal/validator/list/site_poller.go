@@ -130,36 +130,49 @@ type envelopeBlobs struct {
 }
 
 type envelopeNumber struct {
-	Value float64
-	Valid bool
+	interval        time.Duration
+	conversionError string
 }
 
 func (n *envelopeNumber) UnmarshalJSON(data []byte) error {
 	*n = envelopeNumber{}
-	switch string(data) {
-	case "null":
+	switch data[0] {
+	case 't', 'f':
+		// JsonCpp treats both booleans as numeric. Both clamp to one minute.
+		n.interval = defaultMinRefresh
 		return nil
-	case "true":
-		// JsonCpp counts booleans as numeric.
-		data = []byte("1")
-	case "false":
-		data = []byte("0")
-	}
-	if err := json.Unmarshal(data, &n.Value); err != nil {
+	case 'n', '"', '{', '[':
 		return nil
 	}
-	n.Valid = true
-	return nil
-}
 
-// refreshInterval reports false when the site must keep its current interval.
-func (n envelopeNumber) refreshInterval() (time.Duration, bool) {
-	if !n.Valid || n.Value < 0 || n.Value > math.MaxUint32 {
-		return 0, false
+	value, err := strconv.ParseFloat(string(data), 64)
+	if err != nil {
+		return err
 	}
-	// Clamp before converting: the largest minute counts overflow a Duration.
-	minutes := min(max(math.Trunc(n.Value), defaultMinRefresh.Minutes()), defaultMaxRefresh.Minutes())
-	return time.Duration(minutes) * time.Minute, true
+	// The JSON reader rejects out-of-range integers before list application.
+	// Conversion to unsigned minutes happens only after the list is applied.
+	real := bytes.ContainsAny(data, ".eE")
+	switch {
+	case !real && (value < math.MinInt32 || value > math.MaxUint32):
+		return errors.New("refresh_interval integer out of range")
+	case !real && value < 0:
+		n.conversionError = "Negative integer can not be converted to unsigned integer"
+		return nil
+	case value < 0 || value > math.MaxUint32:
+		n.conversionError = "Real out of unsigned integer range"
+		return nil
+	case real && value == 0:
+		// ParseFloat silently rounds underflow to zero.
+		if i := bytes.IndexAny(data, "eE"); i >= 0 {
+			data = data[:i]
+		}
+		if bytes.ContainsAny(data, "123456789") {
+			return errors.New("refresh_interval real out of range")
+		}
+	}
+	minutes := min(max(value, defaultMinRefresh.Minutes()), defaultMaxRefresh.Minutes())
+	n.interval = time.Duration(minutes) * time.Minute
+	return nil
 }
 
 func (b *envelopeBlobs) UnmarshalJSON(data []byte) error {
@@ -685,7 +698,11 @@ func (p *SitePoller) fetchSite(ctx context.Context, s *siteState) {
 		p.aggregator.BroadcastLatest(pubKey, 0)
 	}
 
-	if refresh, ok := env.RefreshMinutes.refreshInterval(); ok {
+	if message := env.RefreshMinutes.conversionError; message != "" {
+		p.recordFailureWithDisposition(s, false, message, "invalid refresh interval", Invalid, "uri", responseURI, "error", message)
+		return
+	}
+	if refresh := env.RefreshMinutes.interval; refresh > 0 {
 		interval = refresh
 	}
 
@@ -717,6 +734,10 @@ func (p *SitePoller) fetchSite(ctx context.Context, s *siteState) {
 // (:354-355) and the parse exception does not shorten it (:615-620) — so
 // a persistently broken site is not re-polled every 30s.
 func (p *SitePoller) recordFailure(s *siteState, retry bool, lastErr, logMsg string, logFields ...any) {
+	p.recordFailureWithDisposition(s, retry, lastErr, logMsg, Malformed, logFields...)
+}
+
+func (p *SitePoller) recordFailureWithDisposition(s *siteState, retry bool, lastErr, logMsg string, disposition Disposition, logFields ...any) {
 	now := time.Now().UTC()
 	p.logger.Warn(logMsg, logFields...)
 	p.mu.Lock()
@@ -726,7 +747,7 @@ func (p *SitePoller) recordFailure(s *siteState, retry bool, lastErr, logMsg str
 	}
 	s.nextRefresh = nextAt
 	p.mu.Unlock()
-	p.aggregator.updateSiteStateOccurrence(s.uri, s.occurrence, now, time.Time{}, lastErr, Malformed, 0, nextAt)
+	p.aggregator.updateSiteStateOccurrence(s.uri, s.occurrence, now, time.Time{}, lastErr, disposition, 0, nextAt)
 }
 
 // fetch retrieves the raw envelope body from the given URI. Scheme
