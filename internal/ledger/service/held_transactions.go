@@ -236,10 +236,18 @@ func (s *Service) drainHeld(wait bool) {
 		h.ready = nil
 		h.mu.Unlock()
 		for _, ptx := range batch {
-			if _, err := s.submitOpenLedgerTx(ptx.Blob, false, "held"); errors.Is(err, errDetachedIngressBusy) {
+			outcome, err := s.submitOpenLedgerTx(ptx.Blob, false, "held")
+			if errors.Is(err, errDetachedIngressBusy) {
 				// Admission may be busy during a close. Retain the already-authorized
 				// transaction for the next close if it could not enter the apply path.
 				h.restore(ptx)
+			} else if err == nil && (outcome.Applied || outcome.Queued) {
+				s.mu.RLock()
+				router := s.txRouter
+				s.mu.RUnlock()
+				if router != nil {
+					router.RelaySubmittedTransaction(ptx.Hash, ptx.Blob, outcome.Queued)
+				}
 			}
 		}
 		h.mu.Lock()

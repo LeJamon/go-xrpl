@@ -15,6 +15,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestHeldTransactionRelayAfterSequenceGapCloses(t *testing.T) {
+	f := newRouterFixture(t, withEngine(&mockEngine{}))
+	overlay := &transactionRelayRecorder{}
+	f.router.overlay = overlay
+	f.svc.SetTransactionRouter(f.router)
+	env := jtx.NewTestEnv(t)
+	env.SetVerifySignatures(true)
+	next, id := signedPaymentFrame(t, env, 2)
+	first, _ := signedPaymentFrame(t, env, 1)
+
+	f.router.txSeen.claim(id, 4)
+	result, err := f.svc.SubmitOpenLedgerTxDetailed(next, false)
+	require.NoError(t, err)
+	require.Equal(t, ter.TerPRE_SEQ, result.Result)
+	require.Empty(t, overlay.relays)
+	result, err = f.svc.SubmitOpenLedgerTxDetailed(first, false)
+	require.NoError(t, err)
+	require.True(t, result.Applied)
+	require.True(t, adaptorHasTx(t, f.adaptor, id))
+	require.Len(t, overlay.relays, 1)
+	require.Contains(t, overlay.relays[0].toSkip, peermanagement.PeerID(4))
+	_, decoded := decodeFrame(t, overlay.relays[0].frame)
+	relayed := decoded.(*message.Transaction)
+	require.Equal(t, next, relayed.RawTransaction)
+	require.Equal(t, message.TxStatusCurrent, relayed.Status)
+	require.True(t, relayed.DeferredSet)
+	require.False(t, relayed.Deferred)
+	require.False(t, f.router.RelaySubmittedTransaction(id, next, false))
+}
+
 func TestMalformedRelayVerdictSharedAcrossIngress(t *testing.T) {
 	env := jtx.NewTestEnv(t)
 	env.SetVerifySignatures(true)
