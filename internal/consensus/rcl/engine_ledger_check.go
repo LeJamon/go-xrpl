@@ -669,46 +669,18 @@ func (e *Engine) handleWrongLedger(netLedgerID consensus.LedgerID, target consen
 		return
 	}
 
-	if newLedger != nil {
-		e.switchToLedgerStateLocked(netLedgerID, newLedger)
+	if newLedger != nil && e.switchToLedgerStateLocked(netLedgerID, newLedger) {
 		return
 	}
 
-	e.purgePendingTrustLocked()
+	// The network view has changed even if publishing the held ledger failed.
+	// Pin the target so this tick cannot accept on the abandoned parent.
 	e.leaveConsensusLocked()
-
-	// Clear consensus state and replay (only for a new target ledger).
-	if e.prevLedger == nil || netLedgerID != e.prevLedger.ID() {
-		e.proposalTracker.resetProposals()
-		e.disputeTracker = newDisputeTracker()
-		e.acquiredTxSets = make(map[consensus.TxSetID]consensus.TxSet)
-		e.comparesTxSets = make(map[consensus.TxSetID]struct{})
-		e.peerUnchangedCounter = 0
-		e.establishCounter = 0
-		e.closeTime.haveConsensus = false
-		if e.state != nil {
-			e.state.CloseTimes.Peers = make(map[time.Time]int)
-		}
-
-		// Replay proposals for the new ledger; close-time votes only if a
-		// round state exists.
-		replayTrusted := e.trustedPredicate()
-		closeTimes, _, relay := e.proposalTracker.replay(netLedgerID, replayTrusted)
-		e.unvoteDeadProposalsLocked()
-		e.pruneUntrustedProposalsLocked()
-		e.appendReplayCloseTimesLocked(closeTimes)
-
-		relayTrusted := e.trustedPredicate()
-		for _, p := range relay {
-			if !relayTrusted(p.NodeID) {
-				continue
-			}
-			e.adaptor.RelayProposal(p, 0)
-		}
+	e.resetWrongLedgerStateLocked(netLedgerID)
+	if newLedger == nil {
+		e.enqueueLedgerRequestLocked(netLedgerID)
 	}
-
-	e.enqueueLedgerRequestLocked(netLedgerID)
-	slog.Info("Cannot acquire network ledger, entering wrongLedger mode",
+	slog.Info("Cannot adopt network ledger, entering wrongLedger mode",
 		"t", "consensus",
 		"event", "wrong-lcl",
 		"hash", fmt.Sprintf("%x", netLedgerID[:8]),

@@ -165,13 +165,29 @@ func TestEngine_RejectedSwitchKeepsProposing(t *testing.T) {
 	require.Same(t, parent, engine.prevLedger)
 	require.Same(t, position, engine.state.OurPosition)
 	require.Empty(t, base.bowOuts())
+}
 
+func TestEngine_ChangedClosedLedgerRetriesFailedSwitch(t *testing.T) {
+	base := newMockAdaptor()
+	adaptor := &switchedLedgerErrorAdaptor{mockAdaptor: base, err: errors.New("switch failed")}
+	engine := startClosedRound(t, adaptor, base, nil)
+	parent := engine.prevLedger
+	target := chainLedger(105, 105, 104)
 	require.NoError(t, base.StoreLedger(target))
 	engine.TimerEntry()
-	require.Equal(t, consensus.ModeProposing, engine.Mode())
+	require.Equal(t, consensus.ModeWrongLedger, engine.Mode())
 	require.Same(t, parent, engine.prevLedger)
-	require.Same(t, position, engine.state.OurPosition)
-	require.Empty(t, base.bowOuts())
+	require.Equal(t, target.ID(), engine.wrongLedgerID)
+	require.False(t, engine.state.HaveCorrectLCL)
+	require.Empty(t, base.ledgersRequested)
+	require.Len(t, base.bowOuts(), 1)
+
+	adaptor.err = nil
+	engine.TimerEntry()
+	require.Equal(t, consensus.ModeSwitchedLedger, engine.Mode())
+	require.Same(t, target, engine.prevLedger)
+	require.True(t, engine.state.HaveCorrectLCL)
+	require.Len(t, base.bowOuts(), 1)
 }
 
 func TestEngine_AcceptedRoundIsNotWithdrawn(t *testing.T) {
