@@ -40,7 +40,7 @@ func TestPeerTracking_CheckTracking(t *testing.T) {
 		{"converged_overrides_previous_unknown", 5000, 5005, PeerTrackingUnknown, PeerTrackingConverged},
 		{"diverged_sticky_no_reflip_within_window", 1000, 1100, PeerTrackingDiverged, PeerTrackingDiverged},
 		{"converged_can_overwrite_diverged", 1000, 1010, PeerTrackingDiverged, PeerTrackingConverged},
-		{"zero_peer_seq_no_op", 0, 1000, PeerTrackingUnknown, PeerTrackingUnknown},
+		{"zero_peer_seq_is_diverged", 0, 1000, PeerTrackingUnknown, PeerTrackingDiverged},
 		{"zero_valid_seq_no_op", 1000, 0, PeerTrackingUnknown, PeerTrackingUnknown},
 	}
 	for _, tc := range cases {
@@ -145,26 +145,35 @@ func TestOverlay_handleStatusChange_NoProviderLeavesUnknown(t *testing.T) {
 	assert.Equal(t, PeerTrackingUnknown, peer.Tracking())
 }
 
-func TestOverlay_handleStatusChange_ZeroLedgerSeqSkipsTracking(t *testing.T) {
+func TestOverlay_handleStatusChange_ExplicitZeroLedgerSeqDiffersFromOmitted(t *testing.T) {
 	id, err := NewIdentity()
 	require.NoError(t, err)
 
 	peer := NewPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, nil)
-	o := newTestOverlayWithPeers(map[PeerID]*Peer{1: peer})
+	peer.SetTracking(PeerTrackingConverged)
+	omitted := NewPeer(PeerID(2), Endpoint{Host: "127.0.0.1", Port: 2}, false, id, nil)
+	omitted.SetTracking(PeerTrackingConverged)
+	o := newTestOverlayWithPeers(map[PeerID]*Peer{1: peer, 2: omitted})
 	o.validLedgerProvider = func() (uint32, time.Duration, bool) {
 		return 5000, 30 * time.Second, true
 	}
 
-	// LedgerSeq=0 — peer reported no ledger info; tracking must not flip.
-	sc := &message.StatusChange{
-		LedgerSeq:  0,
-		LedgerHash: make([]byte, 32),
+	// An explicitly encoded zero is present on the wire and must be compared.
+	explicitZero := &message.StatusChange{
+		LedgerSeq:    0,
+		LedgerSeqSet: true,
+		LedgerHash:   make([]byte, 32),
 	}
-	encoded, err := message.Encode(sc)
+	encoded, err := message.Encode(explicitZero)
 	require.NoError(t, err)
-
 	o.handleStatusChange(Event{PeerID: 1, Payload: encoded})
-	assert.Equal(t, PeerTrackingUnknown, peer.Tracking())
+	assert.Equal(t, PeerTrackingDiverged, peer.Tracking())
+
+	// An omitted ledgerseq is not a tracking update and leaves the prior state.
+	omittedField, err := message.Encode(&message.StatusChange{LedgerHash: make([]byte, 32)})
+	require.NoError(t, err)
+	o.handleStatusChange(Event{PeerID: 2, Payload: omittedField})
+	assert.Equal(t, PeerTrackingConverged, omitted.Tracking())
 }
 
 // PeersJSON's track field mirrors PeerImp::json (PeerImp.cpp:437-450):

@@ -674,7 +674,7 @@ func (p *Peer) acceptEndpoints() bool {
 
 // CheckTracking mirrors rippled PeerImp::checkTracking (PeerImp.cpp:1986-2005).
 func (p *Peer) CheckTracking(peerSeq, validSeq uint32) {
-	if peerSeq == 0 || validSeq == 0 {
+	if validSeq == 0 {
 		return
 	}
 	var diff uint32
@@ -721,6 +721,9 @@ func (p *Peer) CheckTrackingAgainst(validSeq uint32) {
 	p.mu.RLock()
 	peerSeq := p.lastLedgerSeq
 	p.mu.RUnlock()
+	if peerSeq == 0 {
+		return
+	}
 	p.CheckTracking(peerSeq, validSeq)
 }
 
