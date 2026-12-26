@@ -1,6 +1,7 @@
 package rcl
 
 import (
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -87,31 +88,72 @@ func TestEngine_ProposerBowsOutWhenItSwitchesLedger(t *testing.T) {
 				base.ledgers[target.ID()] = target
 			}
 			ready := make(chan struct{})
-			close(ready)
+			notified := make(chan struct{})
 			detached := &detachedSwitchAdaptor{preferredRecoveryTestAdaptor: &preferredRecoveryTestAdaptor{
-				mockAdaptor:    base,
-				prepareStarted: make(chan struct{}),
-				prepareRelease: ready,
+				mockAdaptor:     base,
+				prepareStarted:  make(chan struct{}),
+				prepareRelease:  ready,
+				preferredNotify: func(consensus.Ledger) { close(notified) },
 			}}
 			var adaptor consensus.Adaptor = base
 			if tt.detached {
 				adaptor = detached
 			}
 			engine := startClosedRound(t, adaptor, base, nil)
+			position := engine.state.OurPosition
+			require.NotNil(t, position)
 			detached.engine = engine
 			for _, node := range nodes {
 				require.NoError(t, engine.OnValidation(makeTrustedValidation(node, target.ID(), target.Seq(), base.now), 1))
 			}
 
 			tt.move(t, engine, target.ID())
+			if tt.detached {
+				close(ready)
+				select {
+				case <-notified:
+				case <-time.After(progressTimeout):
+					t.Fatal("prepared switch did not finish")
+				}
+			}
 
-			require.Eventually(t, func() bool { return engine.Mode() == tt.want }, progressTimeout, time.Millisecond)
-			require.Eventually(t, func() bool { return len(base.bowOuts()) == 1 }, progressTimeout, time.Millisecond)
-			require.Equal(t, parent.ID(), base.bowOuts()[0].PreviousLedger)
-			require.Equal(t, parent.Seq()+1, base.bowOuts()[0].Round.Seq)
+			require.Equal(t, tt.want, engine.Mode())
+			bows := base.bowOuts()
+			require.Len(t, bows, 1)
+			require.Equal(t, parent.ID(), bows[0].PreviousLedger)
+			require.Equal(t, position.Round, bows[0].Round)
+			require.Equal(t, position.TxSet, bows[0].TxSet)
+			require.Equal(t, position.CloseTime, bows[0].CloseTime)
+			require.NotEmpty(t, bows[0].Signature)
 			require.False(t, detached.sentUnderMutex.Load())
 		})
 	}
+}
+
+func TestEngine_RejectedSwitchKeepsProposing(t *testing.T) {
+	base := newMockAdaptor()
+	adaptor := &switchedLedgerErrorAdaptor{mockAdaptor: base, err: errors.New("switch failed")}
+	engine := startClosedRound(t, adaptor, base, nil)
+	parent, position := engine.prevLedger, engine.state.OurPosition
+	require.NotNil(t, position)
+	target := chainLedger(105, 105, 104)
+	base.ledgers[target.ID()] = target
+	base.validatedLedgerHashOverride = target.ID()
+
+	result, err := engine.TrySwitchToLedger(target.ID())
+	require.NoError(t, err)
+	require.Equal(t, consensus.LedgerSwitchRejected, result)
+	require.Equal(t, consensus.ModeProposing, engine.Mode())
+	require.Same(t, parent, engine.prevLedger)
+	require.Same(t, position, engine.state.OurPosition)
+	require.Empty(t, base.bowOuts())
+
+	require.NoError(t, base.StoreLedger(target))
+	engine.TimerEntry()
+	require.Equal(t, consensus.ModeProposing, engine.Mode())
+	require.Same(t, parent, engine.prevLedger)
+	require.Same(t, position, engine.state.OurPosition)
+	require.Empty(t, base.bowOuts())
 }
 
 func TestEngine_AcceptedRoundIsNotWithdrawn(t *testing.T) {

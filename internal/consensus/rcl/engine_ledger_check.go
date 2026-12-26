@@ -668,7 +668,11 @@ func (e *Engine) handleWrongLedger(netLedgerID consensus.LedgerID, target consen
 		return
 	}
 
-	// Stop proposing.
+	if newLedger != nil {
+		e.switchToLedgerStateLocked(netLedgerID, newLedger)
+		return
+	}
+
 	e.purgePendingTrustLocked()
 	e.leaveConsensusLocked()
 
@@ -702,43 +706,17 @@ func (e *Engine) handleWrongLedger(netLedgerID consensus.LedgerID, target consen
 		}
 	}
 
-	if newLedger != nil {
-		// Found — restart with recovering=true so we enter switchedLedger for
-		// one round (suppress our proposal/validation to avoid poisoning
-		// convergence with a stale view); the next round promotes back normally.
-		slog.Info("Switching to network ledger",
-			"t", "consensus",
-			"event", "switch-lcl",
-			"seq", newLedger.Seq(),
-			"hash", fmt.Sprintf("%x", netLedgerID[:8]),
-		)
-		e.prevLedger = newLedger
-		e.wrongLedgerID = consensus.LedgerID{}
-		if e.state != nil {
-			e.state.HaveCorrectLCL = true
-		}
-		nextRound := consensus.RoundID{
-			Seq:        newLedger.Seq() + 1,
-			ParentHash: newLedger.ID(),
-		}
-		proposing := e.adaptor.IsValidator() &&
-			e.adaptor.GetOperatingMode() == consensus.OpModeFull
-		e.startRoundLocked(nextRound, proposing, true)
-	} else {
-		// Not found — request from peers and remain pinned until the preferred
-		// ledger is acquired or a topology change invalidates the request.
-		e.enqueueLedgerRequestLocked(netLedgerID)
-		slog.Info("Cannot acquire network ledger, entering wrongLedger mode",
-			"t", "consensus",
-			"event", "wrong-lcl",
-			"hash", fmt.Sprintf("%x", netLedgerID[:8]),
-		)
-		if e.state != nil {
-			e.state.HaveCorrectLCL = false
-		}
-		e.wrongLedgerID = netLedgerID
-		e.setMode(consensus.ModeWrongLedger)
+	e.enqueueLedgerRequestLocked(netLedgerID)
+	slog.Info("Cannot acquire network ledger, entering wrongLedger mode",
+		"t", "consensus",
+		"event", "wrong-lcl",
+		"hash", fmt.Sprintf("%x", netLedgerID[:8]),
+	)
+	if e.state != nil {
+		e.state.HaveCorrectLCL = false
 	}
+	e.wrongLedgerID = netLedgerID
+	e.setMode(consensus.ModeWrongLedger)
 }
 
 // OnLedgerAcquireFailed reports that an acquisition was invalidated by a

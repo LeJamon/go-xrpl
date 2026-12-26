@@ -571,7 +571,7 @@ func (e *Engine) leaveConsensusLocked() {
 				Position:       0xFFFFFFFF, // seqLeave
 				TxSet:          e.state.OurPosition.TxSet,
 				CloseTime:      e.state.OurPosition.CloseTime,
-				PreviousLedger: e.prevLedger.ID(),
+				PreviousLedger: e.state.OurPosition.PreviousLedger,
 				Timestamp:      e.adaptor.Now(),
 			}
 			if err := e.adaptor.SignProposal(bow); err == nil {
