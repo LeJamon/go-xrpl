@@ -986,8 +986,27 @@ func transactionHasRoleSignature(transaction tx.Transaction) bool {
 		common.FieldPresent("SponsorSignature", common.SponsorSignature != nil)
 }
 
-// RelaySubmittedTransaction relays a locally submitted transaction and reports whether it was sent.
-func (r *Router) RelaySubmittedTransaction(hash [32]byte, blob []byte, queued bool) bool {
+// TransactionRelay tracks relay decisions even when the node has no peers.
+type TransactionRelay struct {
+	txSeen   *transactionSuppression
+	overlay  routerOverlay
+	relayLog *slog.Logger
+}
+
+func newTransactionRelay(overlay routerOverlay, logger *slog.Logger) TransactionRelay {
+	return TransactionRelay{
+		txSeen:   newTransactionSuppression(5*time.Minute, 1<<17),
+		overlay:  overlay,
+		relayLog: logger,
+	}
+}
+
+func NewStandaloneTransactionRelay() *TransactionRelay {
+	relay := newTransactionRelay(nil, slog.Default())
+	return &relay
+}
+
+func (r *TransactionRelay) RelaySubmittedTransaction(hash [32]byte, blob []byte, queued bool) bool {
 	return r.relayTransactionFrom(0, hash, &message.Transaction{
 		RawTransaction: blob,
 		Status:         message.TxStatusCurrent,
@@ -996,7 +1015,7 @@ func (r *Router) RelaySubmittedTransaction(hash [32]byte, blob []byte, queued bo
 }
 
 // RelayRecoveredTransaction relays a transaction carried over to the new open ledger.
-func (r *Router) RelayRecoveredTransaction(hash [32]byte, blob []byte) {
+func (r *TransactionRelay) RelayRecoveredTransaction(hash [32]byte, blob []byte) {
 	r.relayTransactionFrom(0, hash, &message.Transaction{
 		RawTransaction: blob,
 		Status:         message.TxStatusNew,
@@ -1008,7 +1027,10 @@ func (r *Router) RelayRecoveredTransaction(hash [32]byte, blob []byte) {
 // Overlay.RelayTransactionSkipping applies reduce-relay peer selection: the
 // full frame goes to a subset of peers and the rest learn of the tx via the
 // TMHaveTransactions announce.
-func (r *Router) relayTransactionFrom(origin peermanagement.PeerID, hash [32]byte, msg *message.Transaction) bool {
+func (r *TransactionRelay) relayTransactionFrom(origin peermanagement.PeerID, hash [32]byte, msg *message.Transaction) bool {
+	if r.txSeen == nil {
+		return false
+	}
 	peers, ok := r.txSeen.shouldRelay(hash, uint64(origin))
 	if !ok {
 		return false
@@ -1019,7 +1041,7 @@ func (r *Router) relayTransactionFrom(origin peermanagement.PeerID, hash [32]byt
 	msg.ReceiveTimestamp = uint64(protocol.RippleSeconds(time.Now()))
 	frame, err := message.EncodeFrame(msg)
 	if err != nil {
-		r.logger.Warn("relay transaction encode failed", "error", err)
+		r.relayLog.Warn("relay transaction encode failed", "error", err)
 		return false
 	}
 	toSkip := make(map[peermanagement.PeerID]struct{}, len(peers))

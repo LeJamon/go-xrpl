@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"encoding/hex"
 	"net"
 	"path/filepath"
 	"strconv"
@@ -9,6 +10,9 @@ import (
 
 	"github.com/LeJamon/go-xrpl/config"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	jtx "github.com/LeJamon/go-xrpl/internal/testing"
+	"github.com/LeJamon/go-xrpl/internal/testing/payment"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
 	"github.com/stretchr/testify/require"
 )
@@ -94,6 +98,32 @@ func TestRunWithOptionsBindFailureSuppressesReadyAndClosesStorage(t *testing.T) 
 	require.Nil(t, repo)
 	require.NotNil(t, reopened)
 	require.NoError(t, reopened.Close())
+}
+
+func TestStandaloneSubmitReportsBroadcast(t *testing.T) {
+	r := newNodeRuntime(t.Context(), &config.Config{
+		NetworkID: config.NetworkID{Set: true, ID: 0},
+	}, "", true, service.StartupConfig{}, xrpllog.Discard(), xrpllog.Discard(), RunOptions{})
+	t.Cleanup(func() {
+		r.stopRuntime()
+		require.NoError(t, r.shutdownWithin(progressTimeout))
+	})
+	require.NoError(t, r.configureStorage())
+	require.NoError(t, r.configureLedger())
+	require.NoError(t, r.configureMaintenance())
+	require.NoError(t, r.configureConsensus())
+	t.Cleanup(r.stopTransactionIngressMetrics)
+
+	env := jtx.NewTestEnv(t)
+	master := jtx.MasterAccount()
+	txn := payment.Pay(master, jtx.NewAccount("standalone-relay"), 100_000_000).Sequence(1).Build()
+	env.SignWith(txn, master)
+	blob, err := tx.SerializeTransaction(txn)
+	require.NoError(t, err)
+	result, err := r.ledgerAdapter.SubmitTransaction(nil, hex.EncodeToString(blob))
+	require.NoError(t, err)
+	require.True(t, result.Applied)
+	require.True(t, result.Broadcast)
 }
 
 func TestRuntimeNetworkRetentionFloor(t *testing.T) {

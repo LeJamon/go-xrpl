@@ -616,8 +616,10 @@ func (r *nodeRuntime) configureStandaloneNodeIdentity() error {
 
 func (r *nodeRuntime) configureConsensus() error {
 	var routerReads routerStatus
+	var relay *adaptor.TransactionRelay
 	ctx := r.ctx
 	if r.standalone {
+		relay = adaptor.NewStandaloneTransactionRelay()
 		r.resourceManager = resource.NewManager(nil, nil)
 		r.ownsResourceManager = true
 		genesisAddr, _ := r.ledger.GetGenesisAccount()
@@ -634,8 +636,7 @@ func (r *nodeRuntime) configureConsensus() error {
 		r.consensus = c
 		if c.Router != nil {
 			routerReads = c.Router
-			r.ledgerAdapter.SetTxBroadcaster(c.Router.RelaySubmittedTransaction)
-			r.ledger.SetTxRelay(c.Router.RelayRecoveredTransaction)
+			relay = &c.Router.TransactionRelay
 			r.stopLedgerServeMetrics = observability.SetLedgerServeMetrics(c.Router.LedgerServeMetrics)
 		}
 		r.resourceManager = c.Overlay.ResourceManager()
@@ -649,6 +650,10 @@ func (r *nodeRuntime) configureConsensus() error {
 			"validator", r.appConfig.IsValidator(),
 			"peers", len(r.appConfig.IPs)+len(r.appConfig.IPsFixed),
 		)
+	}
+	if relay != nil {
+		r.ledgerAdapter.SetTxBroadcaster(relay.RelaySubmittedTransaction)
+		r.ledger.SetTxRelay(relay.RelayRecoveredTransaction)
 	}
 	r.stopTransactionIngressMetrics = observeTransactionIngress(r.ledger.OpenLedgerIngressMetrics, routerReads)
 	return nil
