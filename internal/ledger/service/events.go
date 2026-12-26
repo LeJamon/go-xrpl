@@ -343,6 +343,25 @@ func (p *eventPublisher) nextLedgerEventSeq() (uint32, bool) {
 	return p.ledgerEventFrontierSeq + 1, p.ledgerEventHaveFrontier
 }
 
+func (s *Service) HasLedgerPublicationGap() bool {
+	s.ledgerEventMu.Lock()
+	defer s.ledgerEventMu.Unlock()
+	return !s.ledgerEventStopping && !s.publicationFailed && len(s.ledgerEventCandidates) != 0
+}
+
+// RetryLedgerPublication resumes a walk interrupted after the history write
+// committed, independently of the original acquisition's deadline.
+func (s *Service) RetryLedgerPublication(ctx context.Context) {
+	workCtx, cancel := s.ledgerWorkContext(ctx)
+	defer cancel()
+	release, err := s.acquireLedgerWork(workCtx)
+	if err != nil {
+		return
+	}
+	defer release()
+	s.publishHeldLedgers(workCtx)
+}
+
 // publishHeldLedgers queues in order the held ledgers up to the validated one.
 func (s *Service) publishHeldLedgers(ctx context.Context) {
 	tip := s.GetValidatedLedger()

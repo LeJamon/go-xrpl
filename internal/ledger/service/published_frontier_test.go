@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 	"testing"
@@ -324,6 +325,45 @@ func TestPublishedFrontier_PublishesHeldLedgersBelowValidatedTip(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPublishedFrontier_RetryAfterHistoryCommit(t *testing.T) {
+	network := newConsensusParentGuardService(t)
+	svc := newConsensusParentGuardService(t)
+	published := make(chan uint32, 3)
+	setEventSinkFunc(svc, func(event *LedgerAcceptedEvent) {
+		published <- event.Ledger.Sequence()
+	})
+	first := closeConsensusLedger(t, network)
+	require.Equal(t, first.Hash(), closeConsensusLedger(t, svc).Hash())
+	svc.SetValidatedLedger(first.Sequence(), first.Hash())
+	require.Equal(t, first.Sequence(), awaitPublishedLedger(t, published))
+	held := closeConsensusLedger(t, network)
+	tip := closeConsensusLedger(t, network)
+	require.NoError(t, svc.SwitchToPreferredLedger(tip))
+	svc.SetValidatedLedger(tip.Sequence(), tip.Hash())
+
+	h := held.Header()
+	state, err := held.StateMapSnapshot()
+	require.NoError(t, err)
+	txs, err := held.TxMapSnapshot()
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	proof := svc.skipListProvesHistory(ctx, &h)
+	svc.mu.Lock()
+	svc.historyComponent.mu.Lock()
+	err = svc.ingestHistoricalLedgerWithStateLocked(ctx, &h, state, txs, proof)
+	svc.historyComponent.mu.Unlock()
+	svc.mu.Unlock()
+	require.NoError(t, err)
+	cancel()
+	svc.publishHeldLedgers(ctx)
+	require.True(t, svc.HasLedgerPublicationGap())
+	svc.RetryLedgerPublication(t.Context())
+	require.False(t, svc.HasLedgerPublicationGap())
+	require.Equal(t, held.Sequence(), awaitPublishedLedger(t, published))
+	require.Equal(t, tip.Sequence(), awaitPublishedLedger(t, published))
 }
 
 func TestPublishedFrontier_StoredByHash(t *testing.T) {
