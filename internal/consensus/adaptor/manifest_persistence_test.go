@@ -13,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/config"
+	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/stretchr/testify/require"
 )
@@ -52,14 +53,23 @@ func TestComponentsStopPersistsRoleFilteredManifestsAndReportsFailures(t *testin
 	validatorCache := manifest.NewCache()
 	publisherCache := manifest.NewCache()
 
-	unlisted := applyTokenManifest(t, validatorCache, 0x41, 0x42, 1)
+	_ = applyTokenManifest(t, validatorCache, 0x41, 0x42, 1)
 	validatorRevocation := revokedManifest(t, 0x43)
 	require.Equal(t, manifest.Accepted, validatorCache.ApplyManifest(validatorRevocation, manifest.Uncapped))
+	require.Equal(t, manifest.Accepted, validatorCache.ApplyManifest(revokedManifest(t, 0x49), manifest.Uncapped))
+	listed := validatorRevocation.MasterKey()
+	a := New(Config{
+		Validators:          []consensus.NodeID{consensus.CalcNodeID(listed)},
+		ValidatorMasterKeys: [][33]byte{listed},
+		ValidatorManifests:  validatorCache,
+	})
+	require.False(t, a.IsTrusted(consensus.CalcNodeID(listed)))
 
 	configured := applyTokenManifest(t, publisherCache, 0x44, 0x45, 1)
 	_ = applyTokenManifest(t, publisherCache, 0x46, 0x47, 1)
 	publisherRevocation := revokedManifest(t, 0x48)
 	require.Equal(t, manifest.Accepted, publisherCache.ApplyManifest(publisherRevocation, manifest.Uncapped))
+	require.Equal(t, manifest.Accepted, publisherCache.ApplyManifest(revokedManifest(t, 0x4a), manifest.Uncapped))
 
 	saveErr := errors.New("save failed")
 	closeErr := errors.New("close failed")
@@ -76,10 +86,11 @@ func TestComponentsStopPersistsRoleFilteredManifestsAndReportsFailures(t *testin
 		return nil
 	}}
 	components := &Components{
+		Adaptor:                 a,
 		Engine:                  engine,
 		ValidatorManifests:      validatorCache,
 		PublisherManifests:      publisherCache,
-		configuredPublisherKeys: [][33]byte{configured},
+		configuredPublisherKeys: [][33]byte{configured, publisherRevocation.MasterKey()},
 		manifestStore:           store,
 	}
 
@@ -87,11 +98,8 @@ func TestComponentsStopPersistsRoleFilteredManifestsAndReportsFailures(t *testin
 	require.ErrorIs(t, err, saveErr)
 	require.ErrorIs(t, err, closeErr)
 	require.Equal(t, []string{"replace", "close"}, store.events)
-	require.NotContains(t, manifestMasters(t, store.stored.Validators), unlisted)
-	require.Contains(t, manifestMasters(t, store.stored.Validators), validatorRevocation.MasterKey())
-	require.Contains(t, manifestMasters(t, store.stored.Publishers), configured)
-	require.Contains(t, manifestMasters(t, store.stored.Publishers), publisherRevocation.MasterKey())
-	require.Len(t, store.stored.Publishers, 2)
+	require.Equal(t, [][]byte{validatorRevocation.Serialized()}, store.stored.Validators)
+	require.ElementsMatch(t, components.configuredPublisherKeys, manifestMasters(t, store.stored.Publishers))
 
 	require.ErrorIs(t, components.Stop(), saveErr)
 	require.Equal(t, []string{"replace", "close"}, store.events)

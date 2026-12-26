@@ -352,7 +352,7 @@ func (c *Components) stop() {
 		if c.manifestStore != nil {
 			stored := manifest.StoredManifests{
 				Validators: persistedManifests(c.ValidatorManifests, func(master [33]byte) bool {
-					if c.Adaptor != nil && c.Adaptor.IsTrusted(consensus.CalcNodeID(master)) {
+					if c.Adaptor != nil && c.Adaptor.IsListed(consensus.CalcNodeID(master)) {
 						return true
 					}
 					return c.ValidatorList != nil && c.ValidatorList.IsMasterListed(master)
@@ -373,15 +373,14 @@ func (c *Components) stop() {
 }
 
 func persistedManifests(cache *manifest.Cache, keep func([33]byte) bool) [][]byte {
-	if cache == nil {
+	if cache == nil || keep == nil {
 		return nil
 	}
 	var out [][]byte
 	for _, entry := range cache.Snapshot() {
-		if !entry.Revoked() && (keep == nil || !keep(entry.MasterKey())) {
-			continue
+		if keep(entry.MasterKey()) {
+			out = append(out, entry.Serialized())
 		}
-		out = append(out, entry.Serialized())
 	}
 	return out
 }
