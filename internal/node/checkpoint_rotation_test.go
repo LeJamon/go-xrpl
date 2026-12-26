@@ -12,6 +12,7 @@ import (
 	"github.com/LeJamon/go-xrpl/config"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -125,9 +126,9 @@ func TestOnlineDeleteKeepsLastRotatedLedgerReadable(t *testing.T) {
 				NodeSize:        "small",
 				LedgerCacheSize: &ledgerCacheSize,
 				DatabasePath:    filepath.Join(dir, "relational"),
-				NodeDB:          config.NodeDBConfig{Path: filepath.Join(dir, "nodes"), OnlineDelete: int(interval)},
+				NodeDB:          config.NodeDBConfig{Path: filepath.Join(dir, "nodes"), OnlineDelete: int(interval), FastLoad: true},
 			}
-			runtime, _, _ := startRotationRuntime(t, cfg, service.StartupFresh)
+			runtime, _, stopRuntime := startRotationRuntime(t, cfg, service.StartupFresh)
 			require.NoError(t, runtime.configureMaintenance())
 			env := jtx.NewTestEnv(t)
 			env.SetVerifySignatures(true)
@@ -196,6 +197,23 @@ func TestOnlineDeleteKeepsLastRotatedLedgerReadable(t *testing.T) {
 
 				lastRotated, want = validated, read(validated)
 			}
+			boundarySeq := runtime.rotator.MinimumOnline() - 1
+			boundary, err := runtime.ledger.GetLedgerBySequence(boundarySeq)
+			require.NoError(t, err)
+			boundaryHash := boundary.Hash()
+			boundaryContents := read(boundary)
+			stopRuntime()
+
+			restarted, _, _ := startRotationRuntime(t, cfg, service.StartupNormal)
+			require.NoError(t, restarted.configureMaintenance())
+			restored, err := restarted.ledger.GetLedgerBySequence(boundarySeq)
+			require.NoError(t, err)
+			require.Equal(t, boundaryHash, restored.Hash())
+			require.True(t, restored.IsValidated())
+			require.True(t, restarted.ledger.HasCompleteLedgerHash(boundarySeq, boundaryHash))
+			require.Equal(t, boundaryContents, read(restored))
+			_, err = restarted.ledger.GetLedgerBySequence(boundarySeq - 1)
+			require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
 		})
 	}
 }

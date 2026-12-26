@@ -1762,8 +1762,11 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 		}
 		return open, nil
 	}
-	if !complete || s.nodeStore == nil || s.shamapFamily == nil {
+	if s.nodeStore == nil || s.shamapFamily == nil {
 		return nil, svcerr.ErrLedgerNotFound
+	}
+	if !complete {
+		return s.restoreRetainedLedger(ctx, seq)
 	}
 
 	if err := ctx.Err(); err != nil {

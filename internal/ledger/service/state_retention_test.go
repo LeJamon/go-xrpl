@@ -103,11 +103,13 @@ func TestStateRetentionKeepsOnlyReadableLedgerBelowFloor(t *testing.T) {
 		name        string
 		storeHeader bool
 		storeState  bool
+		missingTx   bool
 		complete    string
 	}{
 		{name: "readable", storeHeader: true, storeState: true, complete: "9-20"},
 		{name: "missing header", storeState: true, complete: "10-20"},
 		{name: "missing state", storeHeader: true, complete: "10-20"},
+		{name: "missing transactions", storeHeader: true, storeState: true, missingTx: true, complete: "10-20"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, db, family := newRetentionTestService(t)
@@ -125,15 +127,19 @@ func TestStateRetentionKeepsOnlyReadableLedgerBelowFloor(t *testing.T) {
 				}))
 				return l
 			}
-			oldest := buildLedger(oldFamily, "last-rotated-state", 9)
+			oldest := buildLedger(oldFamily, "last-rotated-state", 9).Header()
+			if tc.missingTx {
+				oldest.TxHash = [32]byte{0x90}
+				oldest.Hash = header.CalculateHash(oldest)
+			}
 			if tc.storeHeader {
 				require.NoError(t, db.Store(t.Context(), &nodestore.Node{
-					Type: nodestore.NodeLedger, Hash: nodestore.Hash256(oldest.Hash()), Data: oldest.SerializeHeader(), LedgerSeq: 9,
+					Type: nodestore.NodeLedger, Hash: nodestore.Hash256(oldest.Hash), Data: header.AddRaw(oldest, true), LedgerSeq: 9,
 				}))
 			}
 			svc.validatedLedger = buildLedger(family, "validated-state", 20)
 			seedCompleteLedgers(t, svc, 5, 20)
-			svc.completeLedgerHashes[9] = oldest.Hash()
+			svc.completeLedgerHashes[9] = oldest.Hash
 			svc.AdvanceMinimumOnlineFloor(10)
 			require.Equal(t, "9-20", svc.completeLedgersString())
 
@@ -145,8 +151,8 @@ func TestStateRetentionKeepsOnlyReadableLedgerBelowFloor(t *testing.T) {
 				require.True(t, committed)
 			}
 			require.Equal(t, tc.complete, svc.completeLedgersString())
-			if tc.storeHeader && tc.storeState {
-				h, err := svc.loadStoredLedgerHeaderByHash(t.Context(), oldest.Hash())
+			if tc.storeHeader && tc.storeState && !tc.missingTx {
+				h, err := svc.loadStoredLedgerHeaderByHash(t.Context(), oldest.Hash)
 				require.NoError(t, err)
 				require.NotNil(t, h)
 				require.NoError(t, svc.verifyStoredSHAMap(t.Context(), h.AccountHash, shamap.TypeState))

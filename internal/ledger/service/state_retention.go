@@ -9,6 +9,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/storage/nodestore"
 )
@@ -96,6 +97,68 @@ func (s *Service) PrepareStateRetention(
 		}
 	}
 	return 0, nil, errStateRetentionChanged
+}
+
+// Startup indexes only the validated tip. Rebuild the boundary entry on
+// demand, keeping the generation pinned until the verified hash is published.
+func (s *Service) restoreRetainedLedger(ctx context.Context, seq uint32) (*ledger.Ledger, error) {
+	s.completeMu.RLock()
+	floor := s.completeLedgerFloor
+	s.completeMu.RUnlock()
+	if floor <= 1 || seq != floor-1 {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	store := s.nodeStore.capabilities()
+	if store.durableSnapshot == nil || store.generations == nil {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	_, release, err := store.durableSnapshot.AcquireDurableSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if _, minimum := store.generations.GenerationState(); minimum != floor {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+
+	tip := s.GetValidatedLedger()
+	hash, known, err := s.canonicalLedgerHashFromTip(ctx, tip, seq)
+	if err != nil {
+		return nil, err
+	}
+	if !known {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	retained, err := s.loadVerifiedStoredLedgerByHash(ctx, hash)
+	if errors.Is(err, errStoredLedgerUnavailable) || isUnavailableSHAMapNode(err) {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if retained.Sequence() != seq {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	s.completeMu.Lock()
+	defer s.completeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.validatedLedger != tip || s.completeLedgerFloor != floor {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	if existing, ok := s.completeLedgerHashes[seq]; ok && existing != hash {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	if _, pending := s.completeLedgerTokens[seq]; pending {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	s.completeLedgerHashes[seq] = hash
+	s.completedLedgers.add(seq)
+	return retained, nil
 }
 
 // preserveLedgerBelowFloor keeps the oldest complete ledger readable after the rotation.
