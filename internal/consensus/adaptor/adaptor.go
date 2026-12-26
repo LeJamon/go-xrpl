@@ -161,16 +161,12 @@ type Adaptor struct {
 	// is distinct from it when multiple publishers are configured.
 	unlBlocked        func() bool
 	quorumUnavailable func() bool
-	// refreshUNL is the aggregator's Tick, driven once per round so the
-	// lock-down flag tracks a lapsing list faster than the 30s ticker
-	// (rippled refreshes via updateTrusted at every ledger close).
+	// refreshUNL is the aggregator's state-only trust refresh, driven once per
+	// round so expiry and rotations are reflected before trust decisions. Disk
+	// cache writes and list broadcasts remain on the periodic publisher tick.
 	refreshUNL func()
 	// listedFn resolves validator-list membership (Aggregator.IsListed).
 	listedFn func(consensus.NodeID) bool
-
-	// refreshInFlight single-flights RefreshUNLState's background refresh so
-	// per-round dispatches can't pile up goroutines if a tick runs slow.
-	refreshInFlight atomic.Bool
 
 	// relayValidations is the operator's [relay_validations] stance.
 	// Immutable after New — read without a.mu.

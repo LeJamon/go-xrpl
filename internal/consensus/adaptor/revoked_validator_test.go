@@ -2,7 +2,6 @@ package adaptor
 
 import (
 	"testing"
-	"testing/synctest"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
@@ -25,36 +24,29 @@ func validatorsWithRevocable(t *testing.T, others byte) (*manifest.Manifest, []c
 }
 
 func TestRevokedValidatorLeavesTrustedSetAtUNLRefresh(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		revocation, nodes, masters := validatorsWithRevocable(t, 5)
-		cache := manifest.NewCache()
-		a := New(Config{ValidatorManifests: cache, Validators: nodes, ValidatorMasterKeys: masters})
-		published := 0
-		a.OnTrustSettled(func() { published++ })
-		published = 0
-		refresh := func() {
-			a.RefreshUNLState()
-			synctest.Wait()
-		}
+	revocation, nodes, masters := validatorsWithRevocable(t, 5)
+	cache := manifest.NewCache()
+	a := New(Config{ValidatorManifests: cache, Validators: nodes, ValidatorMasterKeys: masters})
+	published := 0
+	a.OnTrustSettled(func() { published++ })
+	published = 0
 
-		refresh()
-		require.Zero(t, published, "an unchanged set is not published")
-		require.Equal(t, 5, a.GetQuorum())
+	a.RefreshUNLState()
+	require.Zero(t, published, "an unchanged set is not published")
+	require.Equal(t, 5, a.GetQuorum())
 
-		require.Equal(t, manifest.Accepted, cache.ApplyManifest(revocation, manifest.Uncapped))
-		require.True(t, a.IsTrusted(nodes[0]), "trust ends at the next refresh, not at manifest intake")
-		refresh()
-		refresh()
-		require.Equal(t, 1, published)
+	require.Equal(t, manifest.Accepted, cache.ApplyManifest(revocation, manifest.Uncapped))
+	require.True(t, a.IsTrusted(nodes[0]), "trust ends at the next refresh, not at manifest intake")
+	a.RefreshUNLState()
+	require.Equal(t, 1, published)
 
-		require.Equal(t, masters[1:], a.GetTrustedMasterKeys())
-		require.Equal(t, nodes[1:], a.GetTrustedValidators())
-		require.Equal(t, 4, a.GetQuorum())
-		require.False(t, a.IsTrusted(nodes[0]))
-		require.True(t, a.IsListed(nodes[0]))
-		require.Equal(t, masters, a.GetListedMasterKeys())
-		require.False(t, a.IsUNLBlocked())
-	})
+	require.Equal(t, masters[1:], a.GetTrustedMasterKeys())
+	require.Equal(t, nodes[1:], a.GetTrustedValidators())
+	require.Equal(t, 4, a.GetQuorum())
+	require.False(t, a.IsTrusted(nodes[0]))
+	require.True(t, a.IsListed(nodes[0]))
+	require.Equal(t, masters, a.GetListedMasterKeys())
+	require.False(t, a.IsUNLBlocked())
 }
 
 func TestRevokedValidatorIsNeverAddedToTrustedSet(t *testing.T) {

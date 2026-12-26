@@ -381,6 +381,11 @@ type Aggregator struct {
 
 	cacheOps cacheFileOps
 
+	// pendingBroadcasts records rotations promoted by a synchronous trust
+	// refresh. They are drained by the next periodic Tick, outside the
+	// round-start critical path.
+	pendingBroadcasts []promotion
+
 	changes changeDispatcher
 }
 
@@ -771,28 +776,36 @@ func (a *Aggregator) updateSiteStateOccurrence(uri string, occurrence int, lastF
 	}
 }
 
-// Tick performs a time-driven promotion sweep across every publisher
-// and emits OnChange if the resulting trusted union changed. Callers
-// should invoke this periodically (rippled drives it from updateTrusted
-// at every ledger close, ValidatorList.cpp:1910-1928); without an
-// external tick a pending rotation announced during a quiet period
-// remains pending.
-//
-// Safe to call from any goroutine. Briefly takes the aggregator lock.
-func (a *Aggregator) Tick() {
-	a.mu.Lock()
+type promotion struct {
+	publisher PublisherKey
+	sequence  uint32
+}
+
+func (a *Aggregator) refreshTrustLocked() {
 	now := a.clock()
-	type promotion struct {
-		publisher PublisherKey
-		sequence  uint32
-	}
-	promoted := make([]promotion, 0, len(a.state))
 	for pubKey, s := range a.state {
 		if sequence := a.promoteRemainingLocked(s, now); sequence != 0 {
-			promoted = append(promoted, promotion{publisher: pubKey, sequence: sequence})
+			a.pendingBroadcasts = append(a.pendingBroadcasts, promotion{publisher: pubKey, sequence: sequence})
 		}
 	}
 	a.recomputeAndEmitLocked()
+}
+
+// RefreshTrust waits for publisher changes to reach consensus before the
+// round starts. Tick handles disk writes and broadcasts outside the engine lock.
+func (a *Aggregator) RefreshTrust() {
+	a.mu.Lock()
+	a.refreshTrustLocked()
+	a.mu.Unlock()
+	a.dispatchChangesAndWait()
+}
+
+// Tick promotes pending lists and broadcasts any rotations since the last tick.
+func (a *Aggregator) Tick() {
+	a.mu.Lock()
+	a.refreshTrustLocked()
+	promoted := a.pendingBroadcasts
+	a.pendingBroadcasts = nil
 	a.mu.Unlock()
 	a.flushCacheWrites()
 	a.dispatchChanges()

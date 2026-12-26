@@ -348,6 +348,8 @@ func (e *Engine) refreshValidationConfigDeferredLocked() int {
 }
 
 // refreshUNLStateDeferredLocked requires e.mu and an active post-unlock scope.
+// RefreshUNLState installs the complete in-memory trust view synchronously;
+// only publisher cache I/O and broadcasts remain off this critical path.
 func (e *Engine) refreshUNLStateDeferredLocked() {
 	tracker := e.validationTracker
 	if tracker == nil {
@@ -1006,6 +1008,11 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		e.firstRound = false
 	}
 
+	// Refresh cached manifest revocations before any trust-dependent round
+	// work. Rippled updates its trusted set at round start; the resulting view
+	// must drive NegativeUNL deltas and proposal replay in this same round.
+	e.refreshUNLStateDeferredLocked()
+
 	// Before the mode switch so it runs in every mode (preStartRound parity).
 	e.driveNegativeUNLNewValidatorsLocked()
 
@@ -1032,13 +1039,9 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		}
 	}
 
-	// Kick off a trust-view refresh so the bow-out reacts to an expiring list
-	// within a round or two rather than only on the aggregator's 30s tick
-	// (rippled recomputes via updateTrusted at every ledger close).
-	e.refreshUNLStateDeferredLocked()
-	// RefreshUNLState may synchronously publish a trust-change callback in
-	// tests and lightweight adaptors. Apply its queued removals before the
-	// round resets or replays any buffered proposal state.
+	// RefreshUNLState synchronously publishes any trust-change callback. Apply
+	// its queued removals before the round resets or replays buffered proposal
+	// state.
 	e.purgePendingTrustLocked()
 
 	// Voluntary bow-out: an expired validator list means our trust view is

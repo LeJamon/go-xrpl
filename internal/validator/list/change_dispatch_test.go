@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
@@ -66,6 +67,39 @@ func TestChangeDispatcherSlowCallbackDoesNotBlockAggregator(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("dispatcher did not finish")
 	}
+}
+
+func TestChangeDispatcherDrainAndWaitIncludesActiveDrainer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		agg := &Aggregator{}
+		release := make(chan struct{})
+		agg.changes.enqueue(changeEvent{callback: func(_ []consensus.NodeID, _ [][33]byte) {
+			<-release
+		}})
+		agg.dispatchChangesAsync()
+		synctest.Wait()
+
+		delivered := false
+		agg.changes.enqueue(changeEvent{callback: func(_ []consensus.NodeID, _ [][33]byte) {
+			delivered = true
+		}})
+		done := make(chan struct{})
+		go func() {
+			agg.dispatchChangesAndWait()
+			close(done)
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("refresh returned while the previous callback was blocked")
+		default:
+		}
+		close(release)
+		<-done
+		if !delivered {
+			t.Fatal("refresh returned before the queued callback ran")
+		}
+	})
 }
 
 func TestChangeDispatcherRetainsPayloadAndClonesDelivery(t *testing.T) {

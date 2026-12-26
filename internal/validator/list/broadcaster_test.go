@@ -410,11 +410,15 @@ func TestAggregatorTickPromotesAndBroadcastsWithoutReadSideMutation(t *testing.T
 	}
 
 	pubKey := list.PublisherKey(pub.masterPub)
+	agg.RefreshTrust()
+	if got := agg.PublisherSnapshot()[0].Sequence; got != 10 {
+		t.Fatalf("RefreshTrust did not promote pending list: got sequence %d", got)
+	}
+	if _, masters := agg.TrustedValidators(); len(masters) != 1 || masters[0] != validator {
+		t.Fatalf("RefreshTrust did not update trusted set: %+v", masters)
+	}
 	agg.RecordPeerSequence(2, pubKey, 10)
 	agg.Tick()
-	if got := agg.PublisherSnapshot()[0].Sequence; got != 10 {
-		t.Fatalf("Tick did not promote pending list: got sequence %d", got)
-	}
 	if got := agg.PeerSequence(2, pubKey); got != 10 {
 		t.Fatalf("promotion recorded retained maximum instead of promoted sequence: got %d", got)
 	}

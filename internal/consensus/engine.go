@@ -515,9 +515,11 @@ type trustOracle interface {
 	// publisher list expired or no listed validator is left to trust.
 	IsUNLBlocked() bool
 
-	// RefreshUNLState re-evaluates the validator-list trust view against the
-	// live clock and the revoked master keys so the trusted set and
-	// IsUNLBlocked reflect both this round. Called once per round-start.
+	// RefreshUNLState synchronously re-evaluates publisher expiry/rotation and
+	// cached manifest revocations. It must not return until the trusted set,
+	// quorum, and IsUNLBlocked reflect that same view for this round. Any cache
+	// disk writes or list broadcasts may remain on the periodic publisher path.
+	// Called once per round-start.
 	RefreshUNLState()
 
 	// GetCookie returns the validator's per-boot sfCookie value.
