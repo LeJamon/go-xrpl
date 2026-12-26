@@ -161,10 +161,7 @@ type Adaptor struct {
 	// is distinct from it when multiple publishers are configured.
 	unlBlocked        func() bool
 	quorumUnavailable func() bool
-	// refreshUNL is the aggregator's state-only trust refresh, driven once per
-	// round so expiry and rotations are reflected before trust decisions. Disk
-	// cache writes and list broadcasts remain on the periodic publisher tick.
-	refreshUNL func()
+	refreshUNL        func() func()
 	// listedFn resolves validator-list membership (Aggregator.IsListed).
 	listedFn          func(consensus.NodeID) bool
 	publisherListings func() [][33]byte
@@ -402,8 +399,8 @@ type Config struct {
 	// QuorumUnavailable reports that publisher availability makes a safe
 	// validation quorum unachievable (nil: never).
 	QuorumUnavailable func() bool
-	// RefreshUNL re-evaluates the list trust view (nil: no-op).
-	RefreshUNL func()
+	// RefreshUNL updates publisher trust and returns any deferred I/O.
+	RefreshUNL func() func()
 	// Listed resolves list membership (nil: nothing is listed).
 	Listed func(consensus.NodeID) bool
 	// PublisherListings reads the immutable publisher membership snapshot.

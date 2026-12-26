@@ -691,16 +691,13 @@ func (a *Adaptor) IsUNLBlocked() bool {
 	return a.unlRevoked.Load() || (a.unlBlocked != nil && a.unlBlocked())
 }
 
-// RefreshUNLState synchronously refreshes publisher expiry/rotation state and
-// removes manifest-revoked validators from the effective trust view. This is
-// the round-start safety boundary: callers may immediately read trust, quorum,
-// and UNL deltas after it returns. Publisher cache writes and list broadcasts
-// remain on the periodic publisher tick, outside this state-only path.
-func (a *Adaptor) RefreshUNLState() {
+func (a *Adaptor) RefreshUNLState() func() {
+	var afterUnlock func()
 	if a.refreshUNL != nil {
-		a.refreshUNL()
+		afterUnlock = a.refreshUNL()
 	}
 	a.dropRevokedValidators()
+	return afterUnlock
 }
 
 // IsAmendmentBlocked reports whether an unsupported amendment has activated.

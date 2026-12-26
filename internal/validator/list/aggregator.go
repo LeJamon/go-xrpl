@@ -382,11 +382,6 @@ type Aggregator struct {
 
 	cacheOps cacheFileOps
 
-	// pendingBroadcasts records rotations promoted by a synchronous trust
-	// refresh. They are drained by the next periodic Tick, outside the
-	// round-start critical path.
-	pendingBroadcasts []promotion
-
 	changes changeDispatcher
 }
 
@@ -782,37 +777,46 @@ type promotion struct {
 	sequence  uint32
 }
 
-func (a *Aggregator) refreshTrustLocked() {
+func (a *Aggregator) refreshTrust() []promotion {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	now := a.clock()
+	var promoted []promotion
 	for pubKey, s := range a.state {
 		if sequence := a.promoteRemainingLocked(s, now); sequence != 0 {
-			a.pendingBroadcasts = append(a.pendingBroadcasts, promotion{publisher: pubKey, sequence: sequence})
+			promoted = append(promoted, promotion{publisher: pubKey, sequence: sequence})
 		}
 	}
 	a.recomputeAndEmitLocked()
+	return promoted
 }
 
-// RefreshTrust waits for publisher changes to reach consensus before the
-// round starts. Tick handles disk writes and broadcasts outside the engine lock.
-func (a *Aggregator) RefreshTrust() {
-	a.mu.Lock()
-	a.refreshTrustLocked()
-	a.mu.Unlock()
-	a.dispatchChangesAndWait()
-}
-
-// Tick promotes pending lists and broadcasts any rotations since the last tick.
-func (a *Aggregator) Tick() {
-	a.mu.Lock()
-	a.refreshTrustLocked()
-	promoted := a.pendingBroadcasts
-	a.pendingBroadcasts = nil
-	a.mu.Unlock()
-	a.flushCacheWrites()
-	a.dispatchChanges()
+func (a *Aggregator) broadcastPromotions(promoted []promotion) {
 	for _, item := range promoted {
 		a.broadcastLatest(item.publisher, 0, item.sequence)
 	}
+}
+
+// RefreshTrust waits for trust changes to reach consensus and returns any
+// publisher I/O to run after the engine lock is released.
+func (a *Aggregator) RefreshTrust() func() {
+	promoted := a.refreshTrust()
+	a.dispatchChangesAndWait()
+	if len(promoted) == 0 {
+		return nil
+	}
+	return func() {
+		a.flushCacheWrites()
+		a.broadcastPromotions(promoted)
+	}
+}
+
+// Tick promotes pending lists and broadcasts rotations.
+func (a *Aggregator) Tick() {
+	promoted := a.refreshTrust()
+	a.flushCacheWrites()
+	a.dispatchChanges()
+	a.broadcastPromotions(promoted)
 }
 
 // handleRevocation removes a publisher's contribution when its master

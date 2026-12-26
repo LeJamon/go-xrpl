@@ -351,14 +351,13 @@ func (e *Engine) refreshValidationConfigDeferredLocked() int {
 // RefreshUNLState installs the complete in-memory trust view synchronously;
 // only publisher cache I/O and broadcasts remain off this critical path.
 func (e *Engine) refreshUNLStateDeferredLocked() {
-	tracker := e.validationTracker
-	if tracker == nil {
-		e.adaptor.RefreshUNLState()
-		return
+	if tracker := e.validationTracker; tracker != nil {
+		tracker.beginFinalityDeferral()
+		e.pendingPostUnlock = append(e.pendingPostUnlock, tracker.endFinalityDeferral)
 	}
-	tracker.beginFinalityDeferral()
-	e.adaptor.RefreshUNLState()
-	e.pendingPostUnlock = append(e.pendingPostUnlock, tracker.endFinalityDeferral)
+	if afterUnlock := e.adaptor.RefreshUNLState(); afterUnlock != nil {
+		e.pendingPostUnlock = append(e.pendingPostUnlock, afterUnlock)
+	}
 }
 
 var _ consensus.EngineTerminal = (*Engine)(nil)
