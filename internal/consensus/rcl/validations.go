@@ -246,10 +246,8 @@ type ValidationTracker struct {
 	// the trie; the tracker then falls back to flat hash-count support.
 	ancestry LedgerAncestryProvider
 
-	// trie holds branch support for every trusted validator's latest tip,
-	// including validators on the negUNL, so they continue to steer
-	// GetPreferred and proposersFinished. Full-validation quorum counts
-	// exclude negUNL validators separately. nil when ancestry is unset.
+	// trie tracks the last acquired tips for branch selection, including
+	// negative-UNL validators. Quorum counts use the current trusted set.
 	trie *ledgertrie.Trie
 
 	// trieTips records each validator's current trie tip so a newer
@@ -341,11 +339,12 @@ func (vt *ValidationTracker) updateTrustedQuorumAndNegativeUNL(
 }
 
 func (vt *ValidationTracker) setTrustedLocked(nodes []consensus.NodeID) {
-	vt.trusted = make(map[consensus.NodeID]bool)
+	previous := vt.trusted
+	vt.trusted = make(map[consensus.NodeID]bool, len(nodes))
 	for _, node := range nodes {
 		vt.trusted[node] = true
 	}
-	vt.rebuildTrieLocked()
+	vt.trustChangedLocked(previous)
 }
 
 // setQuorumUnavailableFunc installs the live finality safety gate.
@@ -1347,13 +1346,8 @@ func (vt *ValidationTracker) currentNodeIDs() []consensus.NodeID {
 	return ids
 }
 
-// flushStale drops non-current validations from the steering indexes (byNode
-// + trie tips), mirroring rippled's current() sweep inside withTrie
-// (Validations.h:509-533): a silent validator must stop steering
-// preferred-ledger selection once its last validation ages past the isCurrent
-// window. Driven from the engine heartbeat because ExpireOld only runs on
-// full-validation progress — during a stall it never fires. Per-ledger
-// history (vt.validations) still ages via ExpireOld.
+// flushStale removes stale current validations and their matching trie tips.
+// The engine heartbeat runs this even when finality stalls and ExpireOld stops.
 func (vt *ValidationTracker) flushStale() {
 	vt.mu.Lock()
 	defer vt.mu.Unlock()
@@ -1363,8 +1357,7 @@ func (vt *ValidationTracker) flushStale() {
 			continue
 		}
 		delete(vt.byNode, nodeID)
-		vt.unparkLocked(acquiringKey{seq: v.LedgerSeq, id: v.LedgerID}, nodeID)
-		vt.removeTipLocked(nodeID)
+		vt.removeTrieValidationLocked(nodeID, acquiringKey{seq: v.LedgerSeq, id: v.LedgerID})
 	}
 
 	// Age out by-seq evidence and idle enforcer floors — rippled's
@@ -1382,9 +1375,8 @@ func (vt *ValidationTracker) flushStale() {
 	}
 }
 
-// ExpireOld drops validations below minSeq from every index and fires
-// onStale outside the mutex. Trie tips for dropped validators are also
-// removed so phantom branchSupport doesn't linger on stale ancestors.
+// ExpireOld drops old validation sets below minSeq and fires onStale
+// outside the mutex.
 //
 // A set created or read within validationSetExpires is retained even
 // below the sequence floor — rippled's access-age expiry
@@ -1423,8 +1415,7 @@ func (vt *ValidationTracker) ExpireOld(minSeq uint32) {
 			stale = append(stale, v)
 			if latest, ok := vt.byNode[nodeID]; ok && latest == v {
 				delete(vt.byNode, nodeID)
-				vt.unparkLocked(acquiringKey{seq: v.LedgerSeq, id: v.LedgerID}, nodeID)
-				vt.removeTipLocked(nodeID)
+				vt.removeTrieValidationLocked(nodeID, acquiringKey{seq: v.LedgerSeq, id: v.LedgerID})
 			}
 		}
 		delete(vt.validations, ledgerID)
