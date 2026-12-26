@@ -428,14 +428,9 @@ func createQuorum(
 }
 
 func amountEqual(a, b tx.Amount) bool {
-	aAsset := normalizedAsset(assetOf(a))
-	bAsset := normalizedAsset(assetOf(b))
-	if aAsset != bAsset {
-		return false
-	}
-	if !aAsset.IsMPT() {
-		a = amountWithAsset(a, aAsset)
-		b = amountWithAsset(b, bAsset)
+	if a.Currency != b.Currency {
+		a.Currency = normalizedAsset(assetOf(a)).Currency
+		b.Currency = normalizedAsset(assetOf(b)).Currency
 	}
 	comparison, err := a.CompareChecked(b)
 	return err == nil && comparison == 0
