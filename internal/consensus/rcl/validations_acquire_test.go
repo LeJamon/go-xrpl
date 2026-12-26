@@ -399,9 +399,6 @@ func TestValidationTracker_DetrustedParkedValidationNotReplayed(t *testing.T) {
 	}
 }
 
-// Trust rotation rebuilds the parked set from byNode: a de-trusted
-// node's parked entry drops, and re-trusting re-parks its latest
-// validation.
 func TestValidationTracker_TrustChangeReparksFromByNode(t *testing.T) {
 	vt := NewValidationTracker(2)
 	now := time.Now()

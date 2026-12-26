@@ -153,7 +153,7 @@ func (vt *ValidationTracker) rebuildTrieLocked() {
 	}
 }
 
-// trustChangedLocked updates the trie for the nodes added or removed since previous. Caller holds vt.mu.
+// Caller holds vt.mu.
 func (vt *ValidationTracker) trustChangedLocked(previous map[consensus.NodeID]bool) {
 	if vt.trie == nil {
 		return
