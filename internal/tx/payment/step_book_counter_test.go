@@ -313,7 +313,7 @@ func TestBookStepAMMIgnoresOffersBeyondStepLimit(t *testing.T) {
 	removals := make(map[[32]byte]bool)
 	var offered bool
 	step.forEachOffer(NewChildSandbox(base), NewChildSandbox(base), removals, QualityOne, QualityOne,
-		func() bool { return false }, func(e offerExec) bool {
+		func(e offerExec) bool {
 			require.True(t, e.isAMM)
 			offered = true
 			return false

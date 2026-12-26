@@ -155,7 +155,8 @@ type Peer struct {
 	servedRelayedBalance  resource.DecayingBalance
 	relayedLedgerRequests map[relayedLedgerRequest]relayedLedgerRequestState
 
-	tracking atomic.Int32
+	txSetRequests txSetRequests
+	tracking      atomic.Int32
 
 	// whenAcceptEndpoints is the earliest instant this peer may have
 	// another inbound TMEndpoints frame accepted. Enforces the per-peer
@@ -276,6 +277,7 @@ type peerIntake struct {
 	acquisitionEvents      chan<- Event
 	manifestMessages       chan<- *InboundMessage
 	manifestEnqueue        func(*InboundMessage) bool
+	prepareStatus          func(*Peer, []byte) *message.StatusChange
 	inboundReadBudget      *readBudget
 	manifestSpoolDir       string
 	// Zero means DefaultMaxManifestPayload.
@@ -349,6 +351,16 @@ func inboundFrameReservation(header message.Header) int64 {
 func (p *Peer) dispatchEvent(evt Event) bool {
 	if evt.Type == EventMessageReceived {
 		evt.ReceivedAt = time.Now()
+		// Status and transaction frames take different queues after dispatch.
+		// Apply status and capture tracking while still in wire order.
+		switch evt.MessageType {
+		case message.TypeStatusChange:
+			if p.prepareStatus != nil {
+				evt.decodedStatus = p.prepareStatus(p, evt.Payload)
+			}
+		case message.TypeTransaction, message.TypeTransactions:
+			evt.peerDiverged = p.Tracking() == PeerTrackingDiverged
+		}
 		switch describeMessage(evt.MessageType).lane {
 		case laneManifests:
 			if evt.charge == nil {
@@ -1370,10 +1382,17 @@ func (p *Peer) readLoop(ctx context.Context) error {
 		}
 		var decodedEndpoints *message.Endpoints
 		var manifestCount int
+		var txSetRequested bool
 		if header.MessageType == message.TypeEndpoints {
 			decodedEndpoints, err = message.DecodeEndpointsForPeer(payload)
 		} else if header.MessageType == message.TypeManifests {
 			manifestCount, err = message.ManifestCount(payload)
+		} else if header.MessageType == message.TypeLedgerData {
+			var hash []byte
+			hash, err = message.ValidateLedgerData(payload)
+			if hash != nil {
+				txSetRequested = p.takeTxSetRequest([32]byte(hash))
+			}
 		} else {
 			err = message.ValidatePayload(header.MessageType, payload)
 		}
@@ -1402,6 +1421,7 @@ func (p *Peer) readLoop(ctx context.Context) error {
 			Payload:          payload,
 			WireSize:         payloadWireSize,
 			decodedEndpoints: decodedEndpoints,
+			txSetRequested:   txSetRequested,
 			manifestCount:    manifestCount,
 			reservation:      newInboundReservation(p.inboundReadBudget, retainedReservation),
 		})

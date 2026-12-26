@@ -88,7 +88,7 @@ func TestRouterTxSetLearningUsesSpeculativeMemoryWhilePersistenceIsHeld(t *testi
 
 	// The complete set reaches consensus synchronously while the acquired leaf
 	// takes the tx-set learning route. That route must use the sibling account.
-	router.txSetAcquirer.HandleData(data, 7)
+	router.txSetAcquirer.HandleData(data, 7, true)
 	engine.mu.Lock()
 	require.Equal(t, []consensus.TxSetID{consensus.TxSetID(setHash)}, engine.txSets)
 	engine.mu.Unlock()

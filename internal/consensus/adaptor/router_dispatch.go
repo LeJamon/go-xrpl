@@ -762,6 +762,8 @@ type transactionDispatchResult struct {
 	relayed       bool
 }
 
+const maxTransactionLedgerAge = 4 * time.Minute
+
 func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch transactionDispatchResult) {
 	jobPhase := false
 	var jobHash [32]byte
@@ -795,6 +797,10 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 			msg.SelectPeerCharge(dispatch.charge, dispatch.chargeContext)
 			return dispatch
 		}
+	}
+
+	if msg.PeerDiverged || r.needsNetworkLedger() {
+		return dispatch
 	}
 
 	blob := transactionFromMessage(txMsg)
@@ -852,6 +858,9 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 			return dispatch
 		}
 		admittedBad = bad
+	}
+	if r.ledgers != nil && r.ledgers.GetValidatedLedgerAge() > maxTransactionLedgerAge {
+		return dispatch
 	}
 	if admission.hasLastLedgerSequence && r.ledgers != nil &&
 		admission.lastLedgerSequence < r.ledgers.GetValidatedLedgerIndex() {
@@ -972,6 +981,10 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 		)
 	}
 	return dispatch
+}
+
+func (r *Router) needsNetworkLedger() bool {
+	return r.ledgers != nil && r.ledgers.NeedsInitialSync()
 }
 
 func transactionHasRoleSignature(transaction tx.Transaction) bool {

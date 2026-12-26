@@ -76,8 +76,8 @@ func (s *stubHistorian) GetTrustedFullValidations(id consensus.LedgerID, seq uin
 	return out
 }
 
-func (s *stubHistorian) GetPreferred(largestIssued uint32) (consensus.LedgerID, uint32, bool) {
-	return s.preferredID, s.preferredSeq, s.preferredOK
+func (s *stubHistorian) GetPreferred(largestIssued uint32) (consensus.PreferredLedger, bool) {
+	return consensus.PreferredLedger{ID: s.preferredID, Seq: s.preferredSeq}, s.preferredOK
 }
 
 func (s *stubHistorian) PreferredFromValidations(minSeq uint32) (consensus.LedgerID, uint32, bool) {
