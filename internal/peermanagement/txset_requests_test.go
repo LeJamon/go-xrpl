@@ -106,6 +106,8 @@ func TestTxSetRequestsExpireAndRenew(t *testing.T) {
 
 		ask()
 		time.Sleep(time.Minute + time.Nanosecond)
+		require.False(t, p.takeTxSetRequest([32]byte{2}))
+		require.Empty(t, p.txSetRequests.pending)
 		ask()
 		require.True(t, take())
 		require.False(t, take())

@@ -20,6 +20,15 @@ type txSetReplies struct {
 	expires time.Time
 }
 
+// Requests can be renewed for one timeout after their replies become late.
+func (r *txSetRequests) dropForgotten(now time.Time) {
+	for hash, replies := range r.pending {
+		if now.Sub(replies.expires) > txSetRequestTimeout {
+			delete(r.pending, hash)
+		}
+	}
+}
+
 func (p *Peer) sendTxSetRequest(hash [32]byte, frame []byte) error {
 	r := &p.txSetRequests
 	r.mu.Lock()
@@ -31,12 +40,7 @@ func (p *Peer) sendTxSetRequest(hash [32]byte, frame []byte) error {
 	if r.pending == nil {
 		r.pending = make(map[[32]byte]txSetReplies)
 	}
-	// A new request also renews replies up to one timeout late.
-	for h, replies := range r.pending {
-		if now.Sub(replies.expires) > txSetRequestTimeout {
-			delete(r.pending, h)
-		}
-	}
+	r.dropForgotten(now)
 	r.pending[hash] = txSetReplies{
 		count:   min(r.pending[hash].count+1, maxTxSetReplies),
 		expires: now.Add(txSetRequestTimeout),
@@ -64,6 +68,8 @@ func (p *Peer) takeTxSetRequest(hash [32]byte) bool {
 	r := &p.txSetRequests
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	now := time.Now()
+	r.dropForgotten(now)
 	replies, ok := r.pending[hash]
 	if !ok {
 		return false
@@ -74,5 +80,5 @@ func (p *Peer) takeTxSetRequest(hash [32]byte) bool {
 	} else {
 		r.pending[hash] = replies
 	}
-	return !time.Now().After(replies.expires)
+	return !now.After(replies.expires)
 }
