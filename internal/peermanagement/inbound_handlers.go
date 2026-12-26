@@ -794,6 +794,7 @@ func (o *Overlay) serveDoTransactionsContext(ctx context.Context, peerID PeerID,
 			Status:           status,
 			ReceiveTimestamp: receiveTimestamp,
 			Deferred:         record.Deferred,
+			DeferredSet:      true,
 		})
 	}
 	if repeated {

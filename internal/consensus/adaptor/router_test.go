@@ -408,6 +408,7 @@ func TestRouterRelaysSubmittedTransaction(t *testing.T) {
 			require.Equal(t, message.TxStatusCurrent, relayed.Status)
 			require.NotZero(t, relayed.ReceiveTimestamp)
 			require.Equal(t, queued, relayed.Deferred)
+			require.True(t, relayed.DeferredSet)
 		})
 	}
 }
@@ -462,6 +463,7 @@ func TestRouterRelaysPendingTransactionOncePerInterval(t *testing.T) {
 	require.Equal(t, message.TxStatusNew, relayed.Status)
 	require.NotZero(t, relayed.ReceiveTimestamp)
 	require.False(t, relayed.Deferred)
+	require.False(t, relayed.DeferredSet)
 }
 
 func TestRouterDropsStandaloneBatchInnerTransaction(t *testing.T) {

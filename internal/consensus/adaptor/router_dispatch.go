@@ -962,6 +962,7 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 			RawTransaction: canonicalBlob,
 			Status:         message.TxStatusCurrent,
 			Deferred:       outcome.Queued,
+			DeferredSet:    true,
 		})
 	} else {
 		r.logger.Debug("inbound tx rejected by pending pool",
@@ -1011,6 +1012,7 @@ func (r *TransactionRelay) RelaySubmittedTransaction(hash [32]byte, blob []byte,
 		RawTransaction: blob,
 		Status:         message.TxStatusCurrent,
 		Deferred:       queued,
+		DeferredSet:    true,
 	})
 }
 
