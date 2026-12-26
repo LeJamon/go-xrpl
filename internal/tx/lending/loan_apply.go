@@ -154,7 +154,6 @@ func (l *LoanDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 	if b.OwnerCount == 0 && lendNumForRules(b.DebtTotal, ctx.Rules()).Signum() != 0 {
 		b.DebtTotal = ""
 	}
-	associateBrokerAsset(b, vinfo.Asset, ctx.Rules())
 	if res := updateBroker(ctx, brokerKey, b); res != ter.TesSUCCESS {
 		return res
 	}
@@ -167,7 +166,7 @@ func (l *LoanDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 	} else if e := tx.AdjustOwnerCount(ctx.View, loan.Borrower, -1); e != nil {
 		return ter.TefINTERNAL
 	}
-	return ter.TesSUCCESS
+	return associateVaultAsset(vinfo, ctx.Rules())
 }
 
 // -------------------- LoanManage --------------------

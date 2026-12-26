@@ -63,7 +63,14 @@ func associateBrokerAsset(b *loanBrokerData, asset tx.Asset, rules *amendment.Ru
 func associateVaultAsset(v *vault.VaultLending, rules *amendment.Rules) ter.Result {
 	native := v.Asset.IsNative()
 	integral := native || v.Asset.IsMPT()
-	for _, field := range []*string{&v.AssetsTotal, &v.AssetsAvailable, &v.AssetsMaximum, &v.LossUnrealized} {
+	for _, field := range []*string{
+		&v.AssetsTotal,
+		&v.AssetsAvailable,
+		&v.AssetsMaximum,
+		&v.LossUnrealized,
+		&v.AssetsDeployed,
+		&v.YieldUnrealized,
+	} {
 		rounded := lendNumForRules(*field, rules).RoundToAsset(integral)
 		if native && exceedsXRPRange(rounded) {
 			return ter.TefEXCEPTION
