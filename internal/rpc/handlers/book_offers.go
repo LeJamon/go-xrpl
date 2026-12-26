@@ -47,10 +47,7 @@ func (m *BookOffersMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 
 	// rippled BookOffers.cpp:45-49 runs RPC::lookupLedger BEFORE per-field
 	// validation. A bogus ledger_index combined with missing taker_pays must
-	// surface lgrNotFound, not invalidParams (Book_test.cpp:1329-1336). For
-	// the keyword specifiers (validated/current/closed/"") the service layer
-	// always has the handles, so we only pre-resolve when the caller named
-	// an explicit hash or numeric seq.
+	// surface lgrNotFound, not invalidParams (Book_test.cpp:1329-1336).
 	ledgerIndex, queryCtx, ledgerErr := preResolveLedger(ctx, probe)
 	if ledgerErr != nil {
 		return nil, ledgerErr

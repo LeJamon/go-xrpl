@@ -57,8 +57,6 @@ func (a *LedgerServiceAdapter) GetValidatedLedgerIndex() uint32 {
 	return a.svc.GetValidatedLedgerIndex()
 }
 
-// GetValidatedLedgerAge returns the age of trusted validation used for RPC
-// ledger-admission checks.
 func (a *LedgerServiceAdapter) GetValidatedLedgerAge() time.Duration {
 	return a.svc.GetValidatedLedgerAge()
 }

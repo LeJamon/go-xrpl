@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ledgerClosedMock wraps mockLedgerService and overrides GetLedgerByHash
 type ledgerClosedMock struct {
 	*mockLedgerService
 	getLedgerByHashFn func(hash [32]byte) (types.LedgerReader, error)

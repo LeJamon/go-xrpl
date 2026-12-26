@@ -716,7 +716,6 @@ func getLedgerByHashContext(ctx context.Context, svc types.LedgerReadService, ha
 	return svc.GetLedgerByHash(hash)
 }
 
-// resolvedLedgerSelector names l itself for a later query, since its index may resolve to another ledger.
 func resolvedLedgerSelector(l types.LedgerReader) string {
 	if !l.IsClosed() {
 		return ledgerselector.Current().String()

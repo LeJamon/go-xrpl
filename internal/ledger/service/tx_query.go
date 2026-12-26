@@ -732,9 +732,6 @@ func transactionMetadata(data []byte) (map[string]any, uint32) {
 }
 
 func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*query.LedgerContext, error) {
-	// Keep the published in-memory view authoritative. In particular, do not
-	// replace a same-sequence fork with a stale relational row while completion
-	// state still identifies another hash.
 	history, _, expectedHash, complete, err := s.lookupLedgerBySequenceContext(ctx, sequence)
 	if err != nil {
 		return nil, err
