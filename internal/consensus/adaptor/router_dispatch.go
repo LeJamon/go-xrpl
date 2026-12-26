@@ -467,6 +467,9 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 
 func (r *Router) observeValidation(hash [32]byte, peer uint64) (firstSeen, bad bool) {
 	r.gossip.RecordMessageSource(hash, peer)
+	if r.ownValidations != nil && r.ownValidations.touchIfPresent(hash) {
+		return false, false
+	}
 	first, bad, signer, hasSigner := r.messageSeen.observeValidation(hash)
 	if !first && !bad && hasSigner && r.gossip.MessageRelayedRecently(hash) {
 		r.gossip.UpdateRelaySlot(signer[:], peer, nil)
@@ -474,13 +477,17 @@ func (r *Router) observeValidation(hash [32]byte, peer uint64) (firstSeen, bad b
 	return first, bad
 }
 
-// suppressOwnValidation makes copies relayed back by peers duplicates.
+// suppressOwnValidation makes copies relayed back by peers duplicates without
+// letting peer traffic evict the local validation from the shared cache.
 func (r *Router) suppressOwnValidation(validation *consensus.Validation) {
+	if r.ownValidations == nil {
+		return
+	}
 	msg, err := validationToMessageChecked(validation)
 	if err != nil {
 		return
 	}
-	r.messageSeen.observe(hashValidationSuppression(msg.Validation))
+	r.ownValidations.observe(hashValidationSuppression(msg.Validation))
 }
 
 type validationWorkAdmissionOutcome uint8
