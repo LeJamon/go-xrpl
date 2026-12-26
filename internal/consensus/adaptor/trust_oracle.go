@@ -218,8 +218,7 @@ func (a *Adaptor) GetListedAndTrustedMasterKeys() (listed, trusted [][33]byte) {
 //
 // validators and masterKeys are index-aligned and MUST be the same length; a
 // mismatch is logged at WARN and the longer slice truncated (defensive only).
-// Pass (nil, nil) to clear the set (standalone transition). The single entry
-// point for every UNL-change trigger. Concurrency-safe; copies its inputs.
+// Pass (nil, nil) to clear the set (standalone transition).
 func (a *Adaptor) SetTrustedValidators(validators []consensus.NodeID, masterKeys [][33]byte) {
 	a.setTrustedValidators(validators, masterKeys, nil)
 }
@@ -244,7 +243,6 @@ func (a *Adaptor) setTrustedValidators(validators []consensus.NodeID, masterKeys
 	a.publishTrustLocked(listedValidators, listedMasterKeys, publisherListings, trustedValidators, trustedMasterKeys)
 }
 
-// dropRevokedValidators republishes the trusted set when a revocation shrinks it.
 func (a *Adaptor) dropRevokedValidators() {
 	a.trustTransitionMu.Lock()
 	defer a.trustTransitionMu.Unlock()
@@ -261,7 +259,6 @@ func (a *Adaptor) dropRevokedValidators() {
 	}
 }
 
-// withoutRevoked copies the index-aligned slices without the revoked keys.
 func withoutRevoked(manifests *manifest.Cache, validators []consensus.NodeID, masterKeys [][33]byte) ([]consensus.NodeID, [][33]byte) {
 	if manifests == nil || len(masterKeys) != len(validators) {
 		return slices.Clone(validators), slices.Clone(masterKeys)
@@ -286,9 +283,7 @@ func nodeSet(nodes []consensus.NodeID) map[consensus.NodeID]struct{} {
 	return set
 }
 
-// publishTrustLocked takes ownership of its inputs. Caller holds
-// trustTransitionMu. Listed and trusted slices are installed as one snapshot
-// so readers cannot observe a static-reload generation split.
+// publishTrustLocked takes ownership of its inputs. Caller holds trustTransitionMu.
 func (a *Adaptor) publishTrustLocked(
 	listedValidators []consensus.NodeID,
 	listedMasterKeys, publisherListings [][33]byte,
@@ -546,12 +541,6 @@ func (a *Adaptor) GetFeeVote(current consensus.Ledger) consensus.FeeVoteResult {
 	return result
 }
 
-// currentAmendmentStances returns the validator's live per-amendment vote
-// stances. With a live amendment table wired, stances are derived fresh from it
-// (registry defaults, then operator veto → abstain, upvote → VoteUp) so changes
-// take effect without restart; explicitly upvoted unsupported and unknown
-// amendments are retained for flag-ledger processing. Otherwise the
-// construction-time map is returned.
 func (a *Adaptor) currentAmendmentStances() map[[32]byte]amendmentvote.Stance {
 	if a.amendmentTable == nil {
 		return a.amendmentStances

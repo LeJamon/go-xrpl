@@ -72,7 +72,6 @@ type LastVote struct {
 }
 
 // VoteSnapshot captures operator upvotes and vetoes at one point in time.
-// Callers use it to derive a consistent voting stance across all amendments.
 type VoteSnapshot struct {
 	UpVoted map[[32]byte]bool
 	Vetoed  map[[32]byte]bool

@@ -937,11 +937,7 @@ func (a *Aggregator) IsMasterListed(master [33]byte) bool {
 	return ok
 }
 
-// recomputeAndEmitLocked walks the per-publisher state, computes the
-// union of validators present in at least `threshold` publishers' lists,
-// and queues an OnChange event when either the trusted set or UNL-blocked
-// state changes. Caller MUST hold a.mu; delivery happens after the caller
-// unlocks via dispatchChanges.
+// Caller holds a.mu. Deliver queued changes after unlocking.
 func (a *Aggregator) recomputeAndEmitLocked() {
 	if a.threshold <= 0 || len(a.publishers) == 0 {
 		return

@@ -50,8 +50,6 @@ type Components struct {
 	ValidatorListPoller *validatorlist.SitePoller
 
 	// trustMergeMu serializes source snapshots through their adaptor update.
-	// Publisher callbacks already hold the aggregator mutex, so reload must
-	// merge from the cached publisher snapshot rather than call back into it.
 	trustMergeMu                 sync.Mutex
 	staticValidators             []consensus.NodeID
 	staticMasterKeys             [][33]byte
@@ -88,8 +86,8 @@ type Components struct {
 }
 
 // validatorListTickInterval is how often Components.Start fires
-// ValidatorList.Tick to promote future-dated rotations and re-emit
-// OnChange. 30s keeps the wake-up cost low while still bounding the lag
+// ValidatorList.Tick to promote future-dated rotations.
+// 30s keeps the wake-up cost low while still bounding the lag
 // between a rotation's effective time and trusted-set update to half a
 // minute in the worst case.
 const validatorListTickInterval = 30 * time.Second
@@ -784,10 +782,6 @@ func (c *Components) StaticTrustedMasterKeys() [][33]byte {
 // When a publisher-trust aggregator is wired, the push is the union of
 // the new static set and the latest publisher callback snapshot. When no
 // aggregator is wired the static set is pushed verbatim.
-//
-// SIGHUP-driven config reload calls this; publisher events do NOT —
-// they go through the aggregator's OnChange callback wired in
-// NewFromConfig.
 func (c *Components) ReloadStaticValidators(validators []consensus.NodeID, masterKeys [][33]byte) {
 	var identity *ValidatorIdentity
 	if c.Adaptor != nil {
@@ -913,9 +907,7 @@ func excludeLocalValidator(validators []consensus.NodeID, masterKeys [][33]byte,
 
 // mergeValidators returns the deduplicated union of two
 // (validators, masterKeys) pairs, sorted by master key for
-// determinism. Used to combine the static [validators] config (held
-// constant across publisher-list churn) with the publisher-derived
-// trusted set on every aggregator OnChange callback.
+// determinism.
 //
 // The two inputs are assumed already index-aligned (validators[i]
 // derives from masterKeys[i] via consensus.CalcNodeID); the merged

@@ -348,8 +348,6 @@ func (e *Engine) refreshValidationConfigDeferredLocked() int {
 }
 
 // refreshUNLStateDeferredLocked requires e.mu and an active post-unlock scope.
-// RefreshUNLState installs the complete in-memory trust view synchronously;
-// only publisher cache I/O and broadcasts remain off this critical path.
 func (e *Engine) refreshUNLStateDeferredLocked() {
 	if tracker := e.validationTracker; tracker != nil {
 		tracker.beginFinalityDeferral()
@@ -1007,9 +1005,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		e.firstRound = false
 	}
 
-	// Refresh cached manifest revocations before any trust-dependent round
-	// work. Rippled updates its trusted set at round start; the resulting view
-	// must drive NegativeUNL deltas and proposal replay in this same round.
+	// NegativeUNL deltas and proposal replay must use this round's trusted set.
 	e.refreshUNLStateDeferredLocked()
 
 	// Before the mode switch so it runs in every mode (preStartRound parity).
@@ -1038,9 +1034,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		}
 	}
 
-	// RefreshUNLState synchronously publishes any trust-change callback. Apply
-	// its queued removals before the round resets or replays buffered proposal
-	// state.
+	// Apply queued removals before the round resets or replays buffered proposals.
 	e.purgePendingTrustLocked()
 
 	// Voluntary bow-out: an expired validator list means our trust view is

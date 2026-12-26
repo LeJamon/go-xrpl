@@ -1130,12 +1130,6 @@ func TestStartRoundRunsPublisherIOAfterUnlock(t *testing.T) {
 	}
 }
 
-// TestEngine_StartRound_UNLRefreshLatchesBowOut pins the round-start trust
-// refresh wiring: startRoundLocked calls RefreshUNLState before the bow-out
-// gate, so a refresh that latches the lock-down flag makes the node bow out.
-// The mock refreshes synchronously to exercise the gate; the production
-// adaptor applies the complete in-memory publisher and manifest view before
-// returning and leaves only publisher I/O off the round-start critical path.
 func TestEngine_StartRound_UNLRefreshLatchesBowOut(t *testing.T) {
 	adaptor := newMockAdaptor()
 	adaptor.validator = true
