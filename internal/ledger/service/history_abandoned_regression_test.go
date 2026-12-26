@@ -31,6 +31,35 @@ func TestDeepAbandonedHistoryDoesNotServeBySequenceOrTransaction(t *testing.T) {
 			require.ErrorIs(t, err, svcerr.ErrTxnNotFound)
 		})
 	}
+
+	t.Run("validated history rechecked after anchor arrives", func(t *testing.T) {
+		svc := newDeepHistoryService(t)
+		previous := closeLedgersForTest(t, svc, 10*time.Second, [][]byte{blob})[0]
+		seq := previous.Sequence()
+		svc.SetValidatedLedger(seq, previous.Hash())
+		svc.FlushPersists()
+		require.True(t, svc.HasCompleteLedgerHash(seq, previous.Hash()))
+		promoteStoredForTest(t, svc, tip)
+
+		held, err := svc.GetLedgerBySequence(seq)
+		require.NoError(t, err)
+		require.Equal(t, previous.Hash(), held.Hash())
+
+		anchor := canonical[254]
+		require.Equal(t, uint32(256), anchor.Sequence())
+		storeLedgerForTest(t, svc, anchor)
+		_, err = svc.GetLedgerBySequence(seq)
+		require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
+		_, err = svc.GetLedgerContext(t.Context(), seq)
+		require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
+		_, err = svc.GetTransaction(txHash)
+		require.ErrorIs(t, err, svcerr.ErrTxnNotFound)
+
+		storeLedgerForTest(t, svc, canonical[0])
+		info, err := svc.GetLedgerContext(t.Context(), seq)
+		require.NoError(t, err)
+		require.Equal(t, canonical[0].Hash(), info.Hash)
+	})
 }
 
 func newDeepHistoryService(t *testing.T) *Service {

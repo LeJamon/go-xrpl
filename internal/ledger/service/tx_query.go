@@ -739,13 +739,14 @@ func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*query
 	if err != nil {
 		return nil, err
 	}
-	haveHash := complete
-	if !complete {
-		expectedHash, haveHash, err = s.canonicalValidatedLedgerHash(ctx, s.GetValidatedLedger(), sequence)
-		if err != nil {
-			return nil, err
-		}
+	canonical, known, err := s.canonicalValidatedLedgerHash(ctx, s.GetValidatedLedger(), sequence)
+	if err != nil {
+		return nil, err
 	}
+	if known {
+		expectedHash = canonical
+	}
+	haveHash := complete || known
 	if history != nil && (haveHash || history.IsValidated()) {
 		if context, ok := ledgerContextFromLedger(history, sequence, haveHash, expectedHash); ok {
 			return context, nil
