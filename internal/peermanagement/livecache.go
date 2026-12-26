@@ -7,7 +7,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 )
 
-// livecacheTTL is how long an announced address may be passed on.
 const livecacheTTL = 30 * time.Second
 
 type liveEndpoint struct {

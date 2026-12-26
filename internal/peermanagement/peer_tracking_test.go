@@ -158,7 +158,6 @@ func TestOverlay_handleStatusChange_ExplicitZeroLedgerSeqDiffersFromOmitted(t *t
 		return 5000, 30 * time.Second, true
 	}
 
-	// An explicitly encoded zero is present on the wire and must be compared.
 	explicitZero := &message.StatusChange{
 		LedgerSeq:    0,
 		LedgerSeqSet: true,
@@ -169,7 +168,6 @@ func TestOverlay_handleStatusChange_ExplicitZeroLedgerSeqDiffersFromOmitted(t *t
 	o.handleStatusChange(Event{PeerID: 1, Payload: encoded})
 	assert.Equal(t, PeerTrackingDiverged, peer.Tracking())
 
-	// An omitted ledgerseq is not a tracking update and leaves the prior state.
 	omittedField, err := message.Encode(&message.StatusChange{LedgerHash: make([]byte, 32)})
 	require.NoError(t, err)
 	o.handleStatusChange(Event{PeerID: 2, Payload: omittedField})

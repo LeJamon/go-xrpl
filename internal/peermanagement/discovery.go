@@ -551,7 +551,6 @@ func (d *Discovery) SyncConnectedHosts(hosts map[string]struct{}) {
 	}
 }
 
-// liveEndpoints returns the announced addresses that may still be handed out.
 func (d *Discovery) liveEndpoints() []message.Endpointv2 {
 	return d.live.endpoints(d.now())
 }
