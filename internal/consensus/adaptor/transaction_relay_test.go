@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
@@ -12,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,33 +43,54 @@ func TestDisputedTransactionSharesRelayInterval(t *testing.T) {
 }
 
 func TestHeldTransactionRelayAfterSequenceGapCloses(t *testing.T) {
-	f := newRouterFixture(t, withEngine(&mockEngine{}))
-	overlay := &transactionRelayRecorder{}
-	f.router.overlay = overlay
-	f.svc.SetTransactionRouter(f.router)
-	env := jtx.NewTestEnv(t)
-	env.SetVerifySignatures(true)
-	next, id := signedPaymentFrame(t, env, 2)
-	first, _ := signedPaymentFrame(t, env, 1)
-
-	f.router.txSeen.claim(id, 4)
-	result, err := f.svc.SubmitOpenLedgerTxDetailed(next, false)
-	require.NoError(t, err)
-	require.Equal(t, ter.TerPRE_SEQ, result.Result)
-	require.Empty(t, overlay.relays)
-	result, err = f.svc.SubmitOpenLedgerTxDetailed(first, false)
-	require.NoError(t, err)
-	require.True(t, result.Applied)
-	require.True(t, adaptorHasTx(t, f.adaptor, id))
-	require.Len(t, overlay.relays, 1)
-	require.Contains(t, overlay.relays[0].toSkip, peermanagement.PeerID(4))
-	_, decoded := decodeFrame(t, overlay.relays[0].frame)
-	relayed := decoded.(*message.Transaction)
-	require.Equal(t, next, relayed.RawTransaction)
-	require.Equal(t, message.TxStatusCurrent, relayed.Status)
-	require.True(t, relayed.DeferredSet)
-	require.False(t, relayed.Deferred)
-	require.False(t, f.router.RelaySubmittedTransaction(id, next, false))
+	for _, tc := range []struct {
+		name     string
+		sequence uint32
+		queued   bool
+	}{
+		{name: "applied", sequence: 2},
+		{name: "queued", sequence: 3, queued: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRouterFixture(t, withEngine(&mockEngine{}), withServiceConfig(func(cfg *service.Config) {
+				queue := txq.StandaloneConfig()
+				queue.MinimumTxnInLedgerStandalone = 1
+				queue.TargetTxnInLedger = 1
+				cfg.TxQ = &queue
+			}))
+			overlay := &transactionRelayRecorder{}
+			f.router.overlay = overlay
+			f.svc.SetTransactionRouter(f.router)
+			env := jtx.NewTestEnv(t)
+			env.SetVerifySignatures(true)
+			next, id := signedPaymentFrame(t, env, tc.sequence)
+			f.router.txSeen.claim(id, 4)
+			result, err := f.svc.SubmitOpenLedgerTxDetailed(next, false)
+			require.NoError(t, err)
+			require.Equal(t, ter.TerPRE_SEQ, result.Result)
+			for seq := uint32(1); seq < tc.sequence; seq++ {
+				require.Empty(t, overlay.relays)
+				blob, _ := signedPaymentFrame(t, env, seq)
+				result, err = f.svc.SubmitOpenLedgerTxDetailed(blob, false)
+				require.NoError(t, err)
+				require.True(t, result.Applied)
+			}
+			got, included, deferred, ok := f.svc.TransactionForRelay(id)
+			require.True(t, ok)
+			require.Equal(t, next, got)
+			require.Equal(t, !tc.queued, included)
+			require.Equal(t, tc.queued, deferred)
+			require.Len(t, overlay.relays, 1)
+			require.Contains(t, overlay.relays[0].toSkip, peermanagement.PeerID(4))
+			_, decoded := decodeFrame(t, overlay.relays[0].frame)
+			relayed := decoded.(*message.Transaction)
+			require.Equal(t, next, relayed.RawTransaction)
+			require.Equal(t, message.TxStatusCurrent, relayed.Status)
+			require.True(t, relayed.DeferredSet)
+			require.Equal(t, tc.queued, relayed.Deferred)
+			require.False(t, f.router.RelaySubmittedTransaction(id, next, tc.queued))
+		})
+	}
 }
 
 func TestMalformedRelayVerdictSharedAcrossIngress(t *testing.T) {
