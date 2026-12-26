@@ -48,6 +48,19 @@ func parentCloseTimeRippleEpoch(parent *ledger.Ledger) uint32 {
 	return protocol.ToRippleTime(parent.CloseTime())
 }
 
+// GetClosedLedgerForRead reports validation by ancestry without promoting the
+// local consensus candidate or requiring its hash to remain in history.
+func (s *Service) GetClosedLedgerForRead(ctx context.Context) (*ledger.Ledger, error) {
+	closed := s.GetClosedLedger()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if closed == nil {
+		return nil, svcerr.ErrNoOpenLedger
+	}
+	return s.validatedPersistedLedger(ctx, closed)
+}
+
 // ResolveLedger selects the ledger named by an RPC ledger selector (an index,
 // a hash, or "current", "closed" or "validated") and reports whether it is
 // validated. Open-ledger selections return an immutable snapshot, so the
@@ -73,33 +86,30 @@ func (s *Service) ResolveLedger(ctx context.Context, ledgerIndex string) (*ledge
 			return nil, false, serviceLedgerSelectorError(selection, err)
 		}
 		if l.IsOpen() {
-			if l, err = l.Snapshot(); err != nil {
+			if l, err = l.SnapshotContext(ctx); err != nil {
 				return nil, false, err
 			}
 		}
 		return l, l.IsValidated(), nil
 	}
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
 	current := func() (*ledger.Ledger, bool, error) {
-		l := s.currentOpenLedgerLocked()
+		l := s.GetOpenLedger()
 		if l == nil {
 			return nil, false, nil
 		}
-		snapshot, err := l.Snapshot()
+		snapshot, err := l.SnapshotContext(ctx)
 		return snapshot, err == nil, err
 	}
 	result, err := ledgerselector.Resolve(selection, ledgerselector.Callbacks[*ledger.Ledger]{
 		Absent:  current,
 		Current: current,
 		Closed: func() (*ledger.Ledger, bool, error) {
-			l := s.closedLedger
-			return l, l != nil, nil
+			l, err := s.GetClosedLedgerForRead(ctx)
+			return l, l != nil, err
 		},
 		Validated: func() (*ledger.Ledger, bool, error) {
-			l := s.validatedLedger
+			l := s.GetValidatedLedger()
 			return l, l != nil, nil
 		},
 	})
