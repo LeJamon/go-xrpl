@@ -1302,9 +1302,9 @@ func (s *Service) SubmitOpenLedgerTxDetailed(blob []byte, local bool) (openledge
 	return s.submitOpenLedgerTx(blob, local, origin)
 }
 
-// LearnOpenLedgerTx admits an acquired transaction without retaining it in the local retry pool.
-func (s *Service) LearnOpenLedgerTx(blob []byte) (openledger.SubmitOutcome, error) {
-	return s.submitOpenLedgerTx(blob, false, "txset")
+// LearnOpenLedgerTxOwned admits an acquired transaction without retaining it in the retry pool.
+func (s *Service) LearnOpenLedgerTxOwned(pending openledger.PendingTx) (openledger.SubmitOutcome, error) {
+	return s.submitOpenLedgerTxOwned(pending, false, "txset")
 }
 
 func (s *Service) submitOpenLedgerTx(blob []byte, local bool, origin string) (openledger.SubmitOutcome, error) {
@@ -1340,6 +1340,10 @@ func (s *Service) submitOpenLedgerTx(blob []byte, local bool, origin string) (op
 // The first private attempt consumes Parsed; a stale publication retry reparses
 // Blob so prior attempt annotations cannot affect the next attempt.
 func (s *Service) SubmitOpenLedgerTxDetailedOwned(pending openledger.PendingTx, local bool) (openledger.SubmitOutcome, error) {
+	return s.submitOpenLedgerTxOwned(pending, local, ingressOrigin(local))
+}
+
+func (s *Service) submitOpenLedgerTxOwned(pending openledger.PendingTx, local bool, origin string) (openledger.SubmitOutcome, error) {
 	defer s.retryReadyHeld()
 	failure := openledger.SubmitOutcome{Class: openledger.ResultFailure}
 	s.mu.RLock()
@@ -1364,7 +1368,7 @@ func (s *Service) SubmitOpenLedgerTxDetailedOwned(pending openledger.PendingTx, 
 			return failure, err
 		}
 	}
-	return s.submitOpenLedgerPendingTx(pending, local, ingressOrigin(local), cfg)
+	return s.submitOpenLedgerPendingTx(pending, local, origin, cfg)
 }
 
 func ingressOrigin(local bool) string {

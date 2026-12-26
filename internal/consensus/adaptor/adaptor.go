@@ -345,7 +345,7 @@ type adaptorLedgers interface {
 	OpenLedgerGetTx(hash [32]byte) ([]byte, bool)
 	SubmitOpenLedgerTxDetailed(blob []byte, local bool) (openledger.SubmitOutcome, error)
 	SubmitOpenLedgerTxDetailedOwned(pending openledger.PendingTx, local bool) (openledger.SubmitOutcome, error)
-	LearnOpenLedgerTx(blob []byte) (openledger.SubmitOutcome, error)
+	LearnOpenLedgerTxOwned(pending openledger.PendingTx) (openledger.SubmitOutcome, error)
 	RetryHeldTransactions()
 }
 
@@ -1108,10 +1108,6 @@ func (a *Adaptor) validatePeerSignature(ptx openledger.PendingTx, rules *amendme
 	return txengine.PrewarmSignatureWithRules(ptx.Parsed, rules)
 }
 
-func (a *Adaptor) SubmitPendingTx(blob []byte, local bool) (openledger.SubmitOutcome, error) {
-	return a.submitPendingTx(blob, local, false)
-}
-
 // SubmitPendingTxOwned transfers ownership of pending, including Blob and Parsed,
 // to the service. The service reparses the canonical blob only
 // when the parsed value no longer matches it or when a publication retry is
@@ -1136,22 +1132,15 @@ func (a *Adaptor) SubmitPendingTxOwned(pending openledger.PendingTx, local bool)
 	return res, err
 }
 
-func (a *Adaptor) submitPendingTx(blob []byte, local, learned bool) (openledger.SubmitOutcome, error) {
+func (a *Adaptor) SubmitPendingTx(blob []byte, local bool) (openledger.SubmitOutcome, error) {
 	if a.ledgerService == nil {
 		return openledger.SubmitOutcome{Class: openledger.ResultFailure}, errors.New("ledger service unavailable")
 	}
-	var res openledger.SubmitOutcome
-	var err error
 	origin := "peer"
-	if learned {
-		origin = "txset"
-		res, err = a.ledgerService.LearnOpenLedgerTx(blob)
-	} else {
-		if local {
-			origin = "local"
-		}
-		res, err = a.ledgerService.SubmitOpenLedgerTxDetailed(blob, local)
+	if local {
+		origin = "local"
 	}
+	res, err := a.ledgerService.SubmitOpenLedgerTxDetailed(blob, local)
 	if err != nil {
 		a.logger.Warn("openLedger submit failed",
 			"origin", origin,

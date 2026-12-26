@@ -153,8 +153,9 @@ func TestIssue2071SpeculativeMemoryIsolationAcceptsEveryIngressOrigin(t *testing
 				require.True(t, result.Applied)
 				require.True(t, result.Result.IsSuccess(), "RPC submission returned %s", result.Result)
 			case "txset":
-				var err error
-				outcome, err = svc.LearnOpenLedgerTx(blob)
+				pending, err := openledger.ParsePendingTx(blob)
+				require.NoError(t, err)
+				outcome, err = svc.LearnOpenLedgerTxOwned(pending)
 				require.NoError(t, err)
 				require.True(t, outcome.Applied)
 			}
