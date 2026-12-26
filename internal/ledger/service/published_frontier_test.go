@@ -10,6 +10,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/shamap"
+	shamapbackend "github.com/LeJamon/go-xrpl/shamap/backend"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -321,6 +322,66 @@ func TestPublishedFrontier_PublishesHeldLedgersBelowValidatedTip(t *testing.T) {
 			if test.cacheSize == 0 {
 				require.Equal(t, formatRange(first.Sequence(), tip.Sequence()), svc.GetServerInfo().CompleteLedgers)
 			}
+		})
+	}
+}
+
+func TestPublishedFrontier_StoredByHash(t *testing.T) {
+	for _, source := range []string{"cache", "node store"} {
+		t.Run(source, func(t *testing.T) {
+			network := newConsensusParentGuardService(t)
+			cfg := DefaultConfig()
+			cfg.Standalone = false
+			if source == "node store" {
+				db := newTestNodeStore(t, 10_000)
+				t.Cleanup(func() { require.NoError(t, db.Close()) })
+				cfg.NodeStore = db
+				cfg.SHAMapFamily = shamapbackend.New(db)
+				cfg.LedgerCacheSize = 1
+			}
+			svc, err := New(cfg)
+			require.NoError(t, err)
+			require.NoError(t, svc.Start())
+			t.Cleanup(svc.Stop)
+			var events []*LedgerAcceptedEvent
+			setEventSinkFunc(svc, func(event *LedgerAcceptedEvent) {
+				events = append(events, event)
+			})
+
+			first := closeConsensusLedger(t, network)
+			require.Equal(t, first.Hash(), closeConsensusLedger(t, svc).Hash())
+			svc.SetValidatedLedger(first.Sequence(), first.Hash())
+			fork := closeConsensusLedger(t, svc)
+			blob, txHash := startupPaymentBlob(t, "stored-by-hash", 1)
+			held := closeConsensusLedger(t, network, blob)
+			require.NotEqual(t, fork.Hash(), held.Hash())
+			tip := closeConsensusLedger(t, network)
+			for _, l := range []*ledger.Ledger{held, tip} {
+				h := l.Header()
+				state, err := l.StateMapSnapshot()
+				require.NoError(t, err)
+				txs, err := l.TxMapSnapshot()
+				require.NoError(t, err)
+				require.NoError(t, svc.StoreLedgerWithState(t.Context(), &h, state, txs))
+			}
+			svc.FlushPersists()
+			require.NoError(t, svc.SwitchToPreferredLedger(tip))
+			_, cached := svc.GetCachedLedgerByHash(held.Hash())
+			require.Equal(t, source == "cache", cached)
+			svc.SetValidatedLedger(tip.Sequence(), tip.Hash())
+			canonical, err := svc.GetLedgerBySequence(held.Sequence())
+			require.NoError(t, err)
+			require.Equal(t, held.Hash(), canonical.Hash())
+			require.True(t, canonical.IsValidated())
+			_, err = svc.GetTransaction(txHash)
+			require.NoError(t, err)
+			svc.Stop()
+			require.Len(t, events, 3)
+			require.Equal(t, held.Hash(), events[1].Ledger.Hash())
+			require.Len(t, events[1].TransactionResults, 1)
+			require.Equal(t, txHash, events[1].TransactionResults[0].TxHash)
+			require.True(t, events[1].TransactionResults[0].Validated)
+			require.Equal(t, tip.Hash(), events[2].Ledger.Hash())
 		})
 	}
 }

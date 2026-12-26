@@ -371,29 +371,72 @@ func (s *Service) publishHeldLedger(ctx context.Context, tip *ledger.Ledger, seq
 	if err != nil || !ok {
 		return false, err
 	}
-	held, err := s.GetLedgerBySequenceContext(ctx, seq)
-	if err != nil && !errors.Is(err, svcerr.ErrLedgerNotFound) {
-		return false, err
+	s.mu.RLock()
+	s.historyComponent.mu.RLock()
+	held := s.ledgerHistory[seq]
+	if held == nil || held.Hash() != hash {
+		held = s.validationCandidates[seq]
+	}
+	pending := s.pendingValidation[hash]
+	s.historyComponent.mu.RUnlock()
+	s.mu.RUnlock()
+
+	// Generic acquisitions and evicted ledgers may only be indexed by hash.
+	stored := held == nil || held.Hash() != hash
+	if stored {
+		held, err = s.storedLedgerByHash(ctx, hash)
+		if errors.Is(err, svcerr.ErrLedgerNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if held.Sequence() != seq || held.Hash() != hash {
+			return false, fmt.Errorf("stored ledger does not match canonical ledger %d", seq)
+		}
+		if err := s.VerifyDetachedLedger(ctx, held); err != nil {
+			return false, err
+		}
+	}
+	var staged *stagedTransactionResults
+	if stored || pending == nil {
+		staged, err = stageTransactionResultsContext(ctx, held, seq, hash)
+		if err != nil {
+			return false, err
+		}
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.historyComponent.mu.Lock()
 	defer s.historyComponent.mu.Unlock()
-	if held == nil || held.Hash() != hash {
-		held = s.validationCandidates[seq]
-	}
-	if s.validatedLedger != tip || held == nil || held.Hash() != hash {
+	next, ok := s.nextLedgerEventSeq()
+	if s.validatedLedger != tip || !ok || next != seq || s.ReplayBlocked() {
 		return false, nil
 	}
-	_ = held.SetValidated()
-	event := s.validatedLedgerEventLocked(held)
-	if len(event.TransactionResults) == 0 {
-		staged, err := stageTransactionResults(held, seq, hash)
-		if err != nil {
+	if !held.IsValidated() {
+		if err := held.SetValidated(); err != nil {
 			return false, err
 		}
-		event.TransactionResults = staged.results
+	}
+	if stored {
+		if old := s.ledgerHistory[seq]; old != nil && old.Hash() != hash {
+			s.unindexLedgerTxsLocked(seq)
+			s.invalidateCompleteLedgerHash(seq, old.Hash())
+		}
+		s.putHistoryLocked(held)
+		s.commitTransactionResultsLocked(staged)
+	}
+	event := s.validatedLedgerEventLocked(held)
+	if staged != nil || event != pending {
+		if staged != nil {
+			event.TransactionResults = staged.results
+		} else {
+			event.TransactionResults = pending.TransactionResults
+		}
+		for i := range event.TransactionResults {
+			event.TransactionResults[i].Validated = true
+		}
 	}
 	s.enqueueValidatedHistoryPersist(held)
 	s.dispatchLedgerEvent(event)
