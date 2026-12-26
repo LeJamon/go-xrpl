@@ -2474,6 +2474,7 @@ func (c *catchupReplayCoordinator) publishInboundLedger(result *acquisitionCompl
 			"seq", h.LedgerIndex,
 			"hash", fmt.Sprintf("%x", h.Hash[:8]),
 		)
+		c.retryLedgerPublication()
 		if recoveryTarget {
 			c.completeStoredConsensusRecovery(h.LedgerIndex, h.Hash, h.ParentHash, false)
 		}

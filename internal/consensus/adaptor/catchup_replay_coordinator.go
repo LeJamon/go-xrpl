@@ -366,7 +366,7 @@ type catchupLedgers interface {
 	HasCompleteLedger(seq uint32) bool
 	HasCompleteLedgerHash(seq uint32, hash [32]byte) bool
 	HasLedgerPublicationGap() bool
-	RetryLedgerPublication(ctx context.Context)
+	RetryLedgerPublication(ctx context.Context) (uint32, [32]byte)
 	CompleteLedgerBelow(seq uint32) (uint32, bool)
 	NewestMissingLedger(below uint32) (uint32, bool)
 	CleanerReacquireTarget(ctx context.Context, seq uint32) ([32]byte, uint32, bool, error)
@@ -540,7 +540,10 @@ func (c *catchupReplayCoordinator) retryLedgerPublication() {
 	}
 	if !c.runLifecycleTask(func(ctx context.Context) {
 		defer c.publicationRunning.Store(false)
-		svc.RetryLedgerPublication(ctx)
+		seq, hash := svc.RetryLedgerPublication(ctx)
+		if seq != 0 && ctx.Err() == nil {
+			c.admission.startGenericAcquisition(hash, seq)
+		}
 	}) {
 		c.publicationRunning.Store(false)
 	}

@@ -9,7 +9,54 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 )
+
+func TestPublicationGapAcquiredWithoutHistory(t *testing.T) {
+	f := newRouterFixture(t, withHistory(false, 0, false))
+	svc, c := f.svc, f.router.catchupReplay
+	c.startTasks(t.Context())
+	defer c.stopTasks()
+	var published [][32]byte
+	svc.SetEventSink(service.EventSinkFunc(func(event *service.LedgerAcceptedEvent) error {
+		published = append(published, event.Ledger.Hash())
+		return nil
+	}))
+	_, err := svc.AcceptLedger(t.Context())
+	require.NoError(t, err)
+	first := svc.GetClosedLedger()
+	_, held, hash, seq := buildSuccessorAgainstParent(t, first)
+	_, tip, _, _ := buildSuccessorAgainstParent(t, held)
+	require.NoError(t, svc.SwitchToPreferredLedger(tip))
+	svc.SetValidatedLedger(tip.Sequence(), tip.Hash())
+	require.True(t, svc.HasLedgerPublicationGap())
+	trackCatchupPeer(f.router, 7, tip.Sequence(), tip.Hash())
+	for range 2 {
+		c.retryLedgerPublication()
+		c.lifecycleWG.Wait()
+	}
+	require.Equal(t, []netCall{
+		{method: "RequestLedgerBaseFromPeer", peer: 7, hash: hash, seq: seq},
+	}, f.net.calls("RequestLedgerBaseFromPeer"))
+	acquisition := c.registry.Find(hash)
+	require.NotNil(t, acquisition)
+	require.Equal(t, inbound.ReasonGeneric, acquisition.Reason())
+
+	h := held.Header()
+	state, err := held.StateMapSnapshot()
+	require.NoError(t, err)
+	txs, err := held.TxMapSnapshot()
+	require.NoError(t, err)
+	prepared, err := svc.PrepareAcquiredLedger(t.Context(), &h, state, txs)
+	require.NoError(t, err)
+	defer prepared.Release()
+	c.publishInboundLedger(&acquisitionCompletionResult{ledger: acquisition, header: h, prepared: prepared})
+	c.lifecycleWG.Wait()
+	require.False(t, svc.HasLedgerPublicationGap())
+	require.Equal(t, tip.Hash(), svc.GetValidatedLedger().Hash())
+	svc.Stop()
+	require.Equal(t, [][32]byte{first.Hash(), hash, tip.Hash()}, published)
+}
 
 func TestHistoryBackfillDisabledDoesNotDisableConsensusAcquisition(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport(), withHistory(false, 256, false))
