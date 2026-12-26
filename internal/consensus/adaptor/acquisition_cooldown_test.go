@@ -34,6 +34,38 @@ func TestFailedHistoryAcquisitionRetriesAfterOneMinute(t *testing.T) {
 	})
 }
 
+func TestLedgerRequestRetainsFailureUntilRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newRouterFixture(t, withReplaySupport())
+		defer f.svc.Stop()
+		r, hash := f.router, [32]byte{0xd4}
+		trackCatchupPeer(r, 7, 42, hash)
+		initial, ok, _ := r.RequestLedger(hash, 0)
+		require.True(t, ok)
+		il := r.catchupReplay.registry.Find(hash)
+		require.NotNil(t, il)
+		r.catchupReplay.failInboundAcquisition(il)
+
+		for _, delay := range []time.Duration{0, time.Minute - time.Nanosecond} {
+			time.Sleep(delay)
+			snap, ok, reference := r.RequestLedger(hash, 42)
+			require.True(t, ok)
+			require.False(t, reference)
+			require.Equal(t, initial["hash"], snap["hash"])
+			require.Equal(t, true, snap["failed"])
+			require.NotContains(t, snap, "peers")
+			require.Nil(t, r.catchupReplay.registry.Find(hash))
+			require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
+		}
+		time.Sleep(time.Nanosecond)
+		snap, ok, _ := r.RequestLedger(hash, 42)
+		require.True(t, ok)
+		require.NotContains(t, snap, "failed")
+		require.NotNil(t, r.catchupReplay.registry.Find(hash))
+		require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 2)
+	})
+}
+
 func requireRetryAfterOneMinute(t *testing.T, r *Router, hash [32]byte, ask func()) {
 	t.Helper()
 	registry := r.catchupReplay.registry

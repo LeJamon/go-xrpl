@@ -417,13 +417,8 @@ func (a *acquisitionAdmission) requestLedgerBaseFromPeer(il *inbound.Ledger, pee
 	return false
 }
 
-// startGenericAcquisition begins (or joins) a ReasonGeneric acquisition for
-// hash, issuing a base fetch from a selected peer only when it creates a fresh
-// one. Returns the acquisition snapshot, or ok=false when no peer is available
-// before creation. If the selected peer disconnects during the initial request,
-// the acquisition remains active so maintenance can select a replacement. The
-// The tracker's GetOrCreate is atomic, so a concurrent consensus catch-up
-// arming the same hash is joined rather than duplicated.
+// startGenericAcquisition returns an active or recently failed acquisition
+// to ledger_request. Only a new acquisition needs a peer and a base fetch.
 func (a *acquisitionAdmission) startGenericAcquisition(hash [32]byte, seq uint32) (map[string]any, bool) {
 	if a.stoppedForShutdown() {
 		return nil, false
@@ -438,14 +433,16 @@ func (a *acquisitionAdmission) startGenericAcquisition(hash [32]byte, seq uint32
 		return inbound.AcquisitionJSON(il.Snapshot()), true
 	}
 
-	peerID, ok := a.resolveAcquisitionPeer(seq, hash, 0)
-	if !ok {
-		return nil, false
-	}
-
-	il, created := a.registry.GetOrCreateWithSequence(hash, seq, func() *inbound.Ledger {
+	peerID, available := a.resolveAcquisitionPeer(seq, hash, 0)
+	il, created, failed := a.registry.GetOrCreateForRequest(hash, seq, func() *inbound.Ledger {
+		if !available {
+			return nil
+		}
 		return inbound.NewGeneric(hash, seq, peerID, a.logger, a.acquisitionOpts()...)
 	})
+	if failed != nil {
+		return inbound.AcquisitionJSON(*failed), true
+	}
 	if il == nil {
 		return nil, false
 	}
