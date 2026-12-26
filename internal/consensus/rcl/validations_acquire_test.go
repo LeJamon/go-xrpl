@@ -432,19 +432,20 @@ func TestValidationTracker_TrustChangeReparksFromByNode(t *testing.T) {
 	}
 }
 
-func TestValidationTracker_TrustChangeKeepsOtherHeldTips(t *testing.T) {
+func TestValidationTracker_TrustChangeKeepsPriorHeldTips(t *testing.T) {
 	n1, n2, n3 := consensus.NodeID{1}, consensus.NodeID{2}, consensus.NodeID{3}
 	for _, tt := range []struct {
-		name        string
-		refreshes   [][]consensus.NodeID
-		heldSupport int
-		sideSupport int
+		name           string
+		refreshes      [][]consensus.NodeID
+		pendingSupport int
+		sideSupport    int
 	}{
 		{"unchanged", [][]consensus.NodeID{{n2, n1}}, 2, 0},
 		{"added", [][]consensus.NodeID{{n1, n2, n3}}, 2, 1},
+		{"added then removed", [][]consensus.NodeID{{n1, n2, n3}, {n1, n2}}, 2, 0},
 		{"removed", [][]consensus.NodeID{{n1}}, 1, 0},
 		{"replaced", [][]consensus.NodeID{{n1, n3}}, 1, 1},
-		{"removed then added back", [][]consensus.NodeID{{n1}, {n1, n2}}, 1, 0},
+		{"removed then added back", [][]consensus.NodeID{{n1}, {n1, n2}}, 2, 0},
 		{"all removed", [][]consensus.NodeID{nil}, 0, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -474,20 +475,71 @@ func TestValidationTracker_TrustChangeKeepsOtherHeldTips(t *testing.T) {
 				vt.SetTrustedAndQuorum(nodes, 3)
 			}
 
-			if got := vt.trustedSupport(held.ID()); got != tt.heldSupport {
-				t.Errorf("held branch support = %d, want %d", got, tt.heldSupport)
+			if got := vt.trustedSupport(held.ID()); got != 2 {
+				t.Errorf("held branch support = %d, want 2", got)
 			}
 			if got := vt.trustedSupport(side.ID()); got != tt.sideSupport {
 				t.Errorf("side branch support = %d, want %d", got, tt.sideSupport)
 			}
-			id, _, ok := vt.GetPreferred(0)
-			if ok != (tt.heldSupport > 0) || ok && id != held.ID() && id != side.ID() {
-				t.Errorf("preferred = %x (%t), want a held ledger", id[:5], ok)
+			if id, seq, ok := vt.GetPreferred(0); !ok || id != held.ID() || seq != held.Seq() {
+				t.Errorf("preferred = %x at %d (%t), want the prior held tip", id[:5], seq, ok)
+			}
+			if got := len(vt.GetTrustedFullValidations(held.ID(), held.Seq())); got != tt.pendingSupport {
+				t.Errorf("trusted votes for held ledger = %d, want %d", got, tt.pendingSupport)
+			}
+			vt.mu.RLock()
+			parked := len(vt.acquiring[acquiringKey{seq: missing.Seq(), id: missing.ID()}])
+			vt.mu.RUnlock()
+			if parked != tt.pendingSupport {
+				t.Errorf("parked validators = %d, want %d", parked, tt.pendingSupport)
 			}
 
 			provider.add(missing)
-			if got, want := vt.trustedSupport(missing.ID()), len(tt.refreshes[len(tt.refreshes)-1])-tt.sideSupport; got != want {
-				t.Errorf("acquired ledger support = %d, want %d", got, want)
+			if got := vt.trustedSupport(missing.ID()); got != tt.pendingSupport {
+				t.Errorf("acquired ledger support = %d, want %d", got, tt.pendingSupport)
+			}
+			vt.mu.RLock()
+			remaining := vt.trie.TipSupport(held)
+			vt.mu.RUnlock()
+			if want := 2 - tt.pendingSupport; int(remaining) != want {
+				t.Errorf("prior tip support after acquisition = %d, want %d", remaining, want)
+			}
+		})
+	}
+}
+
+func TestValidationTracker_ExpiringParkedValidationKeepsPriorTip(t *testing.T) {
+	b := ledgertrietest.NewTestLedgerBuilder()
+	held, missing := b.Build("abc"), b.Build("abcde")
+	for _, tt := range []struct {
+		name   string
+		expire func(*ValidationTracker)
+	}{
+		{"heartbeat", (*ValidationTracker).flushStale},
+		{"history expiry", func(vt *ValidationTracker) { vt.ExpireOld(missing.Seq() + 1) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			now := time.Now()
+			vt := NewValidationTracker(1)
+			vt.SetNow(func() time.Time { return now })
+			node := consensus.NodeID{1}
+			vt.SetTrustedAndQuorum([]consensus.NodeID{node}, 1)
+			provider := newMapAncestryProvider()
+			provider.add(held)
+			vt.setLedgerAncestryProvider(provider)
+			if !vt.Add(makeTrustedValidation(node, held.ID(), held.Seq(), now)) ||
+				!vt.Add(makeTrustedValidation(node, missing.ID(), missing.Seq(), now)) {
+				t.Fatal("validation was rejected")
+			}
+
+			now = now.Add(validationSetExpires + time.Second)
+			tt.expire(vt)
+			if vt.latestValidation(node) != nil {
+				t.Fatal("expired validation is still current")
+			}
+			provider.add(missing)
+			if id, _, ok := vt.GetPreferred(0); !ok || id != held.ID() {
+				t.Fatal("expiring the parked validation changed the prior held tip")
 			}
 		})
 	}

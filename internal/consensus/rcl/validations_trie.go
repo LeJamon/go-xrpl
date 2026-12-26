@@ -166,8 +166,7 @@ func (vt *ValidationTracker) trustChangedLocked(previous map[consensus.NodeID]bo
 		if vt.trusted[nodeID] {
 			vt.parkLocked(key, nodeID)
 		} else {
-			vt.unparkLocked(key, nodeID)
-			vt.removeTipLocked(nodeID)
+			vt.removeTrieValidationLocked(nodeID, key)
 		}
 	}
 }
@@ -337,26 +336,22 @@ func (vt *ValidationTracker) resetTrieLocked() {
 	vt.rebuildTrieLocked()
 }
 
-// removeTipLocked removes a validator's derived trie tip while keeping the
-// trieTips index coupled to the trie. A panic can leave ledgertrie partially
-// mutated, so discard and rebuild the entire derived state instead of
-// continuing against a corrupted instance.
-// Caller must hold vt.mu.
-func (vt *ValidationTracker) removeTipLocked(nodeID consensus.NodeID) bool {
-	if vt.trie == nil {
-		delete(vt.trieTips, nodeID)
-		return true
-	}
-	prev, ok := vt.trieTips[nodeID]
+// A parked validation can refer to a different ledger than the node's
+// last acquired tip. Removing that validation leaves the older tip in place.
+func (vt *ValidationTracker) removeTrieValidationLocked(nodeID consensus.NodeID, key acquiringKey) {
+	vt.unparkLocked(key, nodeID)
+	tip, ok := vt.trieTips[nodeID]
 	if !ok {
-		return true
+		return
 	}
-	if safeTrieCall("Remove", func() { vt.trie.Remove(prev, 1) }) {
+	if safeTrieCall("Remove", func() {
+		if tip.ID() == key.id {
+			vt.trie.Remove(tip, 1)
+			delete(vt.trieTips, nodeID)
+		}
+	}) {
 		vt.resetTrieLocked()
-		return false
 	}
-	delete(vt.trieTips, nodeID)
-	return true
 }
 
 // GetJSONTrie returns a JSON-serializable snapshot of the ancestry trie's
