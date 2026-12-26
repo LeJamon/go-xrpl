@@ -64,7 +64,9 @@ func (f *fakeLookup) GetLedgerBySequence(seq uint32) (*ledger.Ledger, error) {
 	}
 	return nil, errors.New("not found")
 }
-func (f *fakeLookup) GetClosedLedger() *ledger.Ledger    { return f.closed }
+func (f *fakeLookup) GetClosedLedgerForRead(context.Context) (*ledger.Ledger, error) {
+	return f.closed, nil
+}
 func (f *fakeLookup) GetValidatedLedger() *ledger.Ledger { return f.validated }
 func (f *fakeLookup) GetOpenLedger() *ledger.Ledger      { return f.openLedger }
 
@@ -172,7 +174,7 @@ func ledgerHashSpec(hash []byte) *rpcv1.LedgerSpecifier {
 }
 
 func TestResolveLedgerSelector(t *testing.T) {
-	open := newTestLedger(t, 10, nil, nil)
+	open := newTestLedger(t, 21, nil, nil)
 	closed := newTestLedger(t, 20, nil, nil)
 	validated := newTestLedger(t, 30, nil, nil)
 	exact := newTestLedger(t, 40, nil, nil)
@@ -334,12 +336,15 @@ func TestResolveLedgerSelectorRejectsLaggingShortcut(t *testing.T) {
 	}}
 	srv := NewServer(lookup)
 
-	for _, spec := range []*rpcv1.LedgerSpecifier{
-		nil,
-		ledgerShortcutSpec(rpcv1.LedgerSpecifier_SHORTCUT_CLOSED),
-	} {
-		if got, err := srv.resolveLedger(spec); got != nil || status.Code(err) != codes.NotFound || status.Convert(err).Message() != "notSynced" {
-			t.Errorf("resolveLedger(%v) = (%v, %v), want NotFound notSynced", spec, got, err)
+	for _, standalone := range []bool{false, true} {
+		lookup.standalone = standalone
+		for _, spec := range []*rpcv1.LedgerSpecifier{
+			nil,
+			ledgerShortcutSpec(rpcv1.LedgerSpecifier_SHORTCUT_CLOSED),
+		} {
+			if got, err := srv.resolveLedger(spec); got != nil || status.Code(err) != codes.NotFound || status.Convert(err).Message() != "notSynced" {
+				t.Errorf("resolveLedger(%v) standalone=%v = (%v, %v), want NotFound notSynced", spec, standalone, got, err)
+			}
 		}
 	}
 	if got, err := srv.resolveLedger(ledgerShortcutSpec(rpcv1.LedgerSpecifier_SHORTCUT_VALIDATED)); err != nil || got != validated {

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -50,8 +51,8 @@ func strictJsonCppString(raw json.RawMessage) (string, bool) {
 	return value, ok
 }
 
-func requireAccountExists(ctx *types.RpcContext, account, ledgerIndex string) *rpcerrors.RpcError {
-	_, err := ctx.Services.Ledger().GetAccountInfo(ctx.Context, account, ledgerIndex)
+func requireAccountExists(ctx context.Context, svc types.AccountQuerier, account, ledgerIndex string) *rpcerrors.RpcError {
+	_, err := svc.GetAccountInfo(ctx, account, ledgerIndex)
 	if err == nil {
 		return nil
 	}

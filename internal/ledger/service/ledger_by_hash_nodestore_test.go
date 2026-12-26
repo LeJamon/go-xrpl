@@ -150,6 +150,24 @@ func TestService_GetLedgerByHashLoadsEvictedLedgerFromNodeStore(t *testing.T) {
 	require.Equal(t, wantHash, selected.Hash())
 }
 
+func TestService_GetLedgerByHashFallsBackToClosedLedger(t *testing.T) {
+	svc := newConsensusParentGuardService(t)
+	network := newConsensusParentGuardService(t)
+	closed := closeLedgersForTest(t, svc, 10*time.Second, nil)[0]
+	tip := closeLedgersForTest(t, network, 20*time.Second, nil, nil)[1]
+	promoteStoredForTest(t, svc, tip)
+	discardPersistedLedgerCache(t, svc, closed.Hash())
+	_, held := svc.GetCachedLedgerByHash(closed.Hash())
+	require.False(t, held)
+
+	got, err := svc.GetLedgerByHashContext(t.Context(), closed.Hash())
+	require.NoError(t, err)
+	require.Same(t, closed, got)
+	require.False(t, got.IsValidated())
+	_, err = svc.GetLedgerByHash(tip.ParentHash())
+	require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
+}
+
 func TestService_GetLedgerByHashRejectsNodeStoreOnlyLedger(t *testing.T) {
 	ctx := context.Background()
 	db := newTestNodeStore(t, 10_000)
@@ -182,6 +200,13 @@ func TestService_GetLedgerByHashRejectsNodeStoreOnlyLedger(t *testing.T) {
 
 	closedHash := closed.Hash()
 	loaded, err := svc.GetLedgerByHash(closedHash)
+	require.NoError(t, err)
+	require.Same(t, closed, loaded)
+	require.False(t, loaded.IsValidated())
+
+	closeStoredLedgerFixtureWithValidation(t, svc, false)
+	discardPersistedLedgerCache(t, svc, closedHash)
+	loaded, err = svc.GetLedgerByHash(closedHash)
 	require.Nil(t, loaded)
 	require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
 

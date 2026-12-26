@@ -16,17 +16,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ledgerClosedMock wraps mockLedgerService and overrides GetLedgerBySequence
 type ledgerClosedMock struct {
 	*mockLedgerService
-	getLedgerBySequenceFn func(seq uint32) (types.LedgerReader, error)
+	getLedgerByHashFn func(hash [32]byte) (types.LedgerReader, error)
 }
 
-func (m *ledgerClosedMock) GetLedgerBySequence(seq uint32) (types.LedgerReader, error) {
-	if m.getLedgerBySequenceFn != nil {
-		return m.getLedgerBySequenceFn(seq)
+func (m *ledgerClosedMock) GetLedgerByHash(hash [32]byte) (types.LedgerReader, error) {
+	if m.getLedgerByHashFn != nil {
+		return m.getLedgerByHashFn(hash)
 	}
-	return m.mockLedgerService.GetLedgerBySequence(seq)
+	return m.mockLedgerService.GetLedgerByHash(hash)
 }
 
 // TestLedgerClosedBasicSuccess tests the basic success case for ledger_closed
@@ -49,8 +48,9 @@ func TestLedgerClosedBasicSuccess(t *testing.T) {
 		validated: true,
 	}
 
-	mock.getLedgerBySequenceFn = func(seq uint32) (types.LedgerReader, error) {
-		if seq == 2 {
+	mock.serverInfo.ClosedLedgerHash = closedHash
+	mock.getLedgerByHashFn = func(hash [32]byte) (types.LedgerReader, error) {
+		if hash == closedHash {
 			return closedReader, nil
 		}
 		return nil, errors.New("not found")
@@ -108,8 +108,9 @@ func TestLedgerClosedHashFormat(t *testing.T) {
 		validated: true,
 	}
 
-	mock.getLedgerBySequenceFn = func(seq uint32) (types.LedgerReader, error) {
-		if seq == 2 {
+	mock.serverInfo.ClosedLedgerHash = closedHash
+	mock.getLedgerByHashFn = func(hash [32]byte) (types.LedgerReader, error) {
+		if hash == closedHash {
 			return closedReader, nil
 		}
 		return nil, errors.New("not found")
@@ -183,7 +184,7 @@ func TestLedgerClosedServiceUnavailable(t *testing.T) {
 		assert.Equal(t, "Internal error.", rpcErr.Message)
 	})
 
-	t.Run("Closed ledger index is zero", func(t *testing.T) {
+	t.Run("No closed ledger", func(t *testing.T) {
 		mock := &ledgerClosedMock{
 			mockLedgerService: &mockLedgerService{
 				closedLedgerIndex: 0,
@@ -202,11 +203,11 @@ func TestLedgerClosedServiceUnavailable(t *testing.T) {
 		assert.Equal(t, rpcerrors.RpcLGR_NOT_FOUND, rpcErr.Code, "Should return lgrNotFound error code")
 	})
 
-	t.Run("GetLedgerBySequence returns error", func(t *testing.T) {
+	t.Run("GetLedgerByHash returns error", func(t *testing.T) {
 		mock := &ledgerClosedMock{
 			mockLedgerService: newMockLedgerService(),
 		}
-		mock.getLedgerBySequenceFn = func(seq uint32) (types.LedgerReader, error) {
+		mock.getLedgerByHashFn = func([32]byte) (types.LedgerReader, error) {
 			return nil, errors.New("storage error")
 		}
 		ctx := &types.RpcContext{

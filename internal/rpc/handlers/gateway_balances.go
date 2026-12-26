@@ -27,7 +27,7 @@ func (m *GatewayBalancesMethod) Handle(ctx *types.RpcContext, params json.RawMes
 	if selErr != nil {
 		return nil, selErr
 	}
-	ledger, validated, lookupErr := lookupLedger(ctx, parsedLedgerSpec)
+	ledger, validated, queryCtx, lookupErr := lookupLedgerWithContext(ctx, parsedLedgerSpec)
 	if lookupErr != nil {
 		return nil, lookupErr
 	}
@@ -72,7 +72,7 @@ func (m *GatewayBalancesMethod) Handle(ctx *types.RpcContext, params json.RawMes
 	lookupExtra := ledgerEntryResponseFields(ledger, validated)
 	lookupExtra["account"] = account
 	if ctx.ApiVersion > 1 {
-		if accountErr := requireAccountExists(ctx, account, ledgerIndex); accountErr != nil {
+		if accountErr := requireAccountExists(queryCtx, ctx.Services.Ledger(), account, ledgerIndex); accountErr != nil {
 			return nil, accountErr.WithExtra(lookupExtra)
 		}
 	}
@@ -111,7 +111,7 @@ func (m *GatewayBalancesMethod) Handle(ctx *types.RpcContext, params json.RawMes
 
 	// Get gateway balances from the ledger service
 	result, err := ctx.Services.Ledger().GetGatewayBalances(
-		ctx.Context,
+		queryCtx,
 		account,
 		hotWallets,
 		ledgerIndex,

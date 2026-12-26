@@ -9,6 +9,17 @@ import (
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
 
+func (a *LedgerServiceAdapter) resolveQueryLedger(ctx context.Context, ledgerIndex string) (*ledger.Ledger, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	view, validated := types.LedgerViewFromContext(ctx)
+	if l, ok := view.(*ledger.Ledger); ok {
+		return l, validated, nil
+	}
+	return a.svc.ResolveLedger(ctx, ledgerIndex)
+}
+
 func (a *LedgerServiceAdapter) GetLedgerContext(ctx context.Context, sequence uint32) (*types.LedgerContext, error) {
 	result, err := a.svc.GetLedgerContext(ctx, sequence)
 	if err != nil {
@@ -44,7 +55,7 @@ func (a *LedgerServiceAdapter) GetLedgerRange(ctx context.Context, minSeq, maxSe
 
 // GetLedgerEntry retrieves a specific ledger entry by its index/key
 func (a *LedgerServiceAdapter) GetLedgerEntry(ctx context.Context, entryKey [32]byte, ledgerIndex string) (*types.LedgerEntryResult, error) {
-	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	l, validated, err := a.resolveQueryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +76,7 @@ func (a *LedgerServiceAdapter) GetLedgerEntry(ctx context.Context, entryKey [32]
 
 // GetLedgerData retrieves all ledger state entries with pagination
 func (a *LedgerServiceAdapter) GetLedgerData(ctx context.Context, ledgerIndex string, limit uint32, marker string) (*types.LedgerDataResult, error) {
-	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	l, validated, err := a.resolveQueryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}

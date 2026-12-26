@@ -22,7 +22,7 @@ func (a *LedgerServiceAdapter) GetBookOffers(ctx context.Context, takerGets, tak
 		return nil, err
 	}
 
-	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	l, validated, err := a.resolveQueryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ func (a *LedgerServiceAdapter) GetNoRippleCheck(ctx context.Context, account str
 }
 
 func (a *LedgerServiceAdapter) GetNoRippleCheckPage(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, marker string, transactions bool) (*types.NoRippleCheckResult, error) {
-	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	l, validated, err := a.resolveQueryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +127,7 @@ func (a *LedgerServiceAdapter) GetNoRippleCheckPage(ctx context.Context, account
 }
 
 func (a *LedgerServiceAdapter) GetGatewayBalances(ctx context.Context, account string, hotWallets []string, ledgerIndex string) (*types.GatewayBalancesResult, error) {
-	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	l, validated, err := a.resolveQueryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +197,7 @@ func (a *LedgerServiceAdapter) GetGatewayBalances(ctx context.Context, account s
 
 // GetNFTBuyOffers retrieves buy offers for an NFToken
 func (a *LedgerServiceAdapter) GetNFTBuyOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*types.NFTOffersResult, error) {
-	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	l, validated, err := a.resolveQueryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +232,7 @@ func (a *LedgerServiceAdapter) GetNFTBuyOffers(ctx context.Context, nftID [32]by
 
 // GetNFTSellOffers retrieves sell offers for an NFToken
 func (a *LedgerServiceAdapter) GetNFTSellOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*types.NFTOffersResult, error) {
-	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	l, validated, err := a.resolveQueryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}

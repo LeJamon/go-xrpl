@@ -2,11 +2,11 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -47,11 +47,8 @@ func (m *BookOffersMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 
 	// rippled BookOffers.cpp:45-49 runs RPC::lookupLedger BEFORE per-field
 	// validation. A bogus ledger_index combined with missing taker_pays must
-	// surface lgrNotFound, not invalidParams (Book_test.cpp:1329-1336). For
-	// the keyword specifiers (validated/current/closed/"") the service layer
-	// always has the handles, so we only pre-resolve when the caller named
-	// an explicit hash or numeric seq.
-	ledgerIndex, ledgerErr := preResolveLedger(ctx, probe)
+	// surface lgrNotFound, not invalidParams (Book_test.cpp:1329-1336).
+	ledgerIndex, queryCtx, ledgerErr := preResolveLedger(ctx, probe)
 	if ledgerErr != nil {
 		return nil, ledgerErr
 	}
@@ -152,7 +149,7 @@ func (m *BookOffersMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 		return nil, limitErr
 	}
 
-	result, err := ctx.Services.Ledger().GetBookOffers(ctx.Context, takerGets, takerPays, takerStr, domain, ledgerIndex, limit, "", false)
+	result, err := ctx.Services.Ledger().GetBookOffers(queryCtx, takerGets, takerPays, takerStr, domain, ledgerIndex, limit, "", false)
 	if err != nil {
 		if errors.Is(err, svcerr.ErrStaleMarker) {
 			return nil, rpcerrors.RpcErrorInvalidParams("Invalid marker: object pointed to by marker is gone; retry with a pinned ledger_index or ledger_hash.")
@@ -170,7 +167,7 @@ func (m *BookOffersMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 	response := map[string]any{
 		"offers": result.Offers,
 	}
-	fillLedgerFields(response, ledgerIndex, FormatLedgerHash(result.LedgerHash), result.LedgerIndex, ctx.Services.Ledger().GetCurrentLedgerIndex(), result.Validated)
+	fillLedgerFields(response, ledgerIndex, FormatLedgerHash(result.LedgerHash), result.LedgerIndex, result.Validated)
 	return response, nil
 }
 
@@ -341,14 +338,14 @@ func unmarshalObjectOrNull(raw json.RawMessage) map[string]json.RawMessage {
 }
 
 // preResolveLedger preserves ledger lookup error precedence over book validation.
-func preResolveLedger(ctx *types.RpcContext, probe map[string]json.RawMessage) (string, *rpcerrors.RpcError) {
+func preResolveLedger(ctx *types.RpcContext, probe map[string]json.RawMessage) (string, context.Context, *rpcerrors.RpcError) {
 	selection, rpcErr := parseRawLedgerSelector(probe, ledgerselector.Current())
 	if rpcErr != nil {
-		return "", rpcErr
+		return "", ctx.Context, rpcErr
 	}
 	resolved, rpcErr := resolveLedgerSelection(ctx, selection)
 	if rpcErr != nil {
-		return "", rpcErr
+		return "", ctx.Context, rpcErr
 	}
-	return strconv.FormatUint(uint64(resolved.Sequence), 10), nil
+	return resolvedLedgerSelector(resolved.Value), ledgerQueryContext(ctx.Context, resolved.Value, resolved.Validated), nil
 }

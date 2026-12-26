@@ -161,6 +161,30 @@ func TestResolveLedgerUsesLedgerValidatedState(t *testing.T) {
 	}
 }
 
+func TestClosedSelectorRecognizesValidatedAncestor(t *testing.T) {
+	svc := newConsensusParentGuardService(t)
+	closed := closeLedgersForTest(t, svc, 10*time.Second, nil)[0]
+	tip, err := ledger.NewOpen(closed, closed.CloseTime().Add(10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tip.Close(tip.CloseTime(), 0); err != nil {
+		t.Fatal(err)
+	}
+	promoteStoredForTest(t, svc, tip)
+
+	got, validated, err := svc.ResolveLedger(t.Context(), "closed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !validated || !got.IsValidated() || got.Hash() != closed.Hash() {
+		t.Fatal("closed selector did not return the validated ancestor")
+	}
+	if svc.GetClosedLedger() != closed || closed.IsValidated() {
+		t.Fatal("read changed the local consensus candidate")
+	}
+}
+
 func ledgerSelectorService(t *testing.T) (*Service, *ledger.Ledger, *ledger.Ledger, *ledger.Ledger) {
 	t.Helper()
 	svc := newOfferTestService(t)

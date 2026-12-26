@@ -16,12 +16,7 @@ func (m *LedgerClosedMethod) Handle(ctx *types.RpcContext, params json.RawMessag
 		return nil, err
 	}
 
-	seq := ctx.Services.Ledger().GetClosedLedgerIndex()
-	if seq == 0 {
-		return nil, rpcerrors.RpcErrorLgrNotFound("No closed ledger")
-	}
-
-	ledger, err := ctx.Services.Ledger().GetLedgerBySequence(seq)
+	ledger, err := closedLedger(ctx.Context, ctx.Services.Ledger())
 	if err != nil {
 		return nil, rpcerrors.RpcErrorLgrNotFound("Closed ledger not found")
 	}
@@ -29,7 +24,7 @@ func (m *LedgerClosedMethod) Handle(ctx *types.RpcContext, params json.RawMessag
 	hash := ledger.Hash()
 	response := map[string]any{
 		"ledger_hash":  FormatLedgerHash(hash),
-		"ledger_index": seq,
+		"ledger_index": ledger.Sequence(),
 	}
 
 	return response, nil

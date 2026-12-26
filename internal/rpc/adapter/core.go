@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
@@ -24,7 +25,7 @@ var _ types.TxTablesProvider = (*LedgerServiceAdapter)(nil)
 var _ types.RangedTransactionLookup = (*LedgerServiceAdapter)(nil)
 var _ types.LedgerContextReader = (*LedgerServiceAdapter)(nil)
 var _ types.LedgerViewSource = (*LedgerServiceAdapter)(nil)
-var _ types.OpenLedgerViewSource = (*LedgerServiceAdapter)(nil)
+var _ types.LedgerShortcutSource = (*LedgerServiceAdapter)(nil)
 var _ types.TransactionRulesSource = (*LedgerServiceAdapter)(nil)
 
 // NewLedgerServiceAdapter creates a new adapter
@@ -54,6 +55,10 @@ func (a *LedgerServiceAdapter) GetClosedLedgerIndex() uint32 {
 // GetValidatedLedgerIndex returns the highest validated ledger index
 func (a *LedgerServiceAdapter) GetValidatedLedgerIndex() uint32 {
 	return a.svc.GetValidatedLedgerIndex()
+}
+
+func (a *LedgerServiceAdapter) GetValidatedLedgerAge() time.Duration {
+	return a.svc.GetValidatedLedgerAge()
 }
 
 // AcceptLedger closes the current open ledger (standalone mode only)

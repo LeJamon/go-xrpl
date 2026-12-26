@@ -3,7 +3,9 @@ package handlers
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
@@ -32,6 +34,8 @@ type selectorEndpointService struct {
 	current        uint32
 	closed         uint32
 	validated      uint32
+	age            time.Duration
+	standalone     bool
 	readersBySeq   map[uint32]*selectorEndpointReader
 	readersByHash  map[[32]byte]*selectorEndpointReader
 	viewsBySeq     map[uint32]*selectorEndpointView
@@ -41,11 +45,20 @@ type selectorEndpointService struct {
 	viewSeqCalls   []uint32
 	viewHashCalls  [][32]byte
 	closedCalls    int
+	openCalls      int
 }
 
 func (s *selectorEndpointService) GetCurrentLedgerIndex() uint32   { return s.current }
 func (s *selectorEndpointService) GetClosedLedgerIndex() uint32    { return s.closed }
 func (s *selectorEndpointService) GetValidatedLedgerIndex() uint32 { return s.validated }
+func (s *selectorEndpointService) IsStandalone() bool              { return s.standalone }
+func (s *selectorEndpointService) GetValidatedLedgerAge() time.Duration {
+	return s.age
+}
+
+func (s *selectorEndpointService) GetServerInfo() types.LedgerServerInfo {
+	return types.LedgerServerInfo{ClosedLedgerHash: [32]byte{byte(s.closed)}}
+}
 
 func (s *selectorEndpointService) GetLedgerBySequence(sequence uint32) (types.LedgerReader, error) {
 	s.readerSeqCalls = append(s.readerSeqCalls, sequence)
@@ -67,6 +80,16 @@ func (s *selectorEndpointService) GetLedgerByHash(hash [32]byte) (types.LedgerRe
 func (s *selectorEndpointService) GetClosedLedgerView() (types.LedgerStateView, error) {
 	s.closedCalls++
 	return s.closedView, nil
+}
+
+func (s *selectorEndpointService) GetOpenLedgerView() (types.LedgerStateView, types.LedgerReader, error) {
+	s.openCalls++
+	view := s.viewsBySeq[s.current]
+	reader := s.readersBySeq[s.current]
+	if view == nil || reader == nil {
+		return nil, nil, nil
+	}
+	return view, reader, nil
 }
 
 func (s *selectorEndpointService) GetLedgerViewBySeq(sequence uint32) (types.LedgerStateView, types.LedgerReader, error) {
@@ -108,14 +131,14 @@ func newSelectorEndpointService(t *testing.T) (*selectorEndpointService, string)
 		closed:        9,
 		validated:     8,
 		readersBySeq:  readers,
-		readersByHash: map[[32]byte]*selectorEndpointReader{hash: hashReader},
+		readersByHash: map[[32]byte]*selectorEndpointReader{hash: hashReader, {9}: readers[9]},
 		viewsBySeq: map[uint32]*selectorEndpointView{
 			10: {id: 10},
 			9:  {id: 9},
 			8:  {id: 8},
 			7:  {id: 7},
 		},
-		viewsByHash: map[[32]byte]*selectorEndpointView{hash: {id: 6}},
+		viewsByHash: map[[32]byte]*selectorEndpointView{hash: {id: 6}, {9}: {id: 9}},
 		closedView:  &selectorEndpointView{id: 9},
 	}, hashString
 }
@@ -181,6 +204,85 @@ func TestResolvePathFindLedgerSelectors(t *testing.T) {
 	})
 }
 
+func TestLedgerSelectionFreshness(t *testing.T) {
+	service, hash := newSelectorEndpointService(t)
+	ctx := &types.RpcContext{
+		ApiVersion: types.ApiVersion2,
+		Services:   types.NewTestServiceGraph(&types.ServiceContainer{Ledger: service}),
+	}
+	service.age = types.MaxValidatedLedgerAge + time.Nanosecond
+	for _, test := range []struct {
+		name        string
+		params      string
+		wantCode    int
+		wantMessage string
+	}{
+		{name: "current", params: `{"ledger_index":"current"}`, wantCode: rpcerrors.RpcNOT_SYNCED, wantMessage: "notSynced"},
+		{name: "closed", params: `{"ledger_index":"closed"}`, wantCode: rpcerrors.RpcNOT_SYNCED, wantMessage: "notSynced"},
+		{name: "validated", params: `{"ledger_index":"validated"}`, wantCode: rpcerrors.RpcNOT_SYNCED, wantMessage: "notSynced"},
+		{name: "future numeric", params: `{"ledger_index":10}`, wantCode: rpcerrors.RpcNOT_SYNCED, wantMessage: "notSynced"},
+		{name: "historical numeric", params: `{"ledger_index":9}`, wantCode: rpcerrors.RpcNOT_SYNCED, wantMessage: "notSynced"},
+		{name: "validated numeric", params: `{"ledger_index":8}`, wantCode: 0},
+		{name: "older numeric", params: `{"ledger_index":7}`, wantCode: 0},
+		{name: "missing numeric", params: `{"ledger_index":11}`, wantCode: rpcerrors.RpcLGR_NOT_FOUND, wantMessage: "ledgerNotFound"},
+		{name: "hash bypasses freshness", params: `{"ledger_hash":"` + hash + `"}`, wantCode: 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			spec, _, parseErr := parseLedgerSpecifier(json.RawMessage(test.params))
+			if parseErr != nil {
+				t.Fatal(parseErr)
+			}
+			_, _, lookupErr := lookupLedger(ctx, spec)
+			_, _, pathErr := resolvePathFindLedger(ctx, spec, true)
+			for _, err := range []*rpcerrors.RpcError{lookupErr, pathErr} {
+				if test.wantCode == 0 {
+					if err != nil {
+						t.Fatalf("error = %v, want success", err)
+					}
+					continue
+				}
+				if err == nil || err.Code != test.wantCode || err.Message != test.wantMessage {
+					t.Fatalf("error = %v, want code=%d message=%q", err, test.wantCode, test.wantMessage)
+				}
+			}
+		})
+	}
+
+	for _, apiVersion := range []int{types.ApiVersion1, types.ApiVersion2, types.ApiVersion3} {
+		ctx.ApiVersion = apiVersion
+		_, _, err := lookupLedger(ctx, types.LedgerSpecifier{LedgerIndex: "current"})
+		if err == nil {
+			t.Fatalf("api v%d: stale current unexpectedly succeeded", apiVersion)
+		}
+		wantCode, wantMessage := rpcerrors.RpcNOT_SYNCED, "notSynced"
+		if apiVersion == types.ApiVersion1 {
+			wantCode, wantMessage = rpcerrors.RpcNO_NETWORK, "InsufficientNetworkMode"
+		}
+		if err.Code != wantCode || err.Message != wantMessage {
+			t.Fatalf("api v%d: error=(%d,%q), want=(%d,%q)", apiVersion, err.Code, err.Message, wantCode, wantMessage)
+		}
+	}
+
+	service.standalone = true
+	if _, _, err := lookupLedger(ctx, types.LedgerSpecifier{LedgerIndex: "current"}); err != nil {
+		t.Fatalf("standalone stale current = %v, want success", err)
+	}
+	service.validated = service.current + 11
+	if _, _, err := lookupLedger(ctx, types.LedgerSpecifier{LedgerIndex: "current"}); err == nil || err.Message != "notSynced" {
+		t.Fatalf("standalone lagging current = %v, want notSynced", err)
+	}
+	service.standalone = false
+	service.age = types.MaxValidatedLedgerAge
+	service.validated = service.current + 10
+	if _, _, err := lookupLedger(ctx, types.LedgerSpecifier{}); err != nil {
+		t.Fatalf("lag boundary = %v, want success", err)
+	}
+	service.validated++
+	if _, _, err := lookupLedger(ctx, types.LedgerSpecifier{}); err == nil || err.Message != "notSynced" {
+		t.Fatalf("lagging current = %v, want notSynced", err)
+	}
+}
+
 func TestAMMInfoResolvesSelectorBeforeParameters(t *testing.T) {
 	method := &AMMInfoMethod{}
 
@@ -192,8 +294,8 @@ func TestAMMInfoResolvesSelectorBeforeParameters(t *testing.T) {
 		if rpcErr == nil || rpcErr.ErrorString != "noNetwork" {
 			t.Fatalf("error = %#v", rpcErr)
 		}
-		if len(service.readerSeqCalls) != 1 {
-			t.Fatalf("selector resolution calls = %v", service.readerSeqCalls)
+		if service.openCalls != 1 || len(service.readerSeqCalls) != 0 {
+			t.Fatalf("selector resolution calls: open=%d seq=%v", service.openCalls, service.readerSeqCalls)
 		}
 	})
 
@@ -204,8 +306,8 @@ func TestAMMInfoResolvesSelectorBeforeParameters(t *testing.T) {
 		if rpcErr == nil || rpcErr.ErrorString != "invalidParams" {
 			t.Fatalf("error = %#v", rpcErr)
 		}
-		if len(service.readerSeqCalls) != 1 || service.readerSeqCalls[0] != service.current {
-			t.Fatalf("selector resolution calls = %v", service.readerSeqCalls)
+		if service.openCalls != 1 || len(service.readerSeqCalls) != 0 {
+			t.Fatalf("selector resolution calls: open=%d seq=%v", service.openCalls, service.readerSeqCalls)
 		}
 	})
 }

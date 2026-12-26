@@ -330,7 +330,7 @@ type adaptorLedgers interface {
 	TransactionRules() *amendment.Rules
 	MaxPersistedLedgerSeq(ctx context.Context) uint32
 
-	AcceptConsensusResultWithPublicationGuard(ctx context.Context, parent *ledger.Ledger, txBlobs, disputedBlobs [][]byte, closeTime time.Time, closeTimeCorrect bool, guard func(*ledger.Ledger) (func(), error)) (uint32, error)
+	AcceptConsensusResultWithPublicationGuard(ctx context.Context, parent *ledger.Ledger, txBlobs, disputedBlobs [][]byte, closeTime time.Time, closeTimeCorrect bool, guard func(*ledger.Ledger) (func(), error)) (*ledger.Ledger, error)
 	PreparePreferredLedger(ctx context.Context, parent *ledger.Ledger) (*service.PreparedPreferredLedger, error)
 	SwitchToPreferredLedger(parent *ledger.Ledger) error
 	SetValidatedLedgerAt(seq uint32, expectedHash [32]byte, signTime time.Time)
@@ -865,7 +865,7 @@ func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSe
 	a.mu.Lock()
 	historian := a.validationHistorian
 	a.mu.Unlock()
-	seq, err := a.ledgerService.AcceptConsensusResultWithPublicationGuard(
+	built, err := a.ledgerService.AcceptConsensusResultWithPublicationGuard(
 		ctx,
 		parentLedger,
 		txSet.Txs(),
@@ -880,14 +880,11 @@ func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSe
 		return nil, err
 	}
 
-	l, err := a.ledgerService.GetLedgerBySequence(seq)
-	if err != nil {
-		return nil, err
+	seq, hash := built.Sequence(), built.Hash()
+	if signTime, result := a.recheckFullyValidated(seq, hash); result == validationRecheckAccepted {
+		a.ledgerService.SetValidatedLedgerAt(seq, hash, signTime)
 	}
-	if signTime, result := a.recheckFullyValidated(seq, l.Hash()); result == validationRecheckAccepted {
-		a.ledgerService.SetValidatedLedgerAt(seq, l.Hash(), signTime)
-	}
-	return WrapLedger(l), nil
+	return WrapLedger(built), nil
 }
 
 func (a *Adaptor) ValidateLedger(ledger consensus.Ledger) error {

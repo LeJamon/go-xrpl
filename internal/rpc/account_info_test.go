@@ -44,6 +44,7 @@ func newMockLedgerService() *mockLedgerService {
 			Standalone:         true,
 			OpenLedgerSeq:      3,
 			ClosedLedgerSeq:    2,
+			ClosedLedgerHash:   [32]byte{2},
 			ValidatedLedgerSeq: 2,
 			CompleteLedgers:    "1-2",
 		},
@@ -74,6 +75,7 @@ func accountQueryLedgerBySequence(seq, current, validated uint32) (types.LedgerR
 	}
 	return &mockLedgerReader{
 		seq:       seq,
+		hash:      [32]byte{byte(seq)},
 		closed:    seq != current,
 		validated: seq <= validated,
 	}, nil

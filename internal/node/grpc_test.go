@@ -31,11 +31,13 @@ type stubLookup struct {
 
 func (s *stubLookup) GetLedgerByHash([32]byte) (*ledger.Ledger, error)   { return s.validated, nil }
 func (s *stubLookup) GetLedgerBySequence(uint32) (*ledger.Ledger, error) { return s.validated, nil }
-func (s *stubLookup) GetClosedLedger() *ledger.Ledger                    { return s.validated }
-func (s *stubLookup) GetValidatedLedger() *ledger.Ledger                 { return s.validated }
-func (s *stubLookup) GetOpenLedger() *ledger.Ledger                      { return s.validated }
-func (s *stubLookup) GetValidatedLedgerAge() time.Duration               { return 0 }
-func (s *stubLookup) IsStandalone() bool                                 { return true }
+func (s *stubLookup) GetClosedLedgerForRead(context.Context) (*ledger.Ledger, error) {
+	return s.validated, nil
+}
+func (s *stubLookup) GetValidatedLedger() *ledger.Ledger   { return s.validated }
+func (s *stubLookup) GetOpenLedger() *ledger.Ledger        { return s.validated }
+func (s *stubLookup) GetValidatedLedgerAge() time.Duration { return 0 }
+func (s *stubLookup) IsStandalone() bool                   { return true }
 
 var _ xrplgrpc.LedgerLookup = (*stubLookup)(nil)
 

@@ -3,7 +3,6 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
-	"strconv"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
@@ -62,7 +61,8 @@ func (m *AccountCurrenciesMethod) Handle(ctx *types.RpcContext, params json.RawM
 		return nil, lookupErr
 	}
 	ledger := resolved.Value
-	ledgerIndex := strconv.FormatUint(uint64(ledger.Sequence()), 10)
+	queryCtx := ledgerQueryContext(ctx.Context, ledger, resolved.Validated)
+	ledgerIndex := resolvedLedgerSelector(ledger)
 	ledgerFields := ledgerEntryResponseFields(ledger, resolved.Validated)
 	if !types.IsValidClassicAddress(account) {
 		return nil, rpcerrors.RpcErrorActMalformed("Account malformed.").WithExtra(ledgerFields)
@@ -71,12 +71,12 @@ func (m *AccountCurrenciesMethod) Handle(ctx *types.RpcContext, params json.RawM
 	var result *types.AccountCurrenciesResult
 	var err error
 	if pager, ok := ctx.Services.Ledger().(types.AccountCurrenciesPager); ok {
-		result, err = pager.GetAccountCurrenciesPage(ctx.Context, account, ledgerIndex, limit, marker)
+		result, err = pager.GetAccountCurrenciesPage(queryCtx, account, ledgerIndex, limit, marker)
 	} else {
 		if marker != "" {
 			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 		}
-		result, err = ctx.Services.Ledger().GetAccountCurrencies(ctx.Context, account, ledgerIndex)
+		result, err = ctx.Services.Ledger().GetAccountCurrencies(queryCtx, account, ledgerIndex)
 	}
 	if err != nil {
 		if rerr := mapLedgerLookupErr(err); rerr != nil {

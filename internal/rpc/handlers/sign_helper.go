@@ -348,11 +348,11 @@ func checkPaymentWithRules(txMap map[string]any, params json.RawMessage, doPath 
 			return rpcErr
 		}
 		defer release()
-		viewSource, ok := rpcCtx.Services.Ledger().(types.OpenLedgerViewSource)
+		viewSource, ok := rpcCtx.Services.Ledger().(types.LedgerViewSource)
 		if !ok {
 			return rpcInternalInvariantError("payment: open ledger view unavailable for path construction")
 		}
-		view, viewErr := viewSource.GetOpenLedgerView()
+		view, _, viewErr := viewSource.GetOpenLedgerView()
 		if viewErr != nil || view == nil {
 			if viewErr == nil {
 				viewErr = errors.New("open ledger view is nil")
@@ -714,7 +714,7 @@ func rejectOnlineSigningWithoutCurrentLedger(services *types.ServiceGraph, offli
 		return nil
 	}
 	info := services.Ledger().GetServerInfo()
-	if info.Standalone || !types.ValidatedLedgerStale(info) {
+	if info.Standalone || !types.ValidatedLedgerStale(services.Ledger(), info) {
 		return nil
 	}
 	return types.CurrentLedgerUnavailable(apiVersion)

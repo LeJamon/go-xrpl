@@ -895,6 +895,12 @@ type ClosedLedgerViewSource interface {
 	GetClosedLedgerView() (LedgerStateView, error)
 }
 
+// LedgerShortcutSource resolves closed and validated directly, even when
+// the sequence index points to a different fork.
+type LedgerShortcutSource interface {
+	GetLedgerViewByShortcut(ctx context.Context, shortcut string) (LedgerStateView, LedgerReader, error)
+}
+
 // LedgerAccessor is the construction compatibility aggregate.
 type LedgerAccessor interface {
 	LedgerDataReader
@@ -1103,13 +1109,8 @@ type LedgerService interface {
 type LedgerViewSource interface {
 	GetLedgerViewBySeq(seq uint32) (LedgerStateView, LedgerReader, error)
 	GetLedgerViewByHash(hash [32]byte) (LedgerStateView, LedgerReader, error)
-}
-
-// OpenLedgerViewSource provides an immutable snapshot of the current
-// open-ledger state for operations such as transaction path construction.
-// It is optional so lightweight RPC mocks can continue to omit the view.
-type OpenLedgerViewSource interface {
-	GetOpenLedgerView() (LedgerStateView, error)
+	// GetOpenLedgerView returns an immutable snapshot of the current open ledger.
+	GetOpenLedgerView() (LedgerStateView, LedgerReader, error)
 }
 
 // LedgerStateReader provides low-level read access to ledger state.
