@@ -205,6 +205,18 @@ func TestCleanerReacquireTargetRepairsMissingCanonicalProof(t *testing.T) {
 	if !ok || hash != tipHash || seq != tip.Sequence() {
 		t.Fatalf("CleanerReacquireTarget() = (%x, %d, %t), want (%x, %d, true)", hash, seq, ok, tipHash, tip.Sequence())
 	}
+
+	svc.ledgerEventHaveFrontier = true
+	svc.ledgerEventFrontierSeq = 1
+	svc.ledgerEventFrontierHash = hashes[0]
+	seq, hash = svc.RetryLedgerPublication(t.Context())
+	require.Equal(t, tip.Sequence(), seq)
+	require.Equal(t, tipHash, hash)
+
+	family.missing = false
+	seq, hash = svc.RetryLedgerPublication(t.Context())
+	require.Equal(t, uint32(2), seq)
+	require.Equal(t, hashes[1], hash)
 }
 
 func TestCleanerReacquireTargetUsesResolvedTargetBehindLocalAnchor(t *testing.T) {

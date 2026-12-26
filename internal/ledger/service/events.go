@@ -350,7 +350,7 @@ func (s *Service) HasLedgerPublicationGap() bool {
 }
 
 // RetryLedgerPublication resumes a walk interrupted after the history write
-// committed. It returns the first missing ledger, or a zero sequence.
+// committed. It returns the ledger needed to resume, or a zero sequence.
 func (s *Service) RetryLedgerPublication(ctx context.Context) (uint32, [32]byte) {
 	workCtx, cancel := s.ledgerWorkContext(ctx)
 	defer cancel()
@@ -372,7 +372,12 @@ func (s *Service) publishHeldLedgers(ctx context.Context) (uint32, [32]byte) {
 			break
 		}
 		previous = seq
-		hash, found, err := s.canonicalLedgerHashFromTip(ctx, tip, seq)
+		// The publication window fits in the tip's rolling skip list. If
+		// its backing nodes are missing, repair the proof before the gap.
+		hash, found, err := tip.HashOfSeqContext(ctx, seq)
+		if canonicalProofUnavailable(err) && s.GetValidatedLedger() == tip {
+			return tip.Sequence(), tip.Hash()
+		}
 		if err == nil && found && hash != ([32]byte{}) {
 			err = s.publishHeldLedger(ctx, tip, seq, hash)
 			if errors.Is(err, svcerr.ErrLedgerNotFound) || isUnavailableSHAMapNode(err) {
