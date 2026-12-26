@@ -1093,6 +1093,13 @@ func (s *Service) storeLedgerWithStateLocked(ctx context.Context, h *header.Ledg
 		return err
 	}
 
+	// A reacquired copy can repair unreadable nodes without changing the
+	// validated frontier. Preserve validation when replacing its cache entry.
+	if tip := s.validatedLedger; tip != nil && tip.Hash() == stored.Hash() && tip.IsValidated() && !stored.IsValidated() {
+		if err := stored.SetValidated(); err != nil {
+			return err
+		}
+	}
 	s.replayAcquiredHash = stored.Hash()
 	s.cachePersistedLedgerLocked(stored)
 	s.enqueueNodePersist(stored)

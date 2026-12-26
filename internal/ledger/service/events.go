@@ -375,6 +375,14 @@ func (s *Service) publishHeldLedgers(ctx context.Context) (uint32, [32]byte) {
 		// The publication window fits in the tip's rolling skip list. If
 		// its backing nodes are missing, repair the proof before the gap.
 		hash, found, err := tip.HashOfSeqContext(ctx, seq)
+		if canonicalProofUnavailable(err) {
+			s.historyComponent.mu.RLock()
+			repaired := s.persistedLedgers[tip.Hash()]
+			s.historyComponent.mu.RUnlock()
+			if repaired != nil && repaired != tip {
+				hash, found, err = repaired.HashOfSeqContext(ctx, seq)
+			}
+		}
 		if canonicalProofUnavailable(err) && s.GetValidatedLedger() == tip {
 			return tip.Sequence(), tip.Hash()
 		}
