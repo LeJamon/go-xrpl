@@ -164,83 +164,16 @@ func (o *OfferCreate) takerCross(
 		"takerGot", placeOffer.out,
 	)
 
-	// Open-ledger local processing holds a FAILED_PROCESSING crossing failure
-	// locally (tel: no fee, not relayed) rather than claiming a fee (tec).
-	// Defensive: the flow caps amounts at funds, so this never trips normally.
-	// Reference: rippled CreateOffer.cpp:728-729 (tecFAILED_PROCESSING && bOpenLedger).
-	if result == ter.TecFAILED_PROCESSING && ctx.Config.IsViewOpen() {
-		result = ter.TelFAILED_PROCESSING
-	}
-
-	// For offer crossing, tecPATH_DRY means no liquidity found to cross
-	// This is not an error - we just place the offer with original amounts
-	// Reference: rippled's flowCross always returns tesSUCCESS (CreateOffer.cpp line 509)
-	if result == ter.TecPATH_DRY {
-		result = ter.TesSUCCESS
-	}
-
-	// tecPATH_PARTIAL is only produced when the flow ran with partialPayment
-	// disabled, i.e. a FillOrKill offer that could not be fully crossed. rippled
-	// runs the same partialPayment=!FoK flow (CreateOffer.cpp:411); on a non-
-	// success engine result flowCross discards the partial crossing and reports
-	// the offer as completely uncrossed (afterCross = takerAmount, line 429), yet
-	// still erases the flow's removableOffers from both sandboxes (419-426).
-	// Mirror that: drop the partial crossing (sandbox was not applied in
-	// FlowCross), erase the groomed offers, and fall through with the original
-	// amounts so applyGuts reaches the FillOrKill kill (tecKILLED).
-	if result == ter.TecPATH_PARTIAL {
-		if err := removeRemovableOffers(sb, sbCancel, crossResult.RemovableOffers); err != nil {
-			return crossOutcome{terminated: true, result: cleanupResult(err), applyMain: false}
-		}
-		return crossOutcome{
-			terminated:  false,
-			result:      ter.TesSUCCESS,
-			applyMain:   true,
-			saTakerPays: saTakerPays,
-			saTakerGets: saTakerGets,
-			uRate:       uRate,
-			crossed:     false,
-		}
-	}
-
-	// A flow over-delivery returns tefEXCEPTION with its sandbox discarded (the
-	// over-deliver guard returns no state; FlowCross applies the sandbox only on
-	// tesSUCCESS). During crossing this is not a tx failure: rippled's flowCross
-	// swallows every non-tesSUCCESS flow result, leaving the offer unchanged
-	// (afterCross = takerAmount) and returning tesSUCCESS (CreateOffer.cpp:428-430;
-	// Flow.cpp:42-45). Mirror that — erase the groomed offers, drop the crossing,
-	// and fall through uncrossed (crossed=false) so applyGuts reaches the
-	// ImmediateOrCancel / FillOrKill kill (tecKILLED) or places a plain offer's
-	// original amounts — an in-ledger result, not the whole-tx discard the raw
-	// engine tefEXCEPTION would produce.
-	if result == ter.TefEXCEPTION {
-		if err := removeRemovableOffers(sb, sbCancel, crossResult.RemovableOffers); err != nil {
-			return crossOutcome{terminated: true, result: cleanupResult(err), applyMain: false}
-		}
-		return crossOutcome{
-			terminated:  false,
-			result:      ter.TesSUCCESS,
-			applyMain:   true,
-			saTakerPays: saTakerPays,
-			saTakerGets: saTakerGets,
-			uRate:       uRate,
-			crossed:     false,
-		}
-	}
-
 	if result != ter.TesSUCCESS {
-		// Error during crossing - apply cancel sandbox
-		return crossOutcome{terminated: true, result: result, applyMain: false}
-	}
-
-	// A flow that crossed nothing reports the stale offers it found.
-	if crossResult.Sandbox != nil {
-		if err := removeRemovableOffers(crossResult.Sandbox, sbCancel, crossResult.RemovableOffers); err != nil {
-			return crossOutcome{terminated: true, result: cleanupResult(err), applyMain: false}
+		if code := failedCrossingResult(sb, sbCancel, &crossResult, ctx.Config.IsViewOpen()); code != ter.TesSUCCESS {
+			return crossOutcome{terminated: true, result: code}
 		}
-	} else {
-		if err := removeRemovableOffers(sb, sbCancel, crossResult.RemovableOffers); err != nil {
-			return crossOutcome{terminated: true, result: cleanupResult(err), applyMain: false}
+		return crossOutcome{
+			result:      ter.TesSUCCESS,
+			applyMain:   true,
+			saTakerPays: saTakerPays,
+			saTakerGets: saTakerGets,
+			uRate:       uRate,
 		}
 	}
 
@@ -438,6 +371,23 @@ func offerDisallowUnfunded(amount tx.Amount, account [20]byte) bool {
 	}
 	id, err := mptutil.DecodeID(amount.MPTIssuanceID())
 	return err != nil || account != mptutil.Issuer(id)
+}
+
+// A failed liquidity search leaves the taker's offer unchanged. Stale
+// offers are removed even if a subsequent kill selects the cancel sandbox.
+func failedCrossingResult(sb, sbCancel *payment.PaymentSandbox, flow *payment.FlowCrossResult, open bool) ter.Result {
+	if err := removeRemovableOffers(sb, sbCancel, flow.RemovableOffers); err != nil {
+		return cleanupResult(err)
+	}
+	switch flow.Result {
+	case ter.TecPATH_DRY, ter.TecPATH_PARTIAL, ter.TefEXCEPTION, ter.TelFAILED_PROCESSING:
+		return ter.TesSUCCESS
+	case ter.TecFAILED_PROCESSING:
+		if open {
+			return ter.TelFAILED_PROCESSING
+		}
+	}
+	return flow.Result
 }
 
 // removeRemovableOffers erases the offers a failed flow reported from both
