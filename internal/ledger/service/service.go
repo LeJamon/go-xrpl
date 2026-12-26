@@ -1884,6 +1884,23 @@ func (s *Service) GetLedgerByHashContext(ctx context.Context, hash [32]byte) (*l
 }
 
 func (s *Service) getLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
+	l, err := s.lookupLedgerHistoryByHash(ctx, hash)
+	if !errors.Is(err, svcerr.ErrLedgerNotFound) {
+		return l, err
+	}
+	// A conflicting validated ledger can own the sequence while the local
+	// close is held only by the closed-ledger frontier.
+	closed := s.GetClosedLedger()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if closed != nil && closed.Hash() == hash {
+		return s.validatedPersistedLedger(ctx, closed)
+	}
+	return nil, err
+}
+
+func (s *Service) lookupLedgerHistoryByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
