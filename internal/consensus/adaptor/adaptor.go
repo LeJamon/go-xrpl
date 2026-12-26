@@ -429,7 +429,9 @@ func generateCookie() uint64 {
 // seedAmendmentStances builds the initial per-amendment vote map: supported
 // features default to their registered VoteBehavior (DefaultYes → VoteUp,
 // DefaultNo → abstain, Obsolete → VoteObsolete), then operator amendmentVote
-// names are layered on as VoteUp. Unknown/obsolete/unsupported names are dropped.
+// names are layered on as VoteUp. Unknown and obsolete names are dropped;
+// explicitly upvoted unsupported amendments remain tracked for flag-ledger
+// state changes but are filtered from validation announcements.
 func seedAmendmentStances(amendmentVote []string, logger *slog.Logger) map[[32]byte]amendmentvote.Stance {
 	stances := make(map[[32]byte]amendmentvote.Stance)
 	for _, f := range amendment.AllFeatures() {
@@ -448,10 +450,6 @@ func seedAmendmentStances(amendmentVote []string, logger *slog.Logger) map[[32]b
 		}
 		if f.Vote == amendment.VoteObsolete {
 			logger.Warn("obsolete amendment cannot be voted up; ignoring", "name", name)
-			continue
-		}
-		if f.Supported != amendment.SupportedYes {
-			logger.Warn("unsupported amendment cannot be voted up; ignoring", "name", name)
 			continue
 		}
 		stances[f.ID] = amendmentvote.VoteUp

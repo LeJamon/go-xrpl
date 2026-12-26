@@ -71,6 +71,13 @@ type LastVote struct {
 	Votes map[[32]byte]int
 }
 
+// VoteSnapshot captures operator upvotes and vetoes at one point in time.
+// Callers use it to derive a consistent voting stance across all amendments.
+type VoteSnapshot struct {
+	UpVoted map[[32]byte]bool
+	Vetoed  map[[32]byte]bool
+}
+
 // NewTable creates a new Table with no enabled amendments.
 func NewTable() *Table {
 	return &Table{
@@ -159,6 +166,16 @@ func (t *Table) IsVetoed(featureID [32]byte) bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return t.vetoed[featureID]
+}
+
+// VoteSnapshot returns a defensive copy of the operator's vote preferences.
+func (t *Table) VoteSnapshot() VoteSnapshot {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return VoteSnapshot{
+		UpVoted: maps.Clone(t.upVoted),
+		Vetoed:  maps.Clone(t.vetoed),
+	}
 }
 
 // AddEntry records an amendment the operator or a `feature` request named,

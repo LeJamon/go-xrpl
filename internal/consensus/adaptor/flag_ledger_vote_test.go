@@ -2,7 +2,6 @@ package adaptor
 
 import (
 	"encoding/hex"
-	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -357,69 +356,120 @@ func TestGenerateFlagLedgerPseudoTxs_AmendmentVoteSeedsGotMajority(t *testing.T)
 		"expected EnableAmendment(known target, GotMajority) when our single trusted validator votes for it")
 }
 
-func TestGenerateFlagLedgerPseudoTxs_UnsupportedAmendmentCanOnlyLoseMajority(t *testing.T) {
+func TestGenerateFlagLedgerPseudoTxs_UnsupportedAmendmentWithoutStance(t *testing.T) {
 	const day = 24 * time.Hour
 	all := amendment.AllFeatures()
 	i := slices.IndexFunc(all, func(f *amendment.Feature) bool {
 		return f.Supported != amendment.SupportedYes && f.Vote != amendment.VoteObsolete
 	})
 	require.GreaterOrEqual(t, i, 0)
-	registered, unknown := all[i].ID, [32]byte{0xAB, 0xCD}
-
-	for _, tc := range []struct {
-		name        string
-		target      [32]byte
-		voted       bool
-		majorityAge time.Duration
-		want        []uint32
+	targets := []struct {
+		name string
+		id   [32]byte
 	}{
-		{name: "registered, majority lost", target: registered, majorityAge: day, want: []uint32{amendmentvote.TfLostMajority}},
-		{name: "unknown, majority lost", target: unknown, majorityAge: day, want: []uint32{amendmentvote.TfLostMajority}},
-		{name: "registered, majority reached", target: registered, voted: true},
-		{name: "unknown, majority reached", target: unknown, voted: true},
-		{name: "registered, majority held past the timeout", target: registered, voted: true, majorityAge: 15 * day},
-		{name: "unknown, majority held past the timeout", target: unknown, voted: true, majorityAge: 15 * day},
-	} {
-		for _, live := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/live table=%t", tc.name, live), func(t *testing.T) {
-				identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-				require.NoError(t, err)
-				cfg := Config{
-					LedgerService: newTestService(t),
-					Identity:      identity,
-					Validators:    []consensus.NodeID{identity.NodeID},
-					AmendmentVote: []string{all[i].Name},
-				}
-				if live {
-					cfg.Table = amendment.NewTable()
-					cfg.Table.UpVote(tc.target)
-				}
-				a := New(cfg)
-				closed := ledgerWithMajority(t, a.ledgerService.GetClosedLedger(), tc.target, tc.majorityAge)
-				require.NoError(t, a.ledgerService.SwitchToPreferredLedger(closed))
-				prev := WrapLedger(closed)
-				val := &consensus.Validation{
-					LedgerID:  prev.ParentID(),
-					LedgerSeq: prev.Seq() - 1,
-					NodeID:    identity.NodeID,
-					SignTime:  time.Now(),
-					Full:      true,
-				}
-				if tc.voted {
-					val.Amendments = [][32]byte{tc.target}
-				}
+		{name: "registered", id: all[i].ID},
+		{name: "unknown", id: [32]byte{0xAB, 0xCD}},
+	}
 
-				var got []uint32
-				for _, blob := range a.GenerateFlagLedgerPseudoTxs(prev, []*consensus.Validation{val}) {
+	for _, target := range targets {
+		t.Run(target.name, func(t *testing.T) {
+			t.Run("majority lost", func(t *testing.T) {
+				blobs := runAmendmentVoteScenario(t, nil, target.id, day, false)
+				require.Equal(t, []uint32{amendmentvote.TfLostMajority}, amendmentVoteFlags(t, blobs, target.id))
+			})
+			t.Run("majority reached", func(t *testing.T) {
+				blobs := runAmendmentVoteScenario(t, nil, target.id, 0, true)
+				assert.Empty(t, amendmentVoteFlags(t, blobs, target.id))
+			})
+			t.Run("majority held past timeout", func(t *testing.T) {
+				blobs := runAmendmentVoteScenario(t, nil, target.id, 15*day, true)
+				assert.Empty(t, amendmentVoteFlags(t, blobs, target.id))
+			})
+		})
+	}
+}
+
+func TestGenerateFlagLedgerPseudoTxs_ExplicitUpvoteSupportsUnsupportedAmendments(t *testing.T) {
+	const day = 24 * time.Hour
+	all := amendment.AllFeatures()
+	i := slices.IndexFunc(all, func(f *amendment.Feature) bool {
+		return f.Supported != amendment.SupportedYes && f.Vote != amendment.VoteObsolete
+	})
+	require.GreaterOrEqual(t, i, 0)
+	targets := []struct {
+		name string
+		id   [32]byte
+	}{
+		{name: "registered", id: all[i].ID},
+		{name: "unknown", id: [32]byte{0xAB, 0xCD}},
+	}
+
+	for _, target := range targets {
+		t.Run(target.name, func(t *testing.T) {
+			newTable := func() *amendment.Table {
+				table := amendment.NewTable()
+				table.UpVote(target.id)
+				return table
+			}
+			t.Run("got majority", func(t *testing.T) {
+				blobs := runAmendmentVoteScenario(t, newTable(), target.id, 0, true)
+				require.Equal(t, []uint32{amendmentvote.TfGotMajority}, amendmentVoteFlags(t, blobs, target.id))
+			})
+			t.Run("lost majority", func(t *testing.T) {
+				blobs := runAmendmentVoteScenario(t, newTable(), target.id, day, false)
+				require.Equal(t, []uint32{amendmentvote.TfLostMajority}, amendmentVoteFlags(t, blobs, target.id))
+			})
+			t.Run("enable", func(t *testing.T) {
+				blobs := runAmendmentVoteScenario(t, newTable(), target.id, 15*day, true)
+				flags := amendmentVoteFlags(t, blobs, target.id)
+				require.Equal(t, []uint32{0}, flags)
+				for _, blob := range blobs {
 					stx := decodeTx(t, blob)
-					if stx["TransactionType"] == "EnableAmendment" && stringFold(stx["Amendment"]) == hex.EncodeToString(tc.target[:]) {
-						got = append(got, uint32(asUint(stx["Flags"])))
+					if stx["TransactionType"] == "EnableAmendment" && stringFold(stx["Amendment"]) == hex.EncodeToString(target.id[:]) {
+						assert.NotContains(t, stx, "Flags", "enable pseudo-tx must omit zero Flags")
 					}
 				}
-				require.Equal(t, tc.want, got)
 			})
+		})
+	}
+}
+
+func runAmendmentVoteScenario(t *testing.T, table *amendment.Table, target [32]byte, majorityAge time.Duration, validatorVoted bool) [][]byte {
+	t.Helper()
+	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
+	require.NoError(t, err)
+	a := New(Config{
+		LedgerService: newTestService(t),
+		Identity:      identity,
+		Validators:    []consensus.NodeID{identity.NodeID},
+		Table:         table,
+	})
+	closed := ledgerWithMajority(t, a.ledgerService.GetClosedLedger(), target, majorityAge)
+	require.NoError(t, a.ledgerService.SwitchToPreferredLedger(closed))
+	prev := WrapLedger(closed)
+	val := &consensus.Validation{
+		LedgerID:  prev.ParentID(),
+		LedgerSeq: prev.Seq() - 1,
+		NodeID:    identity.NodeID,
+		SignTime:  time.Now(),
+		Full:      true,
+	}
+	if validatorVoted {
+		val.Amendments = [][32]byte{target}
+	}
+	return a.GenerateFlagLedgerPseudoTxs(prev, []*consensus.Validation{val})
+}
+
+func amendmentVoteFlags(t *testing.T, blobs [][]byte, target [32]byte) []uint32 {
+	t.Helper()
+	var flags []uint32
+	for _, blob := range blobs {
+		stx := decodeTx(t, blob)
+		if stx["TransactionType"] == "EnableAmendment" && stringFold(stx["Amendment"]) == hex.EncodeToString(target[:]) {
+			flags = append(flags, uint32(asUint(stx["Flags"])))
 		}
 	}
+	return flags
 }
 
 func ledgerWithMajority(t *testing.T, genesis *ledger.Ledger, target [32]byte, age time.Duration) *ledger.Ledger {
@@ -511,6 +561,51 @@ func TestAmendmentStances_ConfigOverridesUpvote(t *testing.T) {
 	require.True(t, present, "operator-listed amendment must enter stances")
 	assert.Equal(t, amendmentvote.VoteUp, stance,
 		"Config.AmendmentVote must override default-no to VoteUp")
+}
+
+func TestAmendmentStances_ConfigCanUpvoteRegisteredUnsupported(t *testing.T) {
+	all := amendment.AllFeatures()
+	i := slices.IndexFunc(all, func(f *amendment.Feature) bool {
+		return f.Supported != amendment.SupportedYes && f.Vote != amendment.VoteObsolete
+	})
+	require.GreaterOrEqual(t, i, 0)
+	target := all[i]
+
+	a := newTestAdaptorWithConfig(t, FeeVoteStance{}, []string{target.Name})
+	stance, present := a.amendmentStances[target.ID]
+	require.True(t, present, "operator-listed unsupported amendment must enter stances")
+	assert.Equal(t, amendmentvote.VoteUp, stance)
+	assert.NotContains(t, a.GetAmendmentVote(), target.ID,
+		"unsupported amendment must not be announced in validations")
+}
+
+func TestGetAmendmentVote_FiltersUnknownAndObsoleteEntries(t *testing.T) {
+	all := amendment.AllFeatures()
+	unsupportedIndex := slices.IndexFunc(all, func(f *amendment.Feature) bool {
+		return f.Supported != amendment.SupportedYes && f.Vote != amendment.VoteObsolete
+	})
+	obsoleteIndex := slices.IndexFunc(all, func(f *amendment.Feature) bool {
+		return f.Vote == amendment.VoteObsolete
+	})
+	vetoedIndex := slices.IndexFunc(all, func(f *amendment.Feature) bool {
+		return f.Supported == amendment.SupportedYes && f.Vote == amendment.VoteDefaultYes && !f.Retired
+	})
+	require.GreaterOrEqual(t, unsupportedIndex, 0)
+	require.GreaterOrEqual(t, obsoleteIndex, 0)
+	require.GreaterOrEqual(t, vetoedIndex, 0)
+	unknown := [32]byte{0xAB, 0xCD}
+	table := amendment.NewTable()
+	table.UpVote(all[unsupportedIndex].ID)
+	table.UpVote(unknown)
+	table.UpVote(all[obsoleteIndex].ID)
+	table.Veto(all[vetoedIndex].ID)
+
+	a := New(Config{Table: table})
+	votes := a.GetAmendmentVote()
+	assert.NotContains(t, votes, all[unsupportedIndex].ID)
+	assert.NotContains(t, votes, unknown)
+	assert.NotContains(t, votes, all[obsoleteIndex].ID)
+	assert.NotContains(t, votes, all[vetoedIndex].ID)
 }
 
 // TestAmendmentStances_ConfigCannotOverrideObsolete pins rippled's

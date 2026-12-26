@@ -533,24 +533,35 @@ func (a *Adaptor) GetFeeVote(current consensus.Ledger) consensus.FeeVoteResult {
 // currentAmendmentStances returns the validator's live per-amendment vote
 // stances. With a live amendment table wired, stances are derived fresh from it
 // (registry defaults, then operator veto → abstain, upvote → VoteUp) so changes
-// take effect without restart; otherwise the construction-time map is returned.
+// take effect without restart; explicitly upvoted unsupported and unknown
+// amendments are retained for flag-ledger processing. Otherwise the
+// construction-time map is returned.
 func (a *Adaptor) currentAmendmentStances() map[[32]byte]amendmentvote.Stance {
 	if a.amendmentTable == nil {
 		return a.amendmentStances
 	}
+	operatorVotes := a.amendmentTable.VoteSnapshot()
 	stances := make(map[[32]byte]amendmentvote.Stance)
 	for _, f := range amendment.AllFeatures() {
 		switch {
 		case f.Vote == amendment.VoteObsolete:
 			stances[f.ID] = amendmentvote.VoteObsolete
-		case a.amendmentTable.IsVetoed(f.ID):
+		case operatorVotes.Vetoed[f.ID]:
 			// vetoed → abstain (leave unset)
-		case f.Supported == amendment.SupportedYes && a.amendmentTable.IsUpVoted(f.ID):
-			// Operator upvote, supported amendments only.
+		case operatorVotes.UpVoted[f.ID]:
 			stances[f.ID] = amendmentvote.VoteUp
 		case f.Supported == amendment.SupportedYes && f.Vote == amendment.VoteDefaultYes && !f.Retired:
 			stances[f.ID] = amendmentvote.VoteUp
 		}
+	}
+	for id := range operatorVotes.UpVoted {
+		if amendment.FeatureByID(id) != nil || operatorVotes.Vetoed[id] {
+			continue
+		}
+		// Unknown amendments are tracked when an operator upvotes a persisted
+		// or RPC-created table entry. They participate in flag-ledger state
+		// changes but never in validation announcements.
+		stances[id] = amendmentvote.VoteUp
 	}
 	return stances
 }
@@ -589,10 +600,10 @@ func featureEnabled(rules *amendment.Rules, name string, unknownDefault bool) bo
 	return rules.Enabled(f.ID)
 }
 
-// GetAmendmentVote returns the amendment IDs this validator votes FOR on the
-// next flag ledger, filtered against already-enabled amendments and canonically
-// sorted (so equal stances yield byte-identical validations). nil when there's
-// nothing to vote for.
+// GetAmendmentVote returns the supported amendment IDs this validator votes FOR
+// on the next flag ledger, filtered against already-enabled amendments and
+// canonically sorted (so equal stances yield byte-identical validations). nil
+// when there's nothing to vote for.
 func (a *Adaptor) GetAmendmentVote() [][32]byte {
 	stances := a.currentAmendmentStances()
 	if len(stances) == 0 {
@@ -606,6 +617,10 @@ func (a *Adaptor) GetAmendmentVote() [][32]byte {
 	out := make([][32]byte, 0, len(stances))
 	for id, stance := range stances {
 		if stance != amendmentvote.VoteUp {
+			continue
+		}
+		feature := amendment.FeatureByID(id)
+		if feature == nil || feature.Supported != amendment.SupportedYes || feature.Vote == amendment.VoteObsolete || feature.Retired {
 			continue
 		}
 		if rules != nil && rules.Enabled(id) {
