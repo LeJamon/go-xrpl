@@ -714,7 +714,7 @@ func rejectOnlineSigningWithoutCurrentLedger(services *types.ServiceGraph, offli
 		return nil
 	}
 	info := services.Ledger().GetServerInfo()
-	if info.Standalone || !types.ValidatedLedgerStale(info) {
+	if info.Standalone || !types.ValidatedLedgerStale(services.Ledger(), info) {
 		return nil
 	}
 	return types.CurrentLedgerUnavailable(apiVersion)

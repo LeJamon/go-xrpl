@@ -96,9 +96,13 @@ type pathFindTestLedger struct {
 	info   types.LedgerServerInfo
 	view   types.LedgerStateView
 	reader types.LedgerReader
+	age    time.Duration
 }
 
 func (s *pathFindTestLedger) GetServerInfo() types.LedgerServerInfo { return s.info }
+func (s *pathFindTestLedger) IsStandalone() bool                    { return s.info.Standalone }
+func (s *pathFindTestLedger) GetValidatedLedgerAge() time.Duration  { return s.age }
+func (s *pathFindTestLedger) GetValidatedLedgerIndex() uint32       { return s.info.ValidatedLedgerSeq }
 func (s *pathFindTestLedger) GetClosedLedgerView() (types.LedgerStateView, error) {
 	return s.view, nil
 }
@@ -135,7 +139,7 @@ func TestRipplePathFindStaleDefaultUsesApiVersionError(t *testing.T) {
 		{name: "v2", api: types.ApiVersion2, want: "notSynced"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			ledger := &pathFindTestLedger{info: types.LedgerServerInfo{}}
+			ledger := &pathFindTestLedger{info: types.LedgerServerInfo{}, age: types.MaxValidatedLedgerAge + time.Second}
 			ctx := &types.RpcContext{
 				ApiVersion: test.api,
 				Services: types.NewTestServiceGraph(&types.ServiceContainer{

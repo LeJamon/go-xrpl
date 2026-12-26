@@ -607,7 +607,7 @@ func resolveLedgerSelection(
 		return bySequence(sequence)
 	}
 
-	resolved, err := ledgerselector.Resolve(selection, ledgerselector.Callbacks[types.LedgerReader]{
+	return resolveRPCSelection(ctx, selection, ledgerselector.Callbacks[types.LedgerReader]{
 		Absent:     current,
 		Current:    current,
 		Closed:     closed,
@@ -615,26 +615,56 @@ func resolveLedgerSelection(
 		BySequence: bySequence,
 		ByHash:     byHash,
 	})
-	if err != nil {
-		if selection.Kind() == ledgerselector.KindHash {
-			if errors.Is(err, svcerr.ErrLedgerNotFound) || errors.Is(err, ledgerselector.ErrLedgerNotFound) {
-				return ledgerselector.Result[types.LedgerReader]{}, rpcerrors.RpcErrorLgrNotFound("ledgerNotFound")
-			}
-			return ledgerselector.Result[types.LedgerReader]{}, rpcInternalError("ledger lookup: hash query failed", err)
-		}
-		switch selection.Kind() {
-		case ledgerselector.KindAbsent, ledgerselector.KindCurrent, ledgerselector.KindClosed, ledgerselector.KindValidated:
-			if ctx.ApiVersion <= types.ApiVersion1 {
-				return ledgerselector.Result[types.LedgerReader]{}, rpcerrors.RpcErrorNoNetwork("InsufficientNetworkMode")
-			}
-			return ledgerselector.Result[types.LedgerReader]{}, rpcerrors.RpcErrorNotSynced("notSynced")
-		}
-		return ledgerselector.Result[types.LedgerReader]{}, rpcerrors.RpcErrorLgrNotFound("ledgerNotFound")
+}
+
+func ledgerUnavailable(apiVersion int) *rpcerrors.RpcError {
+	if apiVersion <= types.ApiVersion1 {
+		return rpcerrors.RpcErrorNoNetwork("InsufficientNetworkMode")
 	}
-	if selection.Kind() == ledgerselector.KindCurrent || selection.Kind() == ledgerselector.KindAbsent {
-		resolved.Validated = false
-	} else if selection.Kind() == ledgerselector.KindValidated {
+	return rpcerrors.RpcErrorNotSynced("notSynced")
+}
+
+func resolveRPCSelection[T ledgerselector.Ledger](
+	ctx *types.RpcContext,
+	selection ledgerselector.Selector,
+	callbacks ledgerselector.Callbacks[T],
+) (ledgerselector.Result[T], *rpcerrors.RpcError) {
+	var empty ledgerselector.Result[T]
+	svc := ctx.Services.Ledger()
+	age, hasSyncState := svc.(types.ValidatedLedgerAgeSource)
+	stale := func() bool {
+		return hasSyncState && !svc.IsStandalone() && age.GetValidatedLedgerAge() > types.MaxValidatedLedgerAge
+	}
+	kind := selection.Kind()
+	shortcut := kind != ledgerselector.KindHash && kind != ledgerselector.KindSequence
+	if shortcut && stale() {
+		return empty, ledgerUnavailable(ctx.ApiVersion)
+	}
+
+	resolved, err := ledgerselector.Resolve(selection, callbacks)
+	if err != nil {
+		if shortcut {
+			return empty, ledgerUnavailable(ctx.ApiVersion)
+		}
+		if kind == ledgerselector.KindHash && !errors.Is(err, svcerr.ErrLedgerNotFound) && !errors.Is(err, ledgerselector.ErrLedgerNotFound) {
+			return empty, rpcInternalError("ledger lookup: hash query failed", err)
+		}
+		return empty, rpcerrors.RpcErrorLgrNotFound("ledgerNotFound")
+	}
+	switch kind {
+	case ledgerselector.KindSequence:
+		if stale() && resolved.Sequence > svc.GetValidatedLedgerIndex() {
+			return empty, ledgerUnavailable(ctx.ApiVersion)
+		}
+	case ledgerselector.KindValidated:
 		resolved.Validated = true
+	case ledgerselector.KindAbsent, ledgerselector.KindCurrent, ledgerselector.KindClosed:
+		if hasSyncState && uint64(resolved.Sequence)+10 < uint64(svc.GetValidatedLedgerIndex()) {
+			return empty, ledgerUnavailable(ctx.ApiVersion)
+		}
+		if kind != ledgerselector.KindClosed {
+			resolved.Validated = false
+		}
 	}
 	return resolved, nil
 }
