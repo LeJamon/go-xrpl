@@ -396,10 +396,10 @@ func preflightAccountPage(
 	account string,
 	internalDetail string,
 	includeLedgerFieldsOnError bool,
-) (string, map[string]any, *rpcerrors.RpcError) {
+) (string, map[string]any, context.Context, *rpcerrors.RpcError) {
 	selection, rpcErr := parseLedgerSelectorParams(params, ledgerselector.Current())
 	if rpcErr != nil {
-		return "", nil, rpcErr
+		return "", nil, ctx.Context, rpcErr
 	}
 	return resolveAccountPage(ctx, selection, account, internalDetail, includeLedgerFieldsOnError)
 }
@@ -413,12 +413,13 @@ func resolveAccountPage(
 	account string,
 	internalDetail string,
 	includeLedgerFieldsOnError bool,
-) (string, map[string]any, *rpcerrors.RpcError) {
+) (string, map[string]any, context.Context, *rpcerrors.RpcError) {
 	resolved, rpcErr := resolveLedgerSelection(ctx, selection)
 	if rpcErr != nil {
-		return "", nil, rpcErr
+		return "", nil, ctx.Context, rpcErr
 	}
 	reader := resolved.Value
+	queryCtx := ledgerQueryContext(ctx.Context, reader, resolved.Validated)
 	ledgerIndex := resolvedLedgerSelector(reader)
 	ledgerFields := make(map[string]any, 3)
 	fillResolvedLedgerFields(ledgerFields, reader, resolved.Validated)
@@ -426,13 +427,13 @@ func resolveAccountPage(
 		if includeLedgerFieldsOnError {
 			rpcErr = rpcErr.WithExtra(ledgerFields)
 		}
-		return "", nil, rpcErr
+		return "", nil, queryCtx, rpcErr
 	}
-	if _, err := ctx.Services.Ledger().GetAccountInfo(ctx.Context, account, ledgerIndex); err != nil {
+	if _, err := ctx.Services.Ledger().GetAccountInfo(queryCtx, account, ledgerIndex); err != nil {
 		rpcErr := mapAccountQueryErr(err, internalDetail)
-		return "", nil, rpcErr
+		return "", nil, queryCtx, rpcErr
 	}
-	return ledgerIndex, ledgerFields, nil
+	return ledgerIndex, ledgerFields, queryCtx, nil
 }
 
 // validAccountMarker reports whether marker has the "<hash256>,<hint>" shape
@@ -600,6 +601,10 @@ func resolveLedgerSelection(
 		return reader, reader != nil, err
 	}
 	validated := func() (types.LedgerReader, bool, error) {
+		if source, ok := svc.(types.LedgerShortcutSource); ok {
+			_, reader, err := source.GetLedgerViewByShortcut(ctx.Context, "validated")
+			return reader, reader != nil, err
+		}
 		sequence := svc.GetValidatedLedgerIndex()
 		if sequence == 0 {
 			return nil, false, nil
@@ -682,6 +687,28 @@ func lookupLedger(ctx *types.RpcContext, input any) (types.LedgerReader, bool, *
 	return resolved.Value, resolved.Validated, nil
 }
 
+func lookupLedgerWithContext(ctx *types.RpcContext, input any) (types.LedgerReader, bool, context.Context, *rpcerrors.RpcError) {
+	reader, validated, rpcErr := lookupLedger(ctx, input)
+	if rpcErr != nil {
+		return nil, false, ctx.Context, rpcErr
+	}
+	return reader, validated, ledgerQueryContext(ctx.Context, reader, validated), nil
+}
+
+func selectedLedgerView(reader types.LedgerReader) types.LedgerStateView {
+	if source, ok := reader.(interface{ LedgerView() types.LedgerStateView }); ok {
+		return source.LedgerView()
+	}
+	return nil
+}
+
+func ledgerQueryContext(ctx context.Context, reader types.LedgerReader, validated bool) context.Context {
+	if view := selectedLedgerView(reader); view != nil {
+		return types.WithLedgerView(ctx, view, validated)
+	}
+	return ctx
+}
+
 func getLedgerByHashContext(ctx context.Context, svc types.LedgerReadService, hash [32]byte) (types.LedgerReader, error) {
 	if contextual, ok := svc.(types.ContextLedgerHashReader); ok {
 		return contextual.GetLedgerByHashContext(ctx, hash)
@@ -708,6 +735,10 @@ func currentLedger(svc types.LedgerReadService) (types.LedgerReader, error) {
 
 // closedLedger avoids the index, which follows the validated chain.
 func closedLedger(ctx context.Context, svc types.LedgerReadService) (types.LedgerReader, error) {
+	if source, ok := svc.(types.LedgerShortcutSource); ok {
+		_, reader, err := source.GetLedgerViewByShortcut(ctx, "closed")
+		return reader, err
+	}
 	return getLedgerByHashContext(ctx, svc, svc.GetServerInfo().ClosedLedgerHash)
 }
 

@@ -895,6 +895,12 @@ type ClosedLedgerViewSource interface {
 	GetClosedLedgerView() (LedgerStateView, error)
 }
 
+// LedgerShortcutSource resolves closed and validated directly, even when
+// the sequence index points to a different fork.
+type LedgerShortcutSource interface {
+	GetLedgerViewByShortcut(ctx context.Context, shortcut string) (LedgerStateView, LedgerReader, error)
+}
+
 // LedgerAccessor is the construction compatibility aggregate.
 type LedgerAccessor interface {
 	LedgerDataReader

@@ -87,7 +87,7 @@ func (m *AccountObjectsMethod) Handle(ctx *types.RpcContext, params json.RawMess
 	if err := requireLedgerService(ctx.Services); err != nil {
 		return nil, err
 	}
-	ledgerIndex, ledgerFields, selErr := preflightAccountPage(ctx, params, account, "Failed to get account information", true)
+	ledgerIndex, ledgerFields, queryCtx, selErr := preflightAccountPage(ctx, params, account, "Failed to get account information", true)
 	if selErr != nil {
 		return nil, selErr
 	}
@@ -129,7 +129,7 @@ func (m *AccountObjectsMethod) Handle(ctx *types.RpcContext, params json.RawMess
 		sponsoredFilter = &sponsored
 	}
 
-	result, err := ctx.Services.Ledger().GetAccountObjects(ctx.Context, account, ledgerIndex, objectFilter, limit, markerStr)
+	result, err := ctx.Services.Ledger().GetAccountObjects(queryCtx, account, ledgerIndex, objectFilter, limit, markerStr)
 	if err != nil {
 		if rerr := mapLedgerLookupErr(err); rerr != nil {
 			return nil, rerr

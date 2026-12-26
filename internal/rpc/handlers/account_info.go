@@ -79,6 +79,7 @@ func (m *AccountInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 		return nil, lookupErr
 	}
 	ledger, lookupValidated := resolved.Value, resolved.Validated
+	queryCtx := ledgerQueryContext(ctx.Context, ledger, resolved.Validated)
 	ledgerIndex := resolvedLedgerSelector(ledger)
 	lookupFields := ledgerEntryResponseFields(ledger, lookupValidated)
 	_, accountID, decodeErr := addresscodec.DecodeClassicAddressToAccountID(account)
@@ -90,7 +91,7 @@ func (m *AccountInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 		return nil, rpcerrors.RpcErrorActMalformed("Account malformed.").WithExtra(lookupFields)
 	}
 
-	info, err := ctx.Services.Ledger().GetAccountInfo(ctx.Context, canonicalAccount, ledgerIndex)
+	info, err := ctx.Services.Ledger().GetAccountInfo(queryCtx, canonicalAccount, ledgerIndex)
 	if err != nil {
 		if errors.Is(err, svcerr.ErrAccountNotFound) {
 			lookupFields["account"] = canonicalAccount
@@ -168,7 +169,7 @@ func (m *AccountInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 
 	// Load signer lists if requested
 	if signerLists {
-		signerListEntries, signerListErr := m.loadSignerLists(ctx.Context, ctx.Services, canonicalAccount, ledgerIndex)
+		signerListEntries, signerListErr := m.loadSignerLists(queryCtx, ctx.Services, canonicalAccount, ledgerIndex)
 		if signerListErr != nil {
 			if errors.Is(signerListErr, svcerr.ErrLedgerNotFound) {
 				return nil, rpcerrors.RpcErrorLgrNotFound("Ledger not found.")

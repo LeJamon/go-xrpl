@@ -14,7 +14,7 @@ import (
 
 // GetAccountInfo retrieves account information from the ledger
 func (a *LedgerServiceAdapter) GetAccountInfo(ctx context.Context, account string, ledgerIndex string) (*types.AccountInfo, error) {
-	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	l, validated, err := a.resolveQueryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +52,7 @@ func (a *LedgerServiceAdapter) GetAccountInfo(ctx context.Context, account strin
 
 // GetAccountLines retrieves trust lines for an account
 func (a *LedgerServiceAdapter) GetAccountLines(ctx context.Context, account string, ledgerIndex string, peer string, limit uint32, marker string) (*types.AccountLinesResult, error) {
-	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	l, validated, err := a.resolveQueryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +61,7 @@ func (a *LedgerServiceAdapter) GetAccountLines(ctx context.Context, account stri
 
 // GetAccountOffers retrieves offers for an account
 func (a *LedgerServiceAdapter) GetAccountOffers(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*types.AccountOffersResult, error) {
-	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	l, validated, err := a.resolveQueryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +151,7 @@ func (a *LedgerServiceAdapter) getAccountTransactions(ctx context.Context, accou
 
 // GetAccountObjects retrieves all objects owned by an account
 func (a *LedgerServiceAdapter) GetAccountObjects(ctx context.Context, account string, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*types.AccountObjectsResult, error) {
-	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	l, validated, err := a.resolveQueryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +161,7 @@ func (a *LedgerServiceAdapter) GetAccountObjects(ctx context.Context, account st
 // GetOwnerInfo walks the account's owner directory for the owner_info RPC,
 // implementing types.OwnerDirectoryReader.
 func (a *LedgerServiceAdapter) GetOwnerInfo(ctx context.Context, account string, ledgerIndex string) (*types.OwnerInfoResult, error) {
-	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	l, validated, err := a.resolveQueryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +192,7 @@ func toRPCAccountObjectItems(items []query.AccountObjectItem) []types.AccountObj
 }
 
 func (a *LedgerServiceAdapter) GetAccountChannels(ctx context.Context, account string, destinationAccount string, ledgerIndex string, limit uint32, marker string) (*types.AccountChannelsResult, error) {
-	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	l, validated, err := a.resolveQueryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +205,7 @@ func (a *LedgerServiceAdapter) GetAccountCurrencies(ctx context.Context, account
 }
 
 func (a *LedgerServiceAdapter) GetAccountCurrenciesPage(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*types.AccountCurrenciesResult, error) {
-	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	l, validated, err := a.resolveQueryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +225,7 @@ func (a *LedgerServiceAdapter) GetAccountCurrenciesPage(ctx context.Context, acc
 }
 
 func (a *LedgerServiceAdapter) GetAccountNFTs(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*types.AccountNFTsResult, error) {
-	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	l, validated, err := a.resolveQueryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}

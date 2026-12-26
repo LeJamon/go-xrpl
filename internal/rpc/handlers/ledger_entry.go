@@ -43,7 +43,7 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 	if selectorErr != nil {
 		return nil, selectorErr
 	}
-	targetLedger, validated, lookupErr := lookupLedger(ctx, ledgerSpec)
+	targetLedger, validated, queryCtx, lookupErr := lookupLedgerWithContext(ctx, ledgerSpec)
 	if lookupErr != nil {
 		return nil, lookupErr
 	}
@@ -484,7 +484,7 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 		return nil, rpcerrors.RpcErrorEntryNotFound("").WithExtra(response)
 	}
 
-	result, err := ctx.Services.Ledger().GetLedgerEntry(ctx.Context, entryKey, ledgerIndex)
+	result, err := ctx.Services.Ledger().GetLedgerEntry(queryCtx, entryKey, ledgerIndex)
 	if err != nil {
 		if errors.Is(err, svcerr.ErrLedgerEntryNotFound) {
 			return nil, rpcerrors.RpcErrorEntryNotFound("").WithExtra(response)

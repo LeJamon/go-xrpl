@@ -46,6 +46,8 @@ type ledgerReaderAdapter struct {
 
 var _ types.LedgerDataSource = (*ledgerReaderAdapter)(nil)
 
+func (a *ledgerReaderAdapter) LedgerView() types.LedgerStateView { return a.l }
+
 func (a *ledgerReaderAdapter) Sequence() uint32 {
 	return a.l.Sequence()
 }
@@ -142,6 +144,14 @@ func (a *LedgerServiceAdapter) GetClosedLedgerView() (types.LedgerStateView, err
 		return nil, fmt.Errorf("no closed ledger available")
 	}
 	return l, nil
+}
+
+func (a *LedgerServiceAdapter) GetLedgerViewByShortcut(ctx context.Context, shortcut string) (types.LedgerStateView, types.LedgerReader, error) {
+	l, _, err := a.svc.ResolveLedger(ctx, shortcut)
+	if err != nil {
+		return nil, nil, err
+	}
+	return l, &ledgerReaderAdapter{l: l}, nil
 }
 
 // GetOpenLedgerView returns an immutable snapshot of the current open ledger,

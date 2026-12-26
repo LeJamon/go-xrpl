@@ -56,12 +56,12 @@ func (m *AccountChannelsMethod) Handle(ctx *types.RpcContext, params json.RawMes
 	if err := requireLedgerService(ctx.Services); err != nil {
 		return nil, err
 	}
-	ledgerIndex, ledgerFields, selErr := resolveAccountPage(ctx, selection, account, "Failed to get account information", false)
+	ledgerIndex, ledgerFields, queryCtx, selErr := resolveAccountPage(ctx, selection, account, "Failed to get account information", false)
 	if selErr != nil {
 		return nil, selErr
 	}
 	result, err := ctx.Services.Ledger().GetAccountChannels(
-		ctx.Context,
+		queryCtx,
 		account,
 		destinationAccount,
 		ledgerIndex,

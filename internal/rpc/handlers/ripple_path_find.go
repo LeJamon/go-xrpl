@@ -509,7 +509,15 @@ func resolvePathFindLedger(
 		selected := selectedPathFindLedger{view: view, reader: reader}
 		return selected, view != nil && reader != nil, err
 	}
+	shortcuts, _ := source.(types.LedgerShortcutSource)
+	shortcut := func(name string) (selectedPathFindLedger, bool, error) {
+		view, reader, err := shortcuts.GetLedgerViewByShortcut(ctx.Context, name)
+		return selectedPathFindLedger{view: view, reader: reader}, view != nil && reader != nil, err
+	}
 	validated := func() (selectedPathFindLedger, bool, error) {
+		if shortcuts != nil {
+			return shortcut("validated")
+		}
 		sequence := ctx.Services.Ledger().GetValidatedLedgerIndex()
 		if sequence == 0 {
 			return selectedPathFindLedger{}, false, nil
@@ -519,6 +527,9 @@ func resolvePathFindLedger(
 	resolved, rpcErr := resolveRPCSelection(ctx, selection, ledgerselector.Callbacks[selectedPathFindLedger]{
 		Current: current,
 		Closed: func() (selectedPathFindLedger, bool, error) {
+			if shortcuts != nil {
+				return shortcut("closed")
+			}
 			return byHash(ctx.Services.Ledger().GetServerInfo().ClosedLedgerHash)
 		},
 		Validated:  validated,

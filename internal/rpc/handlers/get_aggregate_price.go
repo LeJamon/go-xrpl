@@ -112,7 +112,7 @@ func (m *GetAggregatePriceMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if selectorErr != nil {
 		return nil, selectorErr
 	}
-	targetLedger, lookupValidated, lookupErr := lookupLedger(ctx, ledgerSpec)
+	targetLedger, lookupValidated, queryCtx, lookupErr := lookupLedgerWithContext(ctx, ledgerSpec)
 	if lookupErr != nil {
 		return nil, lookupErr
 	}
@@ -154,7 +154,7 @@ func (m *GetAggregatePriceMethod) Handle(ctx *types.RpcContext, params json.RawM
 		}
 		seen[oracleKey] = struct{}{}
 
-		entry, err := ctx.Services.Ledger().GetLedgerEntry(ctx.Context, keylet.Oracle(accountID, documentID).Key, ledgerIndex)
+		entry, err := ctx.Services.Ledger().GetLedgerEntry(queryCtx, keylet.Oracle(accountID, documentID).Key, ledgerIndex)
 		if err != nil {
 			if errors.Is(err, svcerr.ErrLedgerEntryNotFound) {
 				continue

@@ -25,6 +25,7 @@ var _ types.TxTablesProvider = (*LedgerServiceAdapter)(nil)
 var _ types.RangedTransactionLookup = (*LedgerServiceAdapter)(nil)
 var _ types.LedgerContextReader = (*LedgerServiceAdapter)(nil)
 var _ types.LedgerViewSource = (*LedgerServiceAdapter)(nil)
+var _ types.LedgerShortcutSource = (*LedgerServiceAdapter)(nil)
 var _ types.TransactionRulesSource = (*LedgerServiceAdapter)(nil)
 
 // NewLedgerServiceAdapter creates a new adapter

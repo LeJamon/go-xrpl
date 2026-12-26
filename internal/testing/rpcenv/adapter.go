@@ -150,25 +150,13 @@ func (a *ledgerAdapter) AcceptLedger(ctx context.Context) (uint32, error) {
 func (a *ledgerAdapter) IsStandalone() bool { return true }
 
 func (a *ledgerAdapter) GetLedgerBySequence(seq uint32) (types.LedgerReader, error) {
-	if closed := a.closedLedger(seq); closed != nil {
-		return &ledgerReaderAdapter{l: closed}, nil
-	}
-	if open := a.env.Ledger(); open != nil && open.Sequence() == seq {
-		return &ledgerReaderAdapter{l: open}, nil
-	}
-	return nil, fmt.Errorf("rpcenv: ledger %d not available", seq)
+	_, reader, err := a.GetLedgerViewBySeq(seq)
+	return reader, err
 }
 
 func (a *ledgerAdapter) GetLedgerByHash(hash [32]byte) (types.LedgerReader, error) {
-	for _, closed := range a.closedLedgers {
-		if closed.Hash() == hash {
-			return &ledgerReaderAdapter{l: closed}, nil
-		}
-	}
-	if open := a.env.Ledger(); open != nil && open.Hash() == hash {
-		return &ledgerReaderAdapter{l: open}, nil
-	}
-	return nil, fmt.Errorf("rpcenv: ledger %x not available", hash)
+	_, reader, err := a.GetLedgerViewByHash(hash)
+	return reader, err
 }
 
 func (a *ledgerAdapter) GetServerInfo() types.LedgerServerInfo {
@@ -217,7 +205,7 @@ func (a *ledgerAdapter) GetLedgerEntry(ctx context.Context, entryKey [32]byte, l
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	target, validated, err := a.resolveLedger(ledgerIndex)
+	target, validated, err := a.queryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -246,7 +234,7 @@ func (a *ledgerAdapter) GetLedgerData(ctx context.Context, ledgerIndex string, l
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	target, validated, err := a.resolveLedger(ledgerIndex)
+	target, validated, err := a.queryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -261,12 +249,30 @@ func (a *ledgerAdapter) GetClosedLedgerView() (types.LedgerStateView, error) {
 	return closed, nil
 }
 
+func (a *ledgerAdapter) GetLedgerViewByShortcut(ctx context.Context, shortcut string) (types.LedgerStateView, types.LedgerReader, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if shortcut == "validated" && !a.haveValidated() {
+		return nil, nil, svcerr.ErrLedgerNotFound
+	}
+	closed, _, err := a.resolveLedger(shortcut)
+	if err != nil {
+		return nil, nil, err
+	}
+	return closed, &ledgerReaderAdapter{l: closed}, nil
+}
+
 func (a *ledgerAdapter) GetOpenLedgerView() (types.LedgerStateView, types.LedgerReader, error) {
 	open := a.env.Ledger()
 	if open == nil {
 		return nil, nil, fmt.Errorf("rpcenv: no open ledger")
 	}
-	return open, &ledgerReaderAdapter{l: open}, nil
+	snapshot, err := open.Snapshot()
+	if err != nil {
+		return nil, nil, err
+	}
+	return snapshot, &ledgerReaderAdapter{l: snapshot}, nil
 }
 
 func (a *ledgerAdapter) GetLedgerViewBySeq(seq uint32) (types.LedgerStateView, types.LedgerReader, error) {
@@ -274,7 +280,11 @@ func (a *ledgerAdapter) GetLedgerViewBySeq(seq uint32) (types.LedgerStateView, t
 		return closed, &ledgerReaderAdapter{l: closed}, nil
 	}
 	if open := a.env.Ledger(); open != nil && open.Sequence() == seq {
-		return open, &ledgerReaderAdapter{l: open}, nil
+		snapshot, err := open.Snapshot()
+		if err != nil {
+			return nil, nil, err
+		}
+		return snapshot, &ledgerReaderAdapter{l: snapshot}, nil
 	}
 	return nil, nil, fmt.Errorf("rpcenv: ledger %d not available", seq)
 }
@@ -286,7 +296,11 @@ func (a *ledgerAdapter) GetLedgerViewByHash(hash [32]byte) (types.LedgerStateVie
 		}
 	}
 	if open := a.env.Ledger(); open != nil && open.Hash() == hash {
-		return open, &ledgerReaderAdapter{l: open}, nil
+		snapshot, err := open.Snapshot()
+		if err != nil {
+			return nil, nil, err
+		}
+		return snapshot, &ledgerReaderAdapter{l: snapshot}, nil
 	}
 	return nil, nil, fmt.Errorf("rpcenv: ledger %x not available", hash)
 }
@@ -331,7 +345,7 @@ func (a *ledgerAdapter) GetAccountInfo(ctx context.Context, account string, ledg
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	target, validated, err := a.resolveLedger(ledgerIndex)
+	target, validated, err := a.queryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -388,6 +402,10 @@ func (a *ledgerAdapter) GetAccountInfo(ctx context.Context, account string, ledg
 func (a *ledgerAdapter) queryLedger(ctx context.Context, ledgerIndex string) (*ledger.Ledger, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
+	}
+	view, validated := types.LedgerViewFromContext(ctx)
+	if target, ok := view.(*ledger.Ledger); ok {
+		return target, validated, nil
 	}
 	return a.resolveLedger(ledgerIndex)
 }
@@ -644,6 +662,8 @@ func (a *ledgerAdapter) GetNFTSellOffers(_ context.Context, _ [32]byte, _ string
 type ledgerReaderAdapter struct {
 	l *ledger.Ledger
 }
+
+func (r *ledgerReaderAdapter) LedgerView() types.LedgerStateView { return r.l }
 
 func (r *ledgerReaderAdapter) Sequence() uint32     { return r.l.Sequence() }
 func (r *ledgerReaderAdapter) Hash() [32]byte       { return r.l.Hash() }

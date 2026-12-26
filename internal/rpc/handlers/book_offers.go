@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -50,7 +51,7 @@ func (m *BookOffersMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 	// the keyword specifiers (validated/current/closed/"") the service layer
 	// always has the handles, so we only pre-resolve when the caller named
 	// an explicit hash or numeric seq.
-	ledgerIndex, ledgerErr := preResolveLedger(ctx, probe)
+	ledgerIndex, queryCtx, ledgerErr := preResolveLedger(ctx, probe)
 	if ledgerErr != nil {
 		return nil, ledgerErr
 	}
@@ -151,7 +152,7 @@ func (m *BookOffersMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 		return nil, limitErr
 	}
 
-	result, err := ctx.Services.Ledger().GetBookOffers(ctx.Context, takerGets, takerPays, takerStr, domain, ledgerIndex, limit, "", false)
+	result, err := ctx.Services.Ledger().GetBookOffers(queryCtx, takerGets, takerPays, takerStr, domain, ledgerIndex, limit, "", false)
 	if err != nil {
 		if errors.Is(err, svcerr.ErrStaleMarker) {
 			return nil, rpcerrors.RpcErrorInvalidParams("Invalid marker: object pointed to by marker is gone; retry with a pinned ledger_index or ledger_hash.")
@@ -340,14 +341,14 @@ func unmarshalObjectOrNull(raw json.RawMessage) map[string]json.RawMessage {
 }
 
 // preResolveLedger preserves ledger lookup error precedence over book validation.
-func preResolveLedger(ctx *types.RpcContext, probe map[string]json.RawMessage) (string, *rpcerrors.RpcError) {
+func preResolveLedger(ctx *types.RpcContext, probe map[string]json.RawMessage) (string, context.Context, *rpcerrors.RpcError) {
 	selection, rpcErr := parseRawLedgerSelector(probe, ledgerselector.Current())
 	if rpcErr != nil {
-		return "", rpcErr
+		return "", ctx.Context, rpcErr
 	}
 	resolved, rpcErr := resolveLedgerSelection(ctx, selection)
 	if rpcErr != nil {
-		return "", rpcErr
+		return "", ctx.Context, rpcErr
 	}
-	return resolvedLedgerSelector(resolved.Value), nil
+	return resolvedLedgerSelector(resolved.Value), ledgerQueryContext(ctx.Context, resolved.Value, resolved.Validated), nil
 }
