@@ -777,7 +777,7 @@ func (e *Engine) sendValidation(ledger consensus.Ledger) {
 	// ledgers; only set when we produced a proposal (observers omit it).
 	if e.ourTxSet != nil {
 		setID := e.ourTxSet.ID()
-		copy(validation.ConsensusHash[:], setID[:])
+		validation.SetConsensusHash([32]byte(setID))
 	}
 
 	// ValidatedHash is HardenedValidations-only (pre-HV peers reject it as
