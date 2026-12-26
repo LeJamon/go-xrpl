@@ -737,9 +737,9 @@ func TestHandleEndpoints_DeduplicatesFirstAcceptedEntry(t *testing.T) {
 	o, peer := newEndpointsTestOverlay(t, PeerID(24))
 
 	payload := encodeEndpoints(t, 2, []message.Endpointv2{
-		{Endpoint: "10.0.0.1:51235", Hops: 2},
-		{Endpoint: "10.0.0.1:51235", Hops: 1},
-		{Endpoint: "10.0.0.2:51235", Hops: 1},
+		{Endpoint: "65.0.0.1:51235", Hops: 2},
+		{Endpoint: "65.0.0.1:51235", Hops: 1},
+		{Endpoint: "65.0.0.2:51235", Hops: 1},
 	})
 	o.onMessageReceived(Event{
 		PeerID:      peer.ID(),
@@ -748,8 +748,8 @@ func TestHandleEndpoints_DeduplicatesFirstAcceptedEntry(t *testing.T) {
 	})
 
 	o.discovery.mu.RLock()
-	repeated := o.discovery.peers["10.0.0.1:51235"]
-	other := o.discovery.peers["10.0.0.2:51235"]
+	repeated := o.discovery.peers["65.0.0.1:51235"]
+	other := o.discovery.peers["65.0.0.2:51235"]
 	peerCount := len(o.discovery.peers)
 	o.discovery.mu.RUnlock()
 	require.NotNil(t, repeated)
@@ -764,7 +764,7 @@ func TestHandleEndpoints_DeduplicatesFirstAcceptedEntry(t *testing.T) {
 	outbound := o.discovery.liveEndpoints()
 	var repeatedOutbound *message.Endpointv2
 	for i := range outbound {
-		if outbound[i].Endpoint == "10.0.0.1:51235" {
+		if outbound[i].Endpoint == "65.0.0.1:51235" {
 			repeatedOutbound = &outbound[i]
 			break
 		}
@@ -828,16 +828,17 @@ func TestHandleEndpoints_VerifyOn_DropsNonPublic(t *testing.T) {
 	assert.Zero(t, peer.BadDataCount(), "a non-public but well-formed address is a silent drop, not bad data")
 }
 
-// TestHandleEndpoints_VerifyOff_AcceptsNonPublic documents the
-// verify_endpoints = 0 escape hatch: on a local dev network, non-public
-// addresses are ingested unchanged.
-func TestHandleEndpoints_VerifyOff_AcceptsNonPublic(t *testing.T) {
+func TestHandleEndpoints_VerifyOff_KeepsNonPublicDialCandidatesLocal(t *testing.T) {
 	o, peer := newEndpointsTestOverlay(t, PeerID(21))
 	o.cfg.VerifyEndpoints = false
 
+	const public = "65.0.0.8:51235"
 	payload := encodeEndpoints(t, 2, []message.Endpointv2{
 		{Endpoint: "10.0.0.1:51235", Hops: 1},
 		{Endpoint: "192.168.5.5:51235", Hops: 2},
+		{Endpoint: "0.0.0.0:51235", Hops: 1},
+		{Endpoint: "[::]:51235", Hops: 1},
+		{Endpoint: public, Hops: 1},
 	})
 	o.onMessageReceived(Event{
 		PeerID:      peer.ID(),
@@ -845,11 +846,20 @@ func TestHandleEndpoints_VerifyOff_AcceptsNonPublic(t *testing.T) {
 		Payload:     payload,
 	})
 
-	o.discovery.mu.RLock()
-	defer o.discovery.mu.RUnlock()
-	require.Len(t, o.discovery.peers, 2, "verification off accepts private addresses")
-	assert.Contains(t, o.discovery.peers, "10.0.0.1:51235")
-	assert.Contains(t, o.discovery.peers, "192.168.5.5:51235")
+	candidates := o.discovery.SelectPeersToConnect(5)
+	assert.ElementsMatch(t, []string{
+		"10.0.0.1:51235",
+		"192.168.5.5:51235",
+		"0.0.0.0:51235",
+		"[::]:51235",
+		public,
+	}, candidates, "verification off retains all parsed endpoints as dial candidates")
+
+	recipient := addHandoutPeer(t, o, 2, "203.0.113.1")
+	o.sendEndpoints()
+	assert.Equal(t, map[string]uint32{public: 2}, queuedEndpoints(t, recipient))
+	assert.Equal(t, []string{public}, o.collectRedirectEndpoints(nil),
+		"non-public and unspecified addresses must not enter 503 handouts")
 }
 
 // TestHandleEndpoints_VerifyOn_Hops0Validated verifies that the
@@ -1149,9 +1159,9 @@ func TestHandleEndpoints_DropsBeyondHorizon(t *testing.T) {
 	o, peer := newEndpointsTestOverlay(t, PeerID(20))
 
 	payload := encodeEndpoints(t, 2, []message.Endpointv2{
-		{Endpoint: "10.0.0.1:51235", Hops: MaxHops},
-		{Endpoint: "10.0.0.2:51235", Hops: maxGossipHops},
-		{Endpoint: "10.0.0.3:51235", Hops: maxGossipHops + 1},
+		{Endpoint: "65.0.0.1:51235", Hops: MaxHops},
+		{Endpoint: "65.0.0.2:51235", Hops: maxGossipHops},
+		{Endpoint: "65.0.0.3:51235", Hops: maxGossipHops + 1},
 	})
 	o.onMessageReceived(Event{
 		PeerID:      peer.ID(),
@@ -1161,9 +1171,9 @@ func TestHandleEndpoints_DropsBeyondHorizon(t *testing.T) {
 
 	o.discovery.mu.RLock()
 	peerCount := len(o.discovery.peers)
-	localBoundary := o.discovery.peers["10.0.0.1:51235"]
-	wireBoundary := o.discovery.peers["10.0.0.2:51235"]
-	beyondWire := o.discovery.peers["10.0.0.3:51235"]
+	localBoundary := o.discovery.peers["65.0.0.1:51235"]
+	wireBoundary := o.discovery.peers["65.0.0.2:51235"]
+	beyondWire := o.discovery.peers["65.0.0.3:51235"]
 	o.discovery.mu.RUnlock()
 	require.Equal(t, 2, peerCount)
 	require.NotNil(t, localBoundary)
@@ -1180,6 +1190,6 @@ func TestHandleEndpoints_DropsBeyondHorizon(t *testing.T) {
 	for _, endpoint := range forwarded {
 		forwardedByAddress[endpoint.Endpoint] = endpoint.Hops
 	}
-	assert.Equal(t, uint32(MaxHops+1), forwardedByAddress["10.0.0.1:51235"])
-	assert.NotContains(t, forwardedByAddress, "10.0.0.2:51235")
+	assert.Equal(t, uint32(MaxHops+1), forwardedByAddress["65.0.0.1:51235"])
+	assert.NotContains(t, forwardedByAddress, "65.0.0.2:51235")
 }

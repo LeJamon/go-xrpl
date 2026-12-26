@@ -708,7 +708,8 @@ func (o *Overlay) handleEndpointsMessage(evt Event) {
 		if e.endpoint.Port == 0 {
 			continue
 		}
-		if o.cfg.VerifyEndpoints && !isValidGossipAddress(net.ParseIP(e.endpoint.Host), e.endpoint.Port) {
+		validGossipAddress := isValidGossipAddress(net.ParseIP(e.endpoint.Host), e.endpoint.Port)
+		if o.cfg.VerifyEndpoints && !validGossipAddress {
 			continue
 		}
 		address := e.endpoint.String()
@@ -721,7 +722,12 @@ func (o *Overlay) handleEndpointsMessage(evt Event) {
 		if e.hops == 0 && peer.Inbound() && !o.checkPeerListeningPort(peer, address) {
 			continue
 		}
-		o.discovery.addAnnounced(address, e.hops+1, evt.PeerID)
+		if validGossipAddress {
+			o.discovery.addAnnounced(address, e.hops+1, evt.PeerID)
+		} else {
+			// Keep non-public dial candidates local when verification is disabled.
+			o.discovery.AddPeer(address, e.hops+1, evt.PeerID)
+		}
 	}
 }
 
