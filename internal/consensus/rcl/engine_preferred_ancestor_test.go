@@ -44,9 +44,10 @@ func TestEngine_PreferredLedgerKnownOnlyAsAncestor(t *testing.T) {
 			for i, tip := range tips {
 				require.NoError(t, engine.OnValidation(makeTrustedValidation(nodes[i], tip.ID(), tip.Seq(), adaptor.now), 1))
 			}
-			id, _, ok := engine.validationTracker.GetPreferred(0)
+			pref, ok := engine.validationTracker.GetPreferred(0)
 			require.True(t, ok)
-			require.Equal(t, preferred.ID(), id)
+			require.Equal(t, preferred.ID(), pref.ID)
+			require.Equal(t, builder.Build("aaaa").ID(), pref.ParentID)
 
 			engine.TimerEntry()
 

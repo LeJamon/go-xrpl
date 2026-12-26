@@ -60,22 +60,22 @@ func TestValidationTracker_UnresolvableValidationParksThenReplays(t *testing.T) 
 		t.Fatal("Add(n2->abcd) should succeed")
 	}
 
-	id, seq, ok := vt.GetPreferred(0)
+	pref, ok := vt.GetPreferred(0)
 	if !ok {
 		t.Fatal("GetPreferred must stay conclusive while validations are parked")
 	}
-	if id != abc.ID() || seq != abc.Seq() {
-		t.Fatalf("GetPreferred while parked: got seq %d, want prior tip abc@%d", seq, abc.Seq())
+	if pref.ID != abc.ID() || pref.Seq != abc.Seq() {
+		t.Fatalf("GetPreferred while parked: got seq %d, want prior tip abc@%d", pref.Seq, abc.Seq())
 	}
 
 	// Acquisition lands; the next poll replays the parked validations.
 	provider.add(abcd)
-	id, seq, ok = vt.GetPreferred(0)
+	pref, ok = vt.GetPreferred(0)
 	if !ok {
 		t.Fatal("GetPreferred after acquisition: no result")
 	}
-	if id != abcd.ID() || seq != abcd.Seq() {
-		t.Fatalf("GetPreferred after acquisition: got seq %d, want replayed abcd@%d", seq, abcd.Seq())
+	if pref.ID != abcd.ID() || pref.Seq != abcd.Seq() {
+		t.Fatalf("GetPreferred after acquisition: got seq %d, want replayed abcd@%d", pref.Seq, abcd.Seq())
 	}
 }
 
@@ -108,12 +108,12 @@ func TestValidationTracker_AncestryLookupDoesNotHoldTrackerLock(t *testing.T) {
 		}
 	}
 
-	id, seq, ok := vt.GetPreferred(0)
+	pref, ok := vt.GetPreferred(0)
 	if lookupHeldTrackerLock {
 		t.Fatal("ancestry lookup ran while the validation tracker lock was held")
 	}
-	if !ok || id != ledger.ID() || seq != ledger.Seq() {
-		t.Fatalf("GetPreferred got (%x, %d, %t), want (%x, %d, true)", id, seq, ok, ledger.ID(), ledger.Seq())
+	if !ok || pref.ID != ledger.ID() || pref.Seq != ledger.Seq() {
+		t.Fatalf("GetPreferred got (%x, %d, %t), want (%x, %d, true)", pref.ID, pref.Seq, ok, ledger.ID(), ledger.Seq())
 	}
 }
 
@@ -145,22 +145,22 @@ func TestValidationTracker_TrieDecidesWithMajorityParked(t *testing.T) {
 
 	// 3 trusted validations parked vs 2 placed: the trie must decide
 	// with what it holds.
-	id, _, ok := vt.GetPreferred(0)
+	pref, ok := vt.GetPreferred(0)
 	if !ok {
 		t.Fatal("GetPreferred must not go inconclusive while the majority is parked")
 	}
-	if id != abc.ID() {
+	if pref.ID != abc.ID() {
 		t.Fatalf("GetPreferred while majority parked: want the placed island tip abc")
 	}
 
 	// Majority ledger acquired: replay flips the trie, 3 beats 2.
 	provider.add(abde)
-	id, seq, ok := vt.GetPreferred(0)
+	pref, ok = vt.GetPreferred(0)
 	if !ok {
 		t.Fatal("GetPreferred after majority acquisition: no result")
 	}
-	if id != abde.ID() || seq != abde.Seq() {
-		t.Fatalf("GetPreferred after majority acquisition: got seq %d, want abde@%d (3v2)", seq, abde.Seq())
+	if pref.ID != abde.ID() || pref.Seq != abde.Seq() {
+		t.Fatalf("GetPreferred after majority acquisition: got seq %d, want abde@%d (3v2)", pref.Seq, abde.Seq())
 	}
 }
 
@@ -242,11 +242,11 @@ func TestValidationTracker_GetPreferred_AcquiringMajorityFallback(t *testing.T) 
 	vt.Add(makeTrustedValidation(consensus.NodeID{2}, abcx.ID(), abcx.Seq(), now))
 	vt.Add(makeTrustedValidation(consensus.NodeID{3}, abcy.ID(), abcy.Seq(), now))
 
-	id, seq, ok := vt.GetPreferred(0)
+	pref, ok := vt.GetPreferred(0)
 	if !ok {
 		t.Fatal("acquiring-majority fallback: no result")
 	}
-	if id != abcx.ID() || seq != abcx.Seq() {
+	if pref.ID != abcx.ID() || pref.Seq != abcx.Seq() {
 		t.Fatalf("acquiring-majority fallback: want abcx (2 parked beats 1)")
 	}
 }
@@ -266,11 +266,11 @@ func TestValidationTracker_GetPreferred_AcquiringTieBreaksOnGreaterID(t *testing
 	vt.Add(makeTrustedValidation(consensus.NodeID{1}, abcx.ID(), abcx.Seq(), now))
 	vt.Add(makeTrustedValidation(consensus.NodeID{2}, abcy.ID(), abcy.Seq(), now))
 
-	id, _, ok := vt.GetPreferred(0)
+	pref, ok := vt.GetPreferred(0)
 	if !ok {
 		t.Fatal("acquiring-majority tie: no result")
 	}
-	if id != abcy.ID() {
+	if pref.ID != abcy.ID() {
 		t.Fatalf("acquiring-majority tie: want the greater ledger ID abcy")
 	}
 }
@@ -293,12 +293,12 @@ func TestValidationTracker_SupersededValidationUnparks(t *testing.T) {
 	vt.Add(makeTrustedValidation(n1, abcz.ID(), abcz.Seq(), now))
 	vt.Add(makeTrustedValidation(n1, abcwv.ID(), abcwv.Seq(), now))
 
-	id, seq, ok := vt.GetPreferred(0)
+	pref, ok := vt.GetPreferred(0)
 	if !ok {
 		t.Fatal("fallback after supersede: no result")
 	}
-	if id != abcwv.ID() || seq != abcwv.Seq() {
-		t.Fatalf("fallback after supersede: got seq %d, want only the latest parked ledger abcwv@%d", seq, abcwv.Seq())
+	if pref.ID != abcwv.ID() || pref.Seq != abcwv.Seq() {
+		t.Fatalf("fallback after supersede: got seq %d, want only the latest parked ledger abcwv@%d", pref.Seq, abcwv.Seq())
 	}
 }
 
@@ -320,7 +320,7 @@ func TestValidationTracker_ExpireOldUnparks(t *testing.T) {
 	now = now.Add(validationSetExpires + time.Second)
 	vt.ExpireOld(abcd.Seq() + 1)
 
-	if _, _, ok := vt.GetPreferred(0); ok {
+	if _, ok := vt.GetPreferred(0); ok {
 		t.Fatal("expired parked validation must not feed the acquiring fallback")
 	}
 }
@@ -351,14 +351,14 @@ func TestValidationTracker_FlushStaleUnparks(t *testing.T) {
 	now = now.Add(validationCurrentEarly + time.Second)
 	vt.flushStale()
 
-	if _, _, ok := vt.GetPreferred(0); ok {
+	if _, ok := vt.GetPreferred(0); ok {
 		t.Fatal("flushed-stale parked validation must not feed the acquiring fallback")
 	}
 
 	// The parked ledger is acquired after the flush: the dead node's
 	// validation must not replay.
 	provider.add(abcd)
-	if _, _, ok := vt.GetPreferred(0); ok {
+	if _, ok := vt.GetPreferred(0); ok {
 		t.Fatal("flushed-stale parked validation must not replay into the trie")
 	}
 	if got := vt.trustedSupport(abcd.ID()); got != 0 {
@@ -391,7 +391,7 @@ func TestValidationTracker_DetrustedParkedValidationNotReplayed(t *testing.T) {
 	vt.setTrusted([]consensus.NodeID{})
 	provider.add(abcd)
 
-	if _, _, ok := vt.GetPreferred(0); ok {
+	if _, ok := vt.GetPreferred(0); ok {
 		t.Fatal("de-trusted parked validation must not replay after acquisition")
 	}
 	if got := vt.trustedSupport(abcd.ID()); got != 0 {
@@ -418,16 +418,16 @@ func TestValidationTracker_TrustChangeReparksFromByNode(t *testing.T) {
 	vt.Add(makeTrustedValidation(n1, abcd.ID(), abcd.Seq(), now))
 
 	vt.setTrusted([]consensus.NodeID{n2})
-	if _, _, ok := vt.GetPreferred(0); ok {
+	if _, ok := vt.GetPreferred(0); ok {
 		t.Fatal("de-trusted node's parked validation must not feed the acquiring fallback")
 	}
 
 	vt.setTrusted([]consensus.NodeID{n1, n2})
-	id, _, ok := vt.GetPreferred(0)
+	pref, ok := vt.GetPreferred(0)
 	if !ok {
 		t.Fatal("re-trusting must re-park the node's latest validation")
 	}
-	if id != abcd.ID() {
+	if pref.ID != abcd.ID() {
 		t.Fatalf("re-parked fallback: want abcd")
 	}
 }

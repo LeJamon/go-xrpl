@@ -51,13 +51,19 @@ func TestOnConsensusReached_PreferredLedgerKnownOnlyAsAncestor(t *testing.T) {
 					NodeID: nodes[i], LedgerID: tip.ID(), LedgerSeq: tip.Seq(), Full: true, SignTime: a.Now(), SeenTime: a.Now(),
 				}))
 			}
-			id, _, ok := tracker.GetPreferred(0)
+			pref, ok := tracker.GetPreferred(0)
 			require.True(t, ok)
-			require.Equal(t, preferred.ID(), id)
+			require.Equal(t, preferred.ID(), pref.ID)
 
-			a.OnConsensusReached(stubLedger{id: ours.ID(), seq: ours.Seq(), closeTime: a.Now()}, nil, 0)
-
+			current := stubLedger{id: ours.ID(), seq: ours.Seq(), closeTime: a.Now()}
+			a.OnConsensusReached(current, nil, 0)
 			require.Equal(t, tt.want, a.GetOperatingMode())
+
+			tracker.SetTrustedAndQuorum(nil, 1)
+			_, ok = tracker.GetPreferred(0)
+			require.False(t, ok)
+			id, _ := a.resolvePreferredVsCurrent(pref, current)
+			require.Equal(t, tt.want == consensus.OpModeFull, id == ours.ID())
 		})
 	}
 }

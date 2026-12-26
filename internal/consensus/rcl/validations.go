@@ -1100,7 +1100,7 @@ func countTrustedAtSeqLocked(
 	return countTrustedExcludingNegUNLLocked(ledgerVals, trusted, negUNL, &seq)
 }
 
-// GetPreferred returns the network-preferred ledger ID and sequence as
+// GetPreferred returns the network-preferred ledger and its parent as
 // decided by the ancestry trie. Parked validations whose ledger has been
 // acquired since the last poll are replayed into the trie first, so the
 // trie decides unconditionally (rippled getPreferred via withTrie,
@@ -1109,35 +1109,35 @@ func countTrustedAtSeqLocked(
 // the trie is unwired or both sources are empty. largestIssued is the
 // highest sequence this node has validated; it seeds uncommitted support
 // from earlier seqs.
-func (vt *ValidationTracker) GetPreferred(largestIssued uint32) (consensus.LedgerID, uint32, bool) {
+func (vt *ValidationTracker) GetPreferred(largestIssued uint32) (consensus.PreferredLedger, bool) {
 	vt.checkAcquired()
 
 	vt.mu.Lock()
 	defer vt.mu.Unlock()
 	if vt.trie == nil {
-		return consensus.LedgerID{}, 0, false
+		return consensus.PreferredLedger{}, false
 	}
 	var (
-		tip ledgertrie.SpanTip
+		tip consensus.PreferredLedger
 		ok  bool
 	)
 	if safeTrieCall("GetPreferred", func() {
 		tip, ok = vt.trie.GetPreferred(largestIssued)
 	}) {
 		vt.resetTrieLocked()
-		return consensus.LedgerID{}, 0, false
+		return consensus.PreferredLedger{}, false
 	}
 	if !ok {
 		return vt.acquiringMajorityLocked()
 	}
-	return tip.ID, tip.Seq, true
+	return tip, true
 }
 
 // acquiringMajorityLocked is GetPreferred's fallback when the trie holds
 // no tip: the still-acquiring ledger backed by the most trusted
 // validators, ties broken by greater ledger ID (Validations.h:857-878).
 // Caller must hold vt.mu.
-func (vt *ValidationTracker) acquiringMajorityLocked() (consensus.LedgerID, uint32, bool) {
+func (vt *ValidationTracker) acquiringMajorityLocked() (consensus.PreferredLedger, bool) {
 	var (
 		bestKey acquiringKey
 		bestN   int
@@ -1150,30 +1150,9 @@ func (vt *ValidationTracker) acquiringMajorityLocked() (consensus.LedgerID, uint
 		}
 	}
 	if bestN == 0 {
-		return consensus.LedgerID{}, 0, false
+		return consensus.PreferredLedger{}, false
 	}
-	return bestKey.id, bestKey.seq, true
-}
-
-// ParentOf returns a ledger's parent from the ancestry of the trusted tips, zero when unknown.
-func (vt *ValidationTracker) ParentOf(ledgerID consensus.LedgerID, seq uint32) consensus.LedgerID {
-	if seq == 0 {
-		return consensus.LedgerID{}
-	}
-	vt.mu.RLock()
-	defer vt.mu.RUnlock()
-	var parent consensus.LedgerID
-	safeTrieCall("ParentOf", func() {
-		for _, tip := range vt.trieTips {
-			if tip.Ancestor(seq) != ledgerID {
-				continue
-			}
-			if parent = tip.Ancestor(seq - 1); parent != (consensus.LedgerID{}) {
-				return
-			}
-		}
-	})
-	return parent
+	return consensus.PreferredLedger{ID: bestKey.id, Seq: bestKey.seq}, true
 }
 
 // proposersValidated returns the count of trusted validators whose

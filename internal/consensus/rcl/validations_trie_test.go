@@ -212,7 +212,7 @@ func TestValidationTracker_StaleCleanupPanicClearsDerivedState(t *testing.T) {
 	if got := vt.trustedSupport(valid.ID()); got != 0 {
 		t.Fatalf("stale cleanup left phantom support: got %d", got)
 	}
-	if _, _, ok := vt.GetPreferred(0); ok {
+	if _, ok := vt.GetPreferred(0); ok {
 		t.Fatal("stale cleanup left a preferred tip")
 	}
 }
@@ -259,8 +259,8 @@ func TestValidationTracker_PartialAncestryRepairsPreferredSupport(t *testing.T) 
 	if got := vt.trustedSupport(consensus.LedgerID(ancestor.hash)); got != 3 {
 		t.Fatalf("repaired preferred support = %d, want 3", got)
 	}
-	if id, seq, ok := vt.GetPreferred(tip.seq); !ok || id != consensus.LedgerID(tip.hash) || seq != tip.seq {
-		t.Fatalf("preferred after ancestry repair = (%x, %d, %t), want tip", id, seq, ok)
+	if pref, ok := vt.GetPreferred(tip.seq); !ok || pref.ID != consensus.LedgerID(tip.hash) || pref.Seq != tip.seq {
+		t.Fatalf("preferred after ancestry repair = (%x, %d, %t), want tip", pref.ID, pref.Seq, ok)
 	}
 }
 
@@ -276,7 +276,7 @@ func TestValidationTracker_ProviderNilResultsStayParked(t *testing.T) {
 	if !vt.Add(makeTrustedValidation(nodeID, ledgerID, 7, now)) {
 		t.Fatal("validation with nil provider result was rejected")
 	}
-	if _, _, ok := vt.GetPreferred(0); !ok {
+	if _, ok := vt.GetPreferred(0); !ok {
 		t.Fatal("parked validation should remain available through acquiring fallback")
 	}
 	if got := vt.trustedSupport(ledgerID); got != 1 {
@@ -682,11 +682,11 @@ func TestValidationTracker_TrieNegUNLSteersButExcludedFromQuorum(t *testing.T) {
 
 	// Steering: the two negUNL validators outweigh n1, so GetPreferred
 	// descends into their branch. Without negUNL steering it would be ab.
-	id, _, ok := vt.GetPreferred(0)
+	pref, ok := vt.GetPreferred(0)
 	if !ok {
 		t.Fatal("GetPreferred should return a result with trie wired")
 	}
-	if id != ac.ID() {
+	if pref.ID != ac.ID() {
 		t.Errorf("negUNL validators must steer GetPreferred to ac; got a different ID (pre-fix would yield ab)")
 	}
 
@@ -706,7 +706,7 @@ func TestValidationTracker_TrieNegUNLSteersButExcludedFromQuorum(t *testing.T) {
 
 // TestValidationTracker_TrieGetPreferred runs a simple 2-way
 // competition through the full Add() path and asserts GetPreferred
-// returns the trie's SpanTip.
+// returns the preferred ledger and its parent.
 func TestValidationTracker_TrieGetPreferred(t *testing.T) {
 	vt := NewValidationTracker(2)
 	now := time.Now()
@@ -729,15 +729,18 @@ func TestValidationTracker_TrieGetPreferred(t *testing.T) {
 	vt.Add(makeTrustedValidation(n2, abde.ID(), abde.Seq(), now))
 	vt.Add(makeTrustedValidation(n3, abde.ID(), abde.Seq(), now))
 
-	id, seq, ok := vt.GetPreferred(0)
+	pref, ok := vt.GetPreferred(0)
 	if !ok {
 		t.Fatal("GetPreferred should return a result with trie wired")
 	}
-	if id != abde.ID() {
+	if pref.ID != abde.ID() {
 		t.Errorf("GetPreferred: got different ID, want abde")
 	}
-	if seq != abde.Seq() {
-		t.Errorf("GetPreferred seq: got %d, want %d", seq, abde.Seq())
+	if pref.ParentID != b.Build("abd").ID() {
+		t.Errorf("GetPreferred: got different parent, want abd")
+	}
+	if pref.Seq != abde.Seq() {
+		t.Errorf("GetPreferred seq: got %d, want %d", pref.Seq, abde.Seq())
 	}
 }
 
@@ -790,24 +793,24 @@ func TestValidationTracker_TrieGetPreferred_LargestIssuedAffectsDescent(t *testi
 	vt.Add(makeTrustedValidation(n4, abde.ID(), abde.Seq(), now))
 	vt.Add(makeTrustedValidation(n5, abde.ID(), abde.Seq(), now))
 
-	idAt1, _, ok := vt.GetPreferred(1)
+	prefAt1, ok := vt.GetPreferred(1)
 	if !ok {
 		t.Fatal("GetPreferred(1): no result")
 	}
-	if idAt1 != ab.ID() {
+	if prefAt1.ID != ab.ID() {
 		t.Errorf("GetPreferred(1): want ab (3-2 margin descent), got different ID")
 	}
 
-	idAt3, _, ok := vt.GetPreferred(3)
+	prefAt3, ok := vt.GetPreferred(3)
 	if !ok {
 		t.Fatal("GetPreferred(3): no result")
 	}
-	if idAt3 != a.ID() {
+	if prefAt3.ID != a.ID() {
 		t.Errorf("GetPreferred(3): want a (descent halted by uncommitted), got different ID")
 	}
 
-	if idAt1 == idAt3 {
-		t.Errorf("largestIssued must change the descent decision: both queries returned %v", idAt1)
+	if prefAt1.ID == prefAt3.ID {
+		t.Errorf("largestIssued must change the descent decision: both queries returned %v", prefAt1.ID)
 	}
 }
 
@@ -833,7 +836,7 @@ func TestValidationTracker_TrieDisabled_FallsBack(t *testing.T) {
 		t.Errorf("without trie: got %d, want 2 (flat count)", got)
 	}
 
-	if _, _, ok := vt.GetPreferred(0); ok {
+	if _, ok := vt.GetPreferred(0); ok {
 		t.Errorf("GetPreferred without trie should return ok=false")
 	}
 }

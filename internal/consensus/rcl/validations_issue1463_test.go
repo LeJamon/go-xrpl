@@ -473,8 +473,8 @@ func TestValidationTrackerIssue1463_NegativeUNLPreservesAcquiring(t *testing.T) 
 	if before != 1 {
 		t.Fatalf("missing ledger acquisition entries=%d, want 1", before)
 	}
-	if id, seq, ok := vt.GetPreferred(0); !ok || id != held.ID() || seq != held.Seq() {
-		t.Fatalf("preferred ledger before negative-UNL update = (%x, %d, %t), want held tip", id, seq, ok)
+	if pref, ok := vt.GetPreferred(0); !ok || pref.ID != held.ID() || pref.Seq != held.Seq() {
+		t.Fatalf("preferred ledger before negative-UNL update = (%x, %d, %t), want held tip", pref.ID, pref.Seq, ok)
 	}
 
 	vt.setNegativeUNL([]consensus.NodeID{node})
@@ -484,11 +484,11 @@ func TestValidationTrackerIssue1463_NegativeUNLPreservesAcquiring(t *testing.T) 
 	if after != before {
 		t.Fatalf("negative-UNL update rebuilt/dropped acquisition state: before=%d after=%d", before, after)
 	}
-	if id, seq, ok := vt.GetPreferred(0); !ok || id != held.ID() || seq != held.Seq() {
-		t.Fatalf("preferred ledger after negative-UNL update = (%x, %d, %t), want held tip", id, seq, ok)
+	if pref, ok := vt.GetPreferred(0); !ok || pref.ID != held.ID() || pref.Seq != held.Seq() {
+		t.Fatalf("preferred ledger after negative-UNL update = (%x, %d, %t), want held tip", pref.ID, pref.Seq, ok)
 	}
 	provider.add(missing)
-	if id, seq, ok := vt.GetPreferred(0); !ok || id != missing.ID() || seq != missing.Seq() {
-		t.Fatalf("preserved acquisition did not replay after ledger arrival: (%x, %d, %t)", id, seq, ok)
+	if pref, ok := vt.GetPreferred(0); !ok || pref.ID != missing.ID() || pref.Seq != missing.Seq() {
+		t.Fatalf("preserved acquisition did not replay after ledger arrival: (%x, %d, %t)", pref.ID, pref.Seq, ok)
 	}
 }

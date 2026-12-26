@@ -239,8 +239,8 @@ func (a *Adaptor) preferredLCL(ledger consensus.Ledger, mode consensus.Operating
 				}
 			}
 		}
-		if id, seq, ok := h.GetPreferred(a.lastIssuedValidationSeq.Load()); ok {
-			id, seq = a.resolvePreferredVsCurrent(id, seq, ledger)
+		if pref, ok := h.GetPreferred(a.lastIssuedValidationSeq.Load()); ok {
+			id, seq := a.resolvePreferredVsCurrent(pref, ledger)
 			if seq >= minSeq {
 				return id
 			}
@@ -279,17 +279,12 @@ func (a *Adaptor) preferredLCL(ledger consensus.Ledger, mode consensus.Operating
 // on our chain is not a switch (we may be about to build it), a tip ahead of
 // us always wins, and a tip at or below our seq wins only when our chain's
 // ledger at that seq differs (a fork).
-func (a *Adaptor) resolvePreferredVsCurrent(prefID consensus.LedgerID, prefSeq uint32, ledger consensus.Ledger) (consensus.LedgerID, uint32) {
+func (a *Adaptor) resolvePreferredVsCurrent(pref consensus.PreferredLedger, ledger consensus.Ledger) (consensus.LedgerID, uint32) {
+	prefID, prefSeq := pref.ID, pref.Seq
 	ourLCL := ledger.ID()
 	ourSeq := ledger.Seq()
-	if prefSeq == ourSeq+1 {
-		if a.validationHistorian.ParentOf(prefID, prefSeq) == ourLCL {
-			return ourLCL, ourSeq
-		}
-		// No tip ancestry when the trie is off or still loading.
-		if l, err := a.GetLedger(prefID); err == nil && l != nil && l.ParentID() == ourLCL {
-			return ourLCL, ourSeq
-		}
+	if pref.IsChildOf(ledger, a.GetLedger) {
+		return ourLCL, ourSeq
 	}
 	if prefSeq > ourSeq {
 		return prefID, prefSeq

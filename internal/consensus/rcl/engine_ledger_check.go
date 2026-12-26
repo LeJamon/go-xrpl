@@ -536,27 +536,22 @@ func (e *Engine) validationPreferredForLedgerLocked(ledger consensus.Ledger) (co
 		return consensus.LedgerID{}, false
 	}
 	minSeq := e.validatedSeqLocked()
-	id, seq, ok := e.validationTracker.GetPreferred(e.ourLastValidatedSeq)
+	pref, ok := e.validationTracker.GetPreferred(e.ourLastValidatedSeq)
 	if !ok {
-		id, seq, ok = e.validationTracker.PreferredFromValidations(minSeq)
+		pref.ID, pref.Seq, ok = e.validationTracker.PreferredFromValidations(minSeq)
 	}
 	if !ok {
 		return consensus.LedgerID{}, false
 	}
+	id, seq := pref.ID, pref.Seq
 
 	ourID := ledger.ID()
 	ourSeq := ledger.Seq()
 	if id == ourID {
 		return ourID, true
 	}
-	if seq == ourSeq+1 {
-		if e.validationTracker.ParentOf(id, seq) == ourID {
-			return ourID, true
-		}
-		// No tip ancestry when the trie is off or still loading.
-		if l, err := e.adaptor.GetLedger(id); err == nil && l != nil && l.ParentID() == ourID {
-			return ourID, true
-		}
+	if pref.IsChildOf(ledger, e.adaptor.GetLedger) {
+		return ourID, true
 	}
 	if seq < minSeq {
 		return ourID, true

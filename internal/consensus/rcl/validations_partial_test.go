@@ -46,8 +46,8 @@ func TestValidationTracker_TrustedPartialSteersButNotQuorum(t *testing.T) {
 	if got := vt.trustedSupport(abc.ID()); got != 1 {
 		t.Errorf("partial should steer trie branchSupport(abc): got %d, want 1", got)
 	}
-	if id, _, ok := vt.GetPreferred(0); !ok || id != abc.ID() {
-		t.Errorf("GetPreferred should steer to abc from the partial: ok=%v id=%x", ok, id)
+	if pref, ok := vt.GetPreferred(0); !ok || pref.ID != abc.ID() {
+		t.Errorf("GetPreferred should steer to abc from the partial: ok=%v id=%x", ok, pref.ID)
 	}
 
 	// Quorum: the partial is excluded from the full-validation count and
