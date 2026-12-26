@@ -16,12 +16,10 @@ import (
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
-// Asset is the minimal view of a vault asset the amortization math needs: only
-// whether it is integral (native XRP or MPT, rounded to whole units) or an IOU
-// (rounded to a decimal scale). Currency/issuer never affect the numeric result.
+// Asset distinguishes XRP and MPT because both use whole units but have different limits.
 type Asset struct {
 	Integral bool
-	Native   bool // XRP has its own maximum
+	Native   bool
 }
 
 // N is a large-scale XRPLNumber, the type every lending computation runs on.

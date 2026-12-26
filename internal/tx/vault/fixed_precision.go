@@ -122,8 +122,8 @@ func posteriorScale(v *VaultLending, reference, delta state.XRPLNumber, rules *a
 	return vaultLiveScale(v, reference.Add(delta), rules)
 }
 
-// CreditToPosteriorScale floors the exact reference-plus-credit sum on its
-// posterior grid, then returns the 16-digit downward-rounded difference.
+// CreditToPosteriorScale rounds down the new IOU balance, then rounds
+// the difference down to 16 significant digits.
 func CreditToPosteriorScale(
 	v *VaultLending,
 	reference, raw state.XRPLNumber,

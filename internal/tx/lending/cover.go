@@ -37,7 +37,7 @@ func minimumBrokerCoverForVault(debtTotal lmath.N, coverRateMinimum uint32, v *v
 	)
 }
 
-// brokerCoverPosteriorScale is the scale of the cover after delta. It panics if that cover is out of range.
+// brokerCoverPosteriorScale panics if the resulting cover is out of range.
 func brokerCoverPosteriorScale(v *vault.VaultLending, coverAvailable, delta lmath.N, rules *amendment.Rules) int {
 	prototype := lendingNumberToAssetAmount(lmath.Zero(), v.Asset)
 	post := tx.NumberContextForRules(rules).ToAmount(coverAvailable.Add(delta), prototype, state.RoundDownward)
