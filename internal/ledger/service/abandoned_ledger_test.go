@@ -47,6 +47,8 @@ func TestGetLedgerBySequenceFollowsValidatedChain(t *testing.T) {
 	for _, l := range abandoned {
 		_, err := svc.GetLedgerBySequence(l.Sequence())
 		require.ErrorIs(t, err, svcerr.ErrLedgerNotFound, "sequence %d", l.Sequence())
+		_, err = svc.GetLedgerContext(t.Context(), l.Sequence())
+		require.ErrorIs(t, err, svcerr.ErrLedgerNotFound, "sequence %d", l.Sequence())
 		held, err := svc.GetLedgerByHash(l.Hash())
 		require.NoError(t, err)
 		require.False(t, held.IsValidated())
@@ -57,6 +59,9 @@ func TestGetLedgerBySequenceFollowsValidatedChain(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, canonical.Hash(), got.Hash())
 	require.True(t, got.IsValidated())
+	info, err := svc.GetLedgerContext(t.Context(), canonical.Sequence())
+	require.NoError(t, err)
+	require.Equal(t, canonical.Hash(), info.Hash)
 	got, err = svc.GetLedgerBySequence(tip.Sequence())
 	require.NoError(t, err)
 	require.Equal(t, tip.Hash(), got.Hash())

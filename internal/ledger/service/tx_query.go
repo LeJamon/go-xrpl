@@ -735,22 +735,24 @@ func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*query
 	// Keep the published in-memory view authoritative. In particular, do not
 	// replace a same-sequence fork with a stale relational row while completion
 	// state still identifies another hash.
-	history, open, expectedHash, complete, err := s.lookupLedgerBySequenceContext(ctx, sequence)
+	history, _, expectedHash, complete, err := s.lookupLedgerBySequenceContext(ctx, sequence)
 	if err != nil {
 		return nil, err
 	}
-	if history != nil {
-		if context, ok := ledgerContextFromLedger(history, sequence, complete, expectedHash); ok {
-			return context, nil
+	haveHash := complete
+	if !complete {
+		expectedHash, haveHash, err = s.canonicalValidatedLedgerHash(ctx, s.GetValidatedLedger(), sequence)
+		if err != nil {
+			return nil, err
 		}
 	}
-	if open != nil {
-		if context, ok := ledgerContextFromLedger(open, sequence, complete, expectedHash); ok {
+	if history != nil && (haveHash || history.IsValidated()) {
+		if context, ok := ledgerContextFromLedger(history, sequence, haveHash, expectedHash); ok {
 			return context, nil
 		}
 	}
 
-	if complete {
+	if haveHash {
 		s.historyComponent.mu.RLock()
 		cached := s.persistedLedgers[expectedHash]
 		s.historyComponent.mu.RUnlock()
@@ -775,7 +777,7 @@ func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*query
 	// NodeStore writes precede relational publication. When completion state
 	// supplies the exact canonical hash, a header-only fetch closes that lag
 	// without constructing either SHAMap root.
-	if complete && nodeStore != nil {
+	if haveHash && nodeStore != nil {
 		stored, err := s.loadStoredLedgerHeaderByHash(ctx, expectedHash)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -805,7 +807,7 @@ func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*query
 	if err != nil {
 		return nil, err
 	}
-	if info == nil || uint32(info.Sequence) != sequence {
+	if info == nil || uint32(info.Sequence) != sequence || (haveHash && [32]byte(info.Hash) != expectedHash) {
 		return nil, svcerr.ErrLedgerNotFound
 	}
 	stillCurrent, err := s.ledgerContextCompletionCurrent(ctx, sequence, complete, [32]byte(info.Hash))

@@ -823,8 +823,9 @@ func (p *PreparedPreferredLedger) run() {
 		p.staged, err = stageTransactionResultsContext(p.ctx, p.parent, p.parent.Sequence(), p.parent.Hash())
 	}
 	// Only preferred transitions are published through publishPreferredLocked.
-	if p.options.preferred {
+	if err == nil && p.options.preferred {
 		p.ancestors = p.service.ancestorHashes(p.ctx, p.parent)
+		err = p.ctx.Err()
 	}
 	p.timings.stageResults = time.Since(stageStarted)
 	if err == nil && p.options.deferSpeculation {

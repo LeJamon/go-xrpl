@@ -278,8 +278,9 @@ func ledgerInfo(closed *ledger.Ledger) *LedgerInfo {
 }
 
 type ancestorHash struct {
-	seq  uint32
-	hash [32]byte
+	seq   uint32
+	hash  [32]byte
+	known bool
 }
 
 // Resolve older resident ledgers before publication. Historical anchors may
@@ -316,14 +317,11 @@ func (s *Service) ancestorHashes(ctx context.Context, l *ledger.Ledger) []ancest
 		hash, ok, err := s.canonicalLedgerHashFromTipCached(ctx, l, held, anchors)
 		if err != nil {
 			s.logger.Warn("fixMismatch cannot resolve historical ancestor", "seq", held, "adopted_seq", seq, "err", err)
-			continue
 		}
-		if ok {
-			ancestors = append(ancestors, ancestorHash{held, hash})
-		}
+		ancestors = append(ancestors, ancestorHash{seq: held, hash: hash, known: ok && err == nil})
 	}
 	for i, hash := range hashes {
-		ancestors = append(ancestors, ancestorHash{first + uint32(i), hash})
+		ancestors = append(ancestors, ancestorHash{seq: first + uint32(i), hash: hash, known: true})
 	}
 	return ancestors
 }
@@ -335,7 +333,13 @@ func (s *Service) fixMismatchLocked(adopted *ledger.Ledger, ancestors []ancestor
 	purged := 0
 	for _, a := range ancestors {
 		seq, ancestor := a.seq, a.hash
-		if l := s.ledgerHistory[seq]; l != nil && l.Hash() != ancestor {
+		l := s.ledgerHistory[seq]
+		// Missing anchors cannot establish a speculative close as an ancestor
+		// or overturn a ledger already confirmed by validation.
+		if !a.known && (l == nil || l.IsValidated() || s.HasCompleteLedgerHash(seq, l.Hash())) {
+			continue
+		}
+		if l != nil && (!a.known || l.Hash() != ancestor) {
 			staleHash := l.Hash()
 			if l.IsValidated() {
 				s.logger.Error("fixMismatch purged a validated ledger, possible fork detected",
@@ -354,7 +358,7 @@ func (s *Service) fixMismatchLocked(adopted *ledger.Ledger, ancestors []ancestor
 			s.deleteHistoryLocked(seq)
 			purged++
 		}
-		if s.HasCompleteLedger(seq) && !s.HasCompleteLedgerHash(seq, ancestor) {
+		if a.known && s.HasCompleteLedger(seq) && !s.HasCompleteLedgerHash(seq, ancestor) {
 			s.invalidateCompleteLedger(seq)
 		}
 	}
