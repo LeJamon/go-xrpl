@@ -556,35 +556,38 @@ func (c NumberContext) DivideByInt(amount Amount, divisor int64, mode RoundingMo
 	if amount.IsZero() {
 		return amount
 	}
+	if c.MPTokensV2Enabled() && (amount.IsMPT() || amount.mptRaw != nil) {
+		// MPTokensV2 routes MPT division through Number arithmetic. Rippled
+		// pins this operation to nearest rounding and does not apply the
+		// legacy +5 muldiv bias, regardless of the caller's mode.
+		quotient := c.FromAmount(amount, RoundToNearest).Div(
+			c.FromInt(divisor, RoundToNearest),
+		)
+		return c.ToAmount(quotient, amount, RoundToNearest)
+	}
 	if amount.isIntegral() {
-		// Integral assets use the same +5 muldiv nudge as rippled's divide,
-		// which makes a half-unit probe useful. Build the intermediate as a
-		// big.Int so a large MPT numerator cannot overflow uint64 before it is
-		// normalized into Number's mantissa range.
+		// Integral assets use the same +5 muldiv nudge as rippled's divide.
+		// Keep the shared muldiv overflow and digit-drop behavior here.
 		num, numExp := rateMantissa(amount)
 		den, denExp := rateMantissa(NewXRPAmountFromInt(divisor))
-		q := new(big.Int).Mul(new(big.Int).SetUint64(num), tenTo17)
-		q.Quo(q, new(big.Int).SetUint64(den))
-		exponent := numExp - denExp - 17
-		if c.MPTokensV2Enabled() && q.Cmp(big.NewInt(int64(maxInt64Value-5))) > 0 {
-			q.Quo(q, big.NewInt(10))
-			exponent++
-		}
-		q.Add(q, big.NewInt(5))
+		quotient, exponent := divideIOUComponents(
+			num,
+			numExp,
+			den,
+			denExp,
+			c.MPTokensV2Enabled(),
+		)
 		if exponent <= -20 {
 			return c.ToAmount(c.Int(0), amount, mode)
 		}
 		negative := amount.IsNegative() != (divisor < 0)
-		if q.IsUint64() {
-			n := XRPLNumber{
-				negative: negative,
-				mantissa: q.Uint64(),
-				exponent: exponent,
-				scale:    c.Scale(),
-			}
-			return c.ToAmount(n, amount, mode)
+		n := XRPLNumber{
+			negative: negative,
+			mantissa: quotient,
+			exponent: exponent,
+			scale:    c.Scale(),
 		}
-		return c.ToAmount(normalizeFromBig(negative, q, exponent, c.Scale(), mode), amount, mode)
+		return c.ToAmount(n, amount, mode)
 	}
 	num, numExp := rateMantissa(amount)
 	den, denExp := rateMantissa(NewXRPAmountFromInt(divisor))
