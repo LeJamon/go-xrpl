@@ -124,9 +124,8 @@ func TestPreferredTipInvalidatesLedgersClosedAfterPromotion(t *testing.T) {
 			promoted, tip := chain[4], chain[7]
 			promoteStoredForTest(t, svc, promoted)
 			abandoned := closeLedgersForTest(t, svc, 10*time.Second, [][]byte{blob}, nil)
-			result, err := svc.GetTransaction(txHash)
-			require.NoError(t, err)
-			require.Equal(t, abandoned[0].Sequence(), result.LedgerIndex)
+			_, err := svc.GetTransaction(txHash)
+			require.ErrorIs(t, err, svcerr.ErrTxnNotFound)
 
 			installTip(t, svc, tip)
 

@@ -58,7 +58,7 @@ func (s *Service) GetClosedLedgerForRead(ctx context.Context) (*ledger.Ledger, e
 	if closed == nil {
 		return nil, svcerr.ErrNoOpenLedger
 	}
-	return s.validatedPersistedLedger(ctx, closed)
+	return s.validatedLedgerRead(ctx, closed)
 }
 
 // ResolveLedger selects the ledger named by an RPC ledger selector (an index,

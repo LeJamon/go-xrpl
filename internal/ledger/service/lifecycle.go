@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
@@ -276,26 +277,64 @@ func ledgerInfo(closed *ledger.Ledger) *LedgerInfo {
 	}
 }
 
-// ancestorHashes returns the hashes l records for the ledgers leading up to it, oldest first.
-func (s *Service) ancestorHashes(l *ledger.Ledger) [][32]byte {
-	parentHash := l.ParentHash()
+type ancestorHash struct {
+	seq  uint32
+	hash [32]byte
+}
+
+// Resolve older resident ledgers before publication. Historical anchors may
+// require disk reads, so only copy the sequence numbers under the history lock.
+func (s *Service) ancestorHashes(ctx context.Context, l *ledger.Ledger) []ancestorHash {
+	seq := l.Sequence()
+	if seq == 0 {
+		return nil
+	}
 	hashes, err := l.SkipListHashes()
 	if err != nil {
-		s.logger.Warn("fixMismatch cannot read the skip list", "seq", l.Sequence(), "err", err)
+		s.logger.Warn("fixMismatch cannot read the skip list", "seq", seq, "err", err)
 	}
-	if err != nil || len(hashes) == 0 || hashes[len(hashes)-1] != parentHash {
-		return [][32]byte{parentHash}
+	if err != nil || len(hashes) == 0 || uint32(len(hashes)) > seq || hashes[len(hashes)-1] != l.ParentHash() {
+		hashes = [][32]byte{l.ParentHash()}
 	}
-	return hashes
+	first := seq - uint32(len(hashes))
+	var older []uint32
+	s.historyComponent.mu.RLock()
+	for held := range s.ledgerHistory {
+		if held < first {
+			older = append(older, held)
+		}
+	}
+	s.historyComponent.mu.RUnlock()
+	slices.Sort(older)
+
+	ancestors := make([]ancestorHash, 0, len(older)+len(hashes))
+	anchors := make(map[[32]byte]canonicalAnchorResult)
+	for _, held := range older {
+		if ctx.Err() != nil {
+			return nil
+		}
+		hash, ok, err := s.canonicalLedgerHashFromTipCached(ctx, l, held, anchors)
+		if err != nil {
+			s.logger.Warn("fixMismatch cannot resolve historical ancestor", "seq", held, "adopted_seq", seq, "err", err)
+			continue
+		}
+		if ok {
+			ancestors = append(ancestors, ancestorHash{held, hash})
+		}
+	}
+	for i, hash := range hashes {
+		ancestors = append(ancestors, ancestorHash{first + uint32(i), hash})
+	}
+	return ancestors
 }
 
 // fixMismatchLocked purges held ledgers that differ from adopted's ancestors. Caller holds s.mu and historyComponent.mu.
-func (s *Service) fixMismatchLocked(adopted *ledger.Ledger, ancestors [][32]byte) {
+func (s *Service) fixMismatchLocked(adopted *ledger.Ledger, ancestors []ancestorHash) {
 	adoptedSeq := adopted.Sequence()
 	adoptedHash := adopted.Hash()
 	purged := 0
-	for i, ancestor := range ancestors {
-		seq := adoptedSeq - uint32(len(ancestors)-i)
+	for _, a := range ancestors {
+		seq, ancestor := a.seq, a.hash
 		if l := s.ledgerHistory[seq]; l != nil && l.Hash() != ancestor {
 			staleHash := l.Hash()
 			if l.IsValidated() {
@@ -451,7 +490,7 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		historicalVerified bool
 		storedVerified     bool
 		storedVerifiedHash [32]byte
-		storedAncestors    [][32]byte
+		storedAncestors    []ancestorHash
 		gateHeld           bool
 	)
 	defer func() {
@@ -489,7 +528,10 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		if err := s.VerifyDetachedLedger(workCtx, candidate); err != nil {
 			return true, err
 		}
-		storedAncestors = s.ancestorHashes(candidate)
+		storedAncestors = s.ancestorHashes(workCtx, candidate)
+		if err := workCtx.Err(); err != nil {
+			return true, err
+		}
 		storedVerified = true
 		storedVerifiedHash = hash
 		return true, nil

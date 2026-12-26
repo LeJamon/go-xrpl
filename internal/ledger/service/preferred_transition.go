@@ -92,7 +92,7 @@ type PreparedPreferredLedger struct {
 	openView     *openledger.OpenLedger
 	queue        *txq.TxQ
 	staged       *stagedTransactionResults
-	ancestors    [][32]byte
+	ancestors    []ancestorHash
 	relay        []preferredRelay
 	relayFn      func(blob []byte)
 	privateBytes uint64
@@ -824,7 +824,7 @@ func (p *PreparedPreferredLedger) run() {
 	}
 	// Only preferred transitions are published through publishPreferredLocked.
 	if p.options.preferred {
-		p.ancestors = p.service.ancestorHashes(p.parent)
+		p.ancestors = p.service.ancestorHashes(p.ctx, p.parent)
 	}
 	p.timings.stageResults = time.Since(stageStarted)
 	if err == nil && p.options.deferSpeculation {

@@ -1740,25 +1740,75 @@ func (s *Service) lookupLedgerBySequenceContext(ctx context.Context, seq uint32)
 	return history, open, hash, complete, nil
 }
 
+func (s *Service) canonicalValidatedLedgerHash(ctx context.Context, tip *ledger.Ledger, seq uint32) ([32]byte, bool, error) {
+	if tip == nil || !tip.IsValidated() {
+		return [32]byte{}, false, nil
+	}
+	return s.canonicalLedgerHashFromTip(ctx, tip, seq)
+}
+
+// Ancestry proves validation for reads. Only quorum handling may change a candidate.
+func (s *Service) validatedLedgerRead(ctx context.Context, l *ledger.Ledger) (*ledger.Ledger, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if l.IsValidated() || !l.IsClosed() {
+		return l, nil
+	}
+	hash, ok, err := s.canonicalValidatedLedgerHash(ctx, s.GetValidatedLedger(), l.Sequence())
+	if err != nil {
+		return nil, err
+	}
+	if !ok || hash != l.Hash() {
+		return l, nil
+	}
+	return validatedSnapshot(ctx, l)
+}
+
+func validatedSnapshot(ctx context.Context, l *ledger.Ledger) (*ledger.Ledger, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if l.IsValidated() {
+		return l, nil
+	}
+	snapshot, err := l.SnapshotContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !snapshot.IsValidated() {
+		if err := snapshot.SetValidated(); err != nil {
+			return nil, err
+		}
+	}
+	return snapshot, nil
+}
+
 func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.Ledger, error) {
 	history, open, hash, complete, err := s.lookupLedgerBySequenceContext(ctx, seq)
 	if err != nil {
 		return nil, err
 	}
-	if validated := s.GetValidatedLedger(); validated != nil && seq <= validated.Sequence() {
-		if seq == validated.Sequence() {
-			return validated, nil
+	if tip := s.GetValidatedLedger(); tip != nil && tip.IsValidated() && seq <= tip.Sequence() {
+		if seq == tip.Sequence() {
+			return tip, nil
 		}
-		canonical, ok, err := validated.HashOfSeqContext(ctx, seq)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+		canonical, known, err := s.canonicalLedgerHashFromTip(ctx, tip, seq)
+		if err != nil {
+			return nil, err
 		}
-		if err == nil && ok && (!complete || hash != canonical) {
+		switch {
+		case known && history != nil && history.Hash() == canonical:
+			return validatedSnapshot(ctx, history)
+		case known && (!complete || hash != canonical):
 			l, err := s.getLedgerByHash(ctx, canonical)
 			if open != nil && errors.Is(err, svcerr.ErrLedgerNotFound) {
 				return open, nil
 			}
 			return l, err
+		case history != nil && !history.IsValidated():
+			// A speculative local close is not evidence for a historical index.
+			history = nil
 		}
 	}
 	if history != nil && (!complete || history.Hash() == hash) {
@@ -1787,26 +1837,7 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 		return nil, err
 	}
 	if cached != nil && cached.Sequence() == seq {
-		if cached.IsValidated() {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			return cached, nil
-		}
-		validated, err := cached.SnapshotContext(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if err := validated.SetValidated(); err != nil {
-			return nil, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return validated, nil
+		return validatedSnapshot(ctx, cached)
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -1895,7 +1926,7 @@ func (s *Service) getLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.L
 		return nil, ctxErr
 	}
 	if closed != nil && closed.Hash() == hash {
-		return s.validatedPersistedLedger(ctx, closed)
+		return s.validatedLedgerRead(ctx, closed)
 	}
 	return nil, err
 }
@@ -1911,7 +1942,7 @@ func (s *Service) lookupLedgerHistoryByHash(ctx context.Context, hash [32]byte) 
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			return l, nil
+			return s.validatedLedgerRead(ctx, l)
 		}
 	}
 	if l, ok := s.persistedLedgers[hash]; ok {
@@ -1919,7 +1950,7 @@ func (s *Service) lookupLedgerHistoryByHash(ctx context.Context, hash [32]byte) 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return s.validatedPersistedLedger(ctx, l)
+		return s.validatedLedgerRead(ctx, l)
 	}
 	canLoad := s.nodeStore != nil && s.shamapFamily != nil &&
 		s.relationalDB != nil && s.relationalDB.Ledger() != nil
@@ -1952,7 +1983,7 @@ func (s *Service) lookupLedgerHistoryByHash(ctx context.Context, hash [32]byte) 
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			return l, nil
+			return s.validatedLedgerRead(ctx, l)
 		}
 	}
 	if l, ok := s.persistedLedgers[hash]; ok {
@@ -1960,14 +1991,14 @@ func (s *Service) lookupLedgerHistoryByHash(ctx context.Context, hash [32]byte) 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return s.validatedPersistedLedger(ctx, l)
+		return s.validatedLedgerRead(ctx, l)
 	}
 	s.cachePersistedLedgerLocked(loaded)
 	s.historyComponent.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return s.validatedPersistedLedger(ctx, loaded)
+	return s.validatedLedgerRead(ctx, loaded)
 }
 
 func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
@@ -2010,111 +2041,6 @@ func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) 
 		return nil, fmt.Errorf("%w: ledger %x header does not match persisted metadata", svcerr.ErrLedgerNotFound, hash[:8])
 	}
 	return loaded, nil
-}
-
-func (s *Service) validatedPersistedLedger(ctx context.Context, l *ledger.Ledger) (*ledger.Ledger, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	validated, err := s.persistedLedgerIsValidated(ctx, l.Hash(), l.Sequence())
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr
-	}
-	if err != nil || !validated {
-		return l, err
-	}
-	if l.IsValidated() {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return l, nil
-	}
-	copy, err := l.SnapshotContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := copy.SetValidated(); err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return copy, nil
-}
-
-func (s *Service) persistedLedgerIsValidated(ctx context.Context, hash [32]byte, seq uint32) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	s.mu.RLock()
-	tip := s.validatedLedger
-	s.mu.RUnlock()
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if tip == nil || seq > tip.Sequence() {
-		return false, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	canonical, ok, err := tip.HashOfSeqContext(ctx, seq)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, ctxErr
-	}
-	if canonicalProofUnavailable(err) {
-		return false, nil
-	}
-	if err != nil || ok {
-		return ok && canonical == hash, err
-	}
-	if seq%256 == 0 {
-		return false, nil
-	}
-	anchor64 := uint64(seq) + uint64(256-seq%256)
-	if anchor64 > uint64(tip.Sequence()) {
-		return false, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	anchorHash, ok, err := tip.HashOfSeqContext(ctx, uint32(anchor64))
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, ctxErr
-	}
-	if canonicalProofUnavailable(err) {
-		return false, nil
-	}
-	if err != nil || !ok {
-		return false, err
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	anchor, err := s.loadPersistedLedgerByHash(ctx, anchorHash)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, ctxErr
-	}
-	if errors.Is(err, svcerr.ErrLedgerNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	canonical, ok, err = anchor.HashOfSeqContext(ctx, seq)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, ctxErr
-	}
-	if canonicalProofUnavailable(err) {
-		return false, nil
-	}
-	return ok && canonical == hash, err
 }
 
 func canonicalProofUnavailable(err error) bool {
