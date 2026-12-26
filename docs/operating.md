@@ -561,8 +561,8 @@ restore a backup of both databases to return to an older version.
 
 | Key | Example | Meaning |
 |-----|---------|---------|
-| `max_unknown_time` | `600` | Seconds a peer may stay in the "unknown" sanity state (300–1800). |
-| `max_diverged_time` | `300` | Seconds a peer may stay "diverged" before being dropped (60–900). |
+| `max_unknown_time` | `600` | Seconds an outbound peer may stay in the "unknown" sanity state before being dropped (300–1800). |
+| `max_diverged_time` | `300` | Seconds an outbound peer may stay "diverged" before being dropped (60–900). |
 | `max_untrusted_count` | `300` | Maximum cached manifests for unlisted validator masters (50–1000). |
 | `max_trusted_count` | `300` | Trusted-manifest allowance used when sizing manifest messages (50–1000). |
 

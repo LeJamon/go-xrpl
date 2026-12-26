@@ -1013,6 +1013,10 @@ func OverlayOptionsFromConfig(appCfg *config.Config) []peermanagement.Option {
 		peermanagement.WithMaxInbound(maxInbound),
 		peermanagement.WithMaxOutbound(maxOutbound),
 		peermanagement.WithIPLimit(appCfg.Overlay.IPLimit),
+		peermanagement.WithTrackingTimeouts(
+			time.Duration(appCfg.Overlay.MaxUnknownTime)*time.Second,
+			time.Duration(appCfg.Overlay.MaxDivergedTime)*time.Second,
+		),
 		peermanagement.WithOutboundRetainedBytes(outboundRetainedBytes),
 	)
 

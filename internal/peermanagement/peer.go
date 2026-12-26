@@ -156,6 +156,10 @@ type Peer struct {
 	relayedLedgerRequests map[relayedLedgerRequest]relayedLedgerRequestState
 
 	tracking atomic.Int32
+	// trackingSince is when the peer connected or last diverged. Guarded by mu.
+	trackingSince   time.Time
+	maxUnknownTime  time.Duration
+	maxDivergedTime time.Duration
 
 	// whenAcceptEndpoints is the earliest instant this peer may have
 	// another inbound TMEndpoints frame accepted. Enforces the per-peer
@@ -165,6 +169,9 @@ type Peer struct {
 	// acceptEndpointsMu.
 	acceptEndpointsMu   sync.Mutex
 	whenAcceptEndpoints time.Time
+
+	// recentEndpoints includes both received and advertised addresses.
+	recentEndpoints livecache
 
 	// Consecutive timer intervals with a large send queue.
 	largeSendQ atomic.Uint32
@@ -291,6 +298,7 @@ func NewPeer(id PeerID, endpoint Endpoint, inbound bool, identity *Identity, eve
 }
 
 func newPeer(id PeerID, endpoint Endpoint, inbound bool, identity *Identity, intake peerIntake) *Peer {
+	now := time.Now()
 	return &Peer{
 		id:                    id,
 		endpoint:              endpoint,
@@ -312,8 +320,11 @@ func newPeer(id PeerID, endpoint Endpoint, inbound bool, identity *Identity, int
 			minimumFrameRate:  minimumFrameReadRate,
 			pingDispatchGrace: pingProbeInterval,
 		},
-		createdAt: time.Now(),
-		closeCh:   make(chan struct{}),
+		createdAt:       now,
+		trackingSince:   now,
+		maxUnknownTime:  DefaultMaxUnknownTime,
+		maxDivergedTime: DefaultMaxDivergedTime,
+		closeCh:         make(chan struct{}),
 	}
 }
 
@@ -662,10 +673,8 @@ func (p *Peer) acceptEndpoints() bool {
 }
 
 // CheckTracking mirrors rippled PeerImp::checkTracking (PeerImp.cpp:1986-2005).
-// CAS on the diverged branch keeps a concurrent Converged write from
-// being clobbered (rippled holds recentLock_; CAS is the lock-free equivalent).
 func (p *Peer) CheckTracking(peerSeq, validSeq uint32) {
-	if peerSeq == 0 || validSeq == 0 {
+	if validSeq == 0 {
 		return
 	}
 	var diff uint32
@@ -679,15 +688,30 @@ func (p *Peer) CheckTracking(peerSeq, validSeq uint32) {
 		return
 	}
 	if diff > divergedLedgerLimit {
-		for {
-			cur := p.tracking.Load()
-			if PeerTracking(cur) == PeerTrackingDiverged {
-				return
-			}
-			if p.tracking.CompareAndSwap(cur, int32(PeerTrackingDiverged)) {
-				return
-			}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.Tracking() != PeerTrackingDiverged {
+			p.trackingSince = time.Now()
+			p.tracking.Store(int32(PeerTrackingDiverged))
 		}
+	}
+}
+
+// notUseful reports whether an outbound peer has been off the network for too long.
+func (p *Peer) notUseful(now time.Time) bool {
+	if p.inbound {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	age := now.Sub(p.trackingSince)
+	switch p.Tracking() {
+	case PeerTrackingUnknown:
+		return age > p.maxUnknownTime
+	case PeerTrackingDiverged:
+		return age > p.maxDivergedTime
+	default:
+		return false
 	}
 }
 
@@ -697,6 +721,9 @@ func (p *Peer) CheckTrackingAgainst(validSeq uint32) {
 	p.mu.RLock()
 	peerSeq := p.lastLedgerSeq
 	p.mu.RUnlock()
+	if peerSeq == 0 {
+		return
+	}
 	p.CheckTracking(peerSeq, validSeq)
 }
 
@@ -1581,6 +1608,26 @@ func (p *Peer) pingLoop(ctx context.Context) error {
 
 func (p *Peer) runPingTick(now time.Time) error {
 	timeoutSeq, age, stale, deferred := p.pingTimeoutStatus(now, pingTimeout)
+	// Probe at rippled's 60s peerTimerInterval cadence; the finer 15s tick
+	// serves only the stale-ping check below. Peers charge
+	// every ping, so probing faster inflates our resource cost at each peer.
+	probeDue := p.lastPingProbe.IsZero() || now.Sub(p.lastPingProbe) >= pingTimeout
+	if probeDue {
+		p.lastPingProbe = now
+		if p.SendQueueLen() < targetSendQueue {
+			p.largeSendQ.Store(0)
+		} else if intervals := p.largeSendQ.Add(1); intervals > sendqIntervals {
+			slog.Warn("peer large send queue",
+				"t", "Peer", "peer", p.id,
+				"endpoint", p.endpoint.String(),
+				"intervals", intervals,
+			)
+			return ErrLargeSendQueue
+		}
+		if p.notUseful(now) {
+			return ErrPeerNotUseful
+		}
+	}
 	if stale {
 		slog.Warn("peer ping timeout",
 			"t", "Peer", "peer", p.id,
@@ -1589,24 +1636,7 @@ func (p *Peer) runPingTick(now time.Time) error {
 		)
 		return ErrPingTimeout
 	}
-	// Probe at rippled's 60s peerTimerInterval cadence; the finer 15s tick
-	// serves only the stale-ping check above. Peers charge
-	// every ping, so probing faster inflates our resource cost at each peer.
-	if !p.lastPingProbe.IsZero() && now.Sub(p.lastPingProbe) < pingTimeout {
-		return nil
-	}
-	p.lastPingProbe = now
-	if p.SendQueueLen() < targetSendQueue {
-		p.largeSendQ.Store(0)
-	} else if intervals := p.largeSendQ.Add(1); intervals > sendqIntervals {
-		slog.Warn("peer large send queue",
-			"t", "Peer", "peer", p.id,
-			"endpoint", p.endpoint.String(),
-			"intervals", intervals,
-		)
-		return ErrLargeSendQueue
-	}
-	if deferred {
+	if !probeDue || deferred {
 		return nil
 	}
 	seq := uint32(now.UnixMilli())
@@ -2323,6 +2353,9 @@ func (p *Peer) Close() error {
 
 func (p *Peer) setState(state PeerState) {
 	p.mu.Lock()
+	if state == PeerStateConnected && p.state != PeerStateConnected {
+		p.trackingSince = time.Now()
+	}
 	p.state = state
 	p.mu.Unlock()
 }
