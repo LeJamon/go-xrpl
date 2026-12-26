@@ -649,7 +649,6 @@ func (a *Adaptor) UpdatePeerLCL(peerID uint64, ledger consensus.LedgerID) {
 	a.peerLCLs[peerID] = ledger
 }
 
-// forgetPeerLCL drops the reports of peers still on ledger.
 func (a *Adaptor) forgetPeerLCL(ledger consensus.LedgerID) {
 	a.peerLCLsMu.Lock()
 	defer a.peerLCLsMu.Unlock()
