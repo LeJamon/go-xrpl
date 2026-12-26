@@ -390,8 +390,6 @@ func failedCrossingResult(sb, sbCancel *payment.PaymentSandbox, flow *payment.Fl
 	return flow.Result
 }
 
-// removeRemovableOffers erases the offers a failed flow reported from both
-// sandboxes, so they stay removed whichever one is applied.
 func removeRemovableOffers(sb, sbCancel *payment.PaymentSandbox, removable map[[32]byte]bool) error {
 	for _, offerKey := range state.SortedLedgerKeys(removable) {
 		if err := payment.DeleteOfferAtomically(sb, offerKey); err != nil {

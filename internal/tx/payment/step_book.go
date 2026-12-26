@@ -388,10 +388,6 @@ func (s *BookStep) tryConsumeOffer(
 // quality-limit checks, transfer-rate adjustment and the funding cap), then
 // hands the resulting amounts to the direction-specific callback.
 //
-// callback decides full vs partial take, consumes the offer and updates the
-// direction's accumulators. It returns false to stop the iteration, notably once
-// the direction's remaining amount is exhausted.
-//
 // Reference: rippled BookStep.cpp forEachOffer lines 717-873 (the C++ version
 // takes a single per-direction Callback; revImp/fwdImp supply it).
 func (s *BookStep) forEachOffer(
@@ -761,8 +757,7 @@ func (s *BookStep) forEachOffer(
 		}
 
 		// Per-advance became-unfunded deletion. rippled's forEachOffer do-while
-		// runs offers.step() after execOffer returns true (the requested amount is
-		// not yet satisfied and the walk continues); that step()'s BookTip::step
+		// runs offers.step() after execOffer returns true. BookTip::step
 		// first deletes the just-consumed tip from the view (offerDelete of
 		// m_entry) before advancing to the next offer (BookTip.cpp:35-42). goXRPL's
 		// consumeOffer only erases a tip whose remainder reached zero, so a
@@ -771,9 +766,7 @@ func (s *BookStep) forEachOffer(
 		// zero owner funds (a became-unfunded tip). Delete it here, as the walk
 		// advances past it, so a later tip or the AMM satisfying the demand does
 		// not leave it stale in the book (its better quality would otherwise be
-		// re-read on the next pass/iteration). A tip that exactly meets demand
-		// breaks above (execOffer returned false) and is not reached here, matching
-		// rippled's do-while break-without-step.
+		// re-read on the next pass/iteration).
 		// removeConsumedTipIfUnfunded only deletes when the owner is now drained
 		// (funded amount zero) and writes straight into sb, so a limiting-step
 		// reset rolls it back with the rest of an over-extended pass (issue #1029)
