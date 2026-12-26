@@ -161,7 +161,6 @@ func (s *Service) restoreRetainedLedger(ctx context.Context, seq uint32) (*ledge
 	return retained, nil
 }
 
-// preserveLedgerBelowFloor keeps the oldest complete ledger readable after the rotation.
 func (s *Service) preserveLedgerBelowFloor(
 	ctx context.Context,
 	preserved map[retainedStateRoot]struct{},

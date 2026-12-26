@@ -300,7 +300,6 @@ func (s *Service) durableCompleteLocked(seq uint32) bool {
 	return hasHash && !pending && s.completedLedgers != nil && s.completedLedgers.contains(seq)
 }
 
-// ledgerBelowFloor returns the complete ledger just below the retention floor.
 func (s *Service) ledgerBelowFloor() (seq uint32, hash [32]byte, ok bool) {
 	s.completeMu.RLock()
 	defer s.completeMu.RUnlock()

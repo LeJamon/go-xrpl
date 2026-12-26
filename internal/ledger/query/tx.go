@@ -20,7 +20,6 @@ type SubmitResult struct {
 	// Relay indicates that the transaction should be sent to peers.
 	Relay bool
 
-	// Hash identifies the transaction to relay.
 	Hash [32]byte
 
 	// Fee is the fee charged (in drops)

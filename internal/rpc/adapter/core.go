@@ -36,8 +36,6 @@ func NewLedgerServiceAdapter(svc Backend) *LedgerServiceAdapter {
 }
 
 // SetTxBroadcaster sets the callback for relaying submitted transactions to P2P peers.
-// It reports whether the transaction was relayed.
-// Called during server startup once the overlay is available.
 func (a *LedgerServiceAdapter) SetTxBroadcaster(fn func(hash [32]byte, txBlob []byte, queued bool) bool) {
 	a.txBroadcaster = fn
 }
