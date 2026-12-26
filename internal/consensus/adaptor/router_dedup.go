@@ -325,6 +325,24 @@ func (s *messageSuppression) observe(hash [32]byte) (firstSeen bool, lastSeenAt 
 	return firstSeen, lastSeenAt
 }
 
+// touchIfPresent refreshes a live entry without admitting an unknown hash.
+func (s *messageSuppression) touchIfPresent(hash [32]byte) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, ok := s.entries[hash]
+	if !ok {
+		return false
+	}
+	now := s.now()
+	if s.expired(entry, now) {
+		s.removeLocked(hash)
+		return false
+	}
+	_, _, _ = s.touchLocked(hash, now)
+	return true
+}
+
 // observeValidation records a validation hash before the payload is parsed.
 // A BAD verdict is retained with the bounded entry so later copies can be
 // rejected as invalid data without parsing the same malformed payload again.

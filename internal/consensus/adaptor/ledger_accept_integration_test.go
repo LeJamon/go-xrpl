@@ -11,6 +11,8 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/stretchr/testify/require"
 )
@@ -193,6 +195,75 @@ func TestProductionAdaptorAcceptanceKeepsTimerResponsiveDuringBlockedBuild(t *te
 	accepted := base.ledgerService.GetClosedLedger()
 	require.NotNil(t, accepted)
 	require.Equal(t, consensus.LedgerID(accepted.Hash()), validations[0].LedgerID)
+}
+
+type validationEvents chan *consensus.ValidationReceivedEvent
+
+func (events validationEvents) OnEvent(event consensus.Event) {
+	if validation, ok := event.(*consensus.ValidationReceivedEvent); ok {
+		events <- validation
+	}
+}
+
+func TestOwnValidationReachesSubscribersOnceWhenEchoedByPeer(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		broadcastErr error
+	}{
+		{name: "every peer reached"},
+		{name: "slow peer", broadcastErr: &peermanagement.FanoutError{
+			Attempted: 2, Failed: 1, Err: peermanagement.ErrSendBufferFull,
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, svc := newTestAdaptorWithService(t)
+			net := &fakeNetwork{broadcastValidation: func(*consensus.Validation) error { return test.broadcastErr }}
+			a.sender = net
+			a.SetOperatingMode(consensus.OpModeFull)
+			a.closeOffsetNs.Store(int64(2 * time.Minute))
+
+			clock := jtx.NewManualClock()
+			config := rcl.DefaultConfig()
+			config.ManualTick = true
+			config.Clock = clock.Now
+			engine := rcl.NewEngine(a, config)
+			events := make(validationEvents, 8)
+			engine.Subscribe(events)
+			router := newRouterFixture(t, withService(svc), withAdaptor(a), withEngine(engine)).router
+			require.NoError(t, engine.Start(t.Context()))
+			t.Cleanup(func() { _ = engine.Stop() })
+
+			closed := svc.GetClosedLedger()
+			require.NoError(t, engine.StartRound(consensus.RoundID{
+				Seq: closed.Sequence() + 1, ParentHash: consensus.LedgerID(closed.Hash()),
+			}, true))
+			for range 2 {
+				clock.Advance(time.Minute)
+				engine.TimerEntry()
+			}
+
+			var own *consensus.Validation
+			select {
+			case event := <-events:
+				own = event.Validation
+				require.True(t, event.Trusted)
+			case <-time.After(progressTimeout):
+				t.Fatal("own validation was not published")
+			}
+			sent := broadcastValidations(net)
+			require.Len(t, sent, 1)
+			require.Same(t, sent[0], own)
+
+			echo, err := validationToMessageChecked(own)
+			require.NoError(t, err)
+			router.handleMessage(&peermanagement.InboundMessage{
+				PeerID: 7, Type: message.TypeValidation, Payload: encodePayload(t, echo),
+			})
+			require.NoError(t, engine.Stop())
+			require.Empty(t, events)
+			require.Empty(t, net.calls("RelayValidation"))
+		})
+	}
 }
 
 func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *testing.T) {

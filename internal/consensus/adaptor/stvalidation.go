@@ -338,7 +338,9 @@ func parseSTValidation(data []byte) (*consensus.Validation, error) {
 			copy(v.LedgerID[:], fieldData)
 
 		case typeCode == typeHash256 && fieldCode == fieldConsensusHash:
-			copy(v.ConsensusHash[:], fieldData)
+			var hash [32]byte
+			copy(hash[:], fieldData)
+			v.SetConsensusHash(hash)
 
 		case typeCode == typeHash256 && fieldCode == fieldValidatedHash:
 			copy(v.ValidatedHash[:], fieldData)
@@ -495,9 +497,9 @@ func serializeSTValidationModeChecked(v *consensus.Validation, includeSignature 
 
 	// sfConsensusHash (field 23) — optional. Ties the validation to
 	// a specific transaction-set agreement, disambiguating concurrent
-	// ledgers at the same seq with divergent tx sets. Zero-hash means
-	// "not set".
-	if v.ConsensusHash != ([32]byte{}) {
+	// ledgers at the same seq with divergent tx sets. An explicit zero
+	// hash remains present when the local tx-set ID is zero.
+	if v.HasConsensusHash() {
 		buf = appendFieldHeader(buf, typeHash256, fieldConsensusHash)
 		buf = append(buf, v.ConsensusHash[:]...)
 	}
