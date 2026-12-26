@@ -263,6 +263,31 @@ func TestTransactionSuppressionRelaysOncePerInterval(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestTransactionRelaySurvivesProcessCacheEviction(t *testing.T) {
+	now := time.Unix(1_000, 0)
+	cache := newTransactionSuppression(5*time.Minute, 1)
+	cache.now = func() time.Time { return now }
+	first, second := [32]byte{1}, [32]byte{2}
+	_, ok := cache.shouldRelay(first, 1)
+	require.True(t, ok)
+	now = now.Add(time.Second)
+	_, ok = cache.shouldRelay(second, 2)
+	require.True(t, ok)
+	require.NotContains(t, cache.entries, first)
+	_, ok = cache.shouldRelay(first, 3)
+	require.False(t, ok)
+	now = now.Add(transactionRelayInterval - time.Second)
+	peers, ok := cache.shouldRelay(first, 0)
+	require.True(t, ok)
+	require.Contains(t, peers, uint64(3))
+	_, ok = cache.shouldRelay(second, 0)
+	require.False(t, ok)
+	now = now.Add(transactionRelayInterval)
+	_, ok = cache.shouldRelay(second, 0)
+	require.True(t, ok)
+	require.Len(t, cache.relayed, 1)
+}
+
 func TestTransactionSuppressionVerdictAndIntervals(t *testing.T) {
 	now := time.Unix(1_000, 0)
 	cache := newTransactionSuppression(5*time.Minute, 64)
@@ -285,6 +310,12 @@ func TestTransactionSuppressionVerdictAndIntervals(t *testing.T) {
 	require.True(t, bad)
 
 	now = now.Add(5 * time.Minute)
+	shouldProcess, bad = cache.claim(hash, 0)
+	require.True(t, shouldProcess)
+	require.True(t, bad)
+
+	now = now.Add(5 * time.Minute)
+	cache.claim([32]byte{2}, 0)
 	shouldProcess, bad = cache.claim(hash, 0)
 	require.True(t, shouldProcess)
 	require.False(t, bad)

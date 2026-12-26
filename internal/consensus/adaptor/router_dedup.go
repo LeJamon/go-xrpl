@@ -116,6 +116,10 @@ type transactionSuppression struct {
 	ttl     time.Duration
 	maxSize int
 	now     func() time.Time
+
+	// Processing cache churn must never shorten the relay interval.
+	relayed    map[[32]byte]time.Time
+	relayOrder [][32]byte
 }
 
 const (
@@ -128,7 +132,6 @@ const (
 type transactionSuppressionEntry struct {
 	processedAt  [signatureContextCount]time.Time
 	touchedAt    time.Time
-	relayedAt    time.Time
 	bad          bool
 	badSignature [signatureSlotCount]bool
 	peers        map[uint64]struct{}
@@ -141,6 +144,7 @@ func newTransactionSuppression(ttl time.Duration, maxSize int) *transactionSuppr
 	}
 	return &transactionSuppression{
 		entries: make(map[[32]byte]*transactionSuppressionEntry),
+		relayed: make(map[[32]byte]time.Time),
 		ttl:     ttl,
 		maxSize: maxSize,
 		now:     time.Now,
@@ -158,7 +162,6 @@ func (s *transactionSuppression) claimWithSignatureContexts(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	s.evictExpiredLocked(now)
 	entry := s.entryLocked(hash, peerID, now)
 	if !roleBearing {
 		return s.claimContextLocked(entry, now, 0, entry.bad)
@@ -204,6 +207,7 @@ func (s *transactionSuppression) entryLocked(hash [32]byte, peerID uint64, now t
 		s.order.MoveToBack(entry.order)
 		return entry
 	}
+	s.evictExpiredLocked(now)
 	entry := &transactionSuppressionEntry{
 		touchedAt: now,
 	}
@@ -244,12 +248,20 @@ func (s *transactionSuppression) shouldRelay(hash [32]byte, origin uint64) (map[
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	s.evictExpiredLocked(now)
 	entry := s.entryLocked(hash, origin, now)
-	if now.Sub(entry.relayedAt) < transactionRelayInterval {
+	for len(s.relayOrder) > 0 {
+		oldest := s.relayOrder[0]
+		if now.Sub(s.relayed[oldest]) < transactionRelayInterval {
+			break
+		}
+		delete(s.relayed, oldest)
+		s.relayOrder = s.relayOrder[1:]
+	}
+	if _, recent := s.relayed[hash]; recent {
 		return nil, false
 	}
-	entry.relayedAt = now
+	s.relayed[hash] = now
+	s.relayOrder = append(s.relayOrder, hash)
 	peers := entry.peers
 	entry.peers = nil
 	return peers, true
