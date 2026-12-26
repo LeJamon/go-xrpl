@@ -359,6 +359,7 @@ func TestLedgerSelectorQueriesBehindValidatedLedger(t *testing.T) {
 		params string
 	}{
 		{&AccountInfoMethod{}, account},
+		{&LedgerEntryMethod{}, account},
 		{&LedgerMethod{}, ""},
 		{&AccountChannelsMethod{}, account},
 		{&AccountCurrenciesMethod{}, account},
@@ -382,14 +383,28 @@ func TestLedgerSelectorQueriesBehindValidatedLedger(t *testing.T) {
 				require.Equal(t, wantHash, response["ledger_hash"], "%T %s", request.method, selector)
 			}
 			require.Equal(t, wantHash == canonicalHash || wantHash == tipHash, response["validated"], "%T %s", request.method, selector)
-			if data, ok := response["account_data"].(map[string]any); ok {
-				require.Equal(t, wantAccountSequence, data["Sequence"], selector)
+			switch request.method.(type) {
+			case *AccountInfoMethod:
+				require.Equal(t, wantAccountSequence, response["account_data"].(map[string]any)["Sequence"], selector)
+			case *LedgerEntryMethod:
+				require.EqualValues(t, wantAccountSequence, response["node"].(map[string]any)["Sequence"], selector)
 			}
 		}
 	}
 	requireLedger(`"ledger_index":`+numeric, "", 2)
+	openView, openMeta, rpcErr := resolvePathFindLedger(ctx, types.LedgerSpecifier{LedgerIndex: types.LedgerIndex(numeric)}, true)
+	require.Nil(t, rpcErr)
+	require.True(t, openMeta.current)
+	require.Equal(t, openSequence, openMeta.seq)
+	require.NotSame(t, svc.GetOpenLedger(), openView)
+	require.True(t, openView.(*ledger.Ledger).IsImmutable())
 
 	storeLedgerForTest(t, svc, canonical)
+	_, storedMeta, rpcErr := resolvePathFindLedger(ctx, types.LedgerSpecifier{LedgerIndex: types.LedgerIndex(numeric)}, true)
+	require.Nil(t, rpcErr)
+	require.False(t, storedMeta.current)
+	require.True(t, storedMeta.validated)
+	require.Equal(t, canonical.Hash(), storedMeta.hash)
 	requireLedger(`"ledger_index":`+numeric, canonicalHash, 1)
 	requireLedger(`"ledger_hash":"`+canonicalHash+`"`, canonicalHash, 1)
 	requireLedger(`"ledger_index":"current"`, "", 2)

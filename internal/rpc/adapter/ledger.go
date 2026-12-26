@@ -13,17 +13,8 @@ import (
 
 // GetLedgerBySequence returns a ledger by its sequence number
 func (a *LedgerServiceAdapter) GetLedgerBySequence(seq uint32) (types.LedgerReader, error) {
-	l, err := a.svc.GetLedgerBySequence(seq)
-	if err != nil {
-		return nil, err
-	}
-	if l.IsOpen() {
-		l, err = l.Snapshot()
-		if err != nil {
-			return nil, err
-		}
-	}
-	return &ledgerReaderAdapter{l: l}, nil
+	_, reader, err := a.GetLedgerViewBySeq(seq)
+	return reader, err
 }
 
 // GetLedgerByHash returns a ledger by its hash
@@ -173,6 +164,12 @@ func (a *LedgerServiceAdapter) GetLedgerViewBySeq(seq uint32) (types.LedgerState
 	l, err := a.svc.GetLedgerBySequence(seq)
 	if err != nil {
 		return nil, nil, err
+	}
+	if l.IsOpen() {
+		l, err = l.Snapshot()
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	return l, &ledgerReaderAdapter{l: l}, nil
 }
