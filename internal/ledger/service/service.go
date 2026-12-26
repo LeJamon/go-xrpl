@@ -377,11 +377,12 @@ type Service struct {
 	// applies or ages out, with stale entries swept on the validated path.
 	localTxs         *localtxs.LocalTxs
 	heldTransactions heldTransactions
+	txRouter         TransactionRouter
 
 	// txRelay re-broadcasts a recovered tx blob to peers, threaded into
 	// OpenLedger.Accept's relay callback so post-LCL replayed txs re-propagate.
 	// Nil when overlay broadcast is unwired (tests).
-	txRelay func(blob []byte)
+	txRelay func(hash [32]byte, blob []byte)
 
 	// relayTxCache retains accepted transaction blobs after they leave the
 	// current open ledger or transaction queue. Reduce-relay announcements may
@@ -1148,7 +1149,7 @@ func (s *Service) openLedgerAcceptanceForValidatedLocked(
 		relayCB := func(hash [32]byte, blob []byte) {
 			s.rememberRelayTransaction(hash, blob, false)
 			if relay != nil {
-				relay(blob)
+				relay(hash, blob)
 			}
 		}
 		processClosed := func() {
@@ -1302,9 +1303,9 @@ func (s *Service) SubmitOpenLedgerTxDetailed(blob []byte, local bool) (openledge
 	return s.submitOpenLedgerTx(blob, local, origin)
 }
 
-// LearnOpenLedgerTx admits an acquired transaction without retaining it in the local retry pool.
-func (s *Service) LearnOpenLedgerTx(blob []byte) (openledger.SubmitOutcome, error) {
-	return s.submitOpenLedgerTx(blob, false, "txset")
+// LearnOpenLedgerTxOwned admits an acquired transaction without retaining it in the retry pool.
+func (s *Service) LearnOpenLedgerTxOwned(pending openledger.PendingTx) (openledger.SubmitOutcome, error) {
+	return s.submitOpenLedgerTxOwned(pending, false, "txset")
 }
 
 func (s *Service) submitOpenLedgerTx(blob []byte, local bool, origin string) (openledger.SubmitOutcome, error) {
@@ -1340,6 +1341,10 @@ func (s *Service) submitOpenLedgerTx(blob []byte, local bool, origin string) (op
 // The first private attempt consumes Parsed; a stale publication retry reparses
 // Blob so prior attempt annotations cannot affect the next attempt.
 func (s *Service) SubmitOpenLedgerTxDetailedOwned(pending openledger.PendingTx, local bool) (openledger.SubmitOutcome, error) {
+	return s.submitOpenLedgerTxOwned(pending, local, ingressOrigin(local))
+}
+
+func (s *Service) submitOpenLedgerTxOwned(pending openledger.PendingTx, local bool, origin string) (openledger.SubmitOutcome, error) {
 	defer s.retryReadyHeld()
 	failure := openledger.SubmitOutcome{Class: openledger.ResultFailure}
 	s.mu.RLock()
@@ -1364,7 +1369,7 @@ func (s *Service) SubmitOpenLedgerTxDetailedOwned(pending openledger.PendingTx, 
 			return failure, err
 		}
 	}
-	return s.submitOpenLedgerPendingTx(pending, local, ingressOrigin(local), cfg)
+	return s.submitOpenLedgerPendingTx(pending, local, origin, cfg)
 }
 
 func ingressOrigin(local bool) string {
@@ -1757,8 +1762,11 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 		}
 		return open, nil
 	}
-	if !complete || s.nodeStore == nil || s.shamapFamily == nil {
+	if s.nodeStore == nil || s.shamapFamily == nil {
 		return nil, svcerr.ErrLedgerNotFound
+	}
+	if !complete {
+		return s.restoreRetainedLedger(ctx, seq)
 	}
 
 	if err := ctx.Err(); err != nil {

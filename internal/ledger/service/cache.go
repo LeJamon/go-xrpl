@@ -265,28 +265,49 @@ func (s *Service) clampCompleteLedgers(floor uint32) {
 		return
 	}
 	s.completeLedgerFloor = floor
+	oldest := floor
+	if s.durableCompleteLocked(floor - 1) {
+		// The floor bounds acquisition; the ledger just below it stays readable.
+		oldest--
+	}
 	for seq, job := range s.validatedPersistJobs {
-		if seq < floor {
+		if seq < oldest {
 			job.canceled.Store(true)
 			delete(s.validatedPersistJobs, seq)
 		}
 	}
 	for seq := range s.completeLedgerTokens {
-		if seq < floor {
+		if seq < oldest {
 			delete(s.completeLedgerTokens, seq)
 		}
 	}
 	for seq := range s.completeLedgerHashes {
-		if seq < floor {
+		if seq < oldest {
 			delete(s.completeLedgerHashes, seq)
 		}
 	}
 	for seq := range s.failedValidatedLedgers {
-		if seq < floor {
+		if seq < oldest {
 			delete(s.failedValidatedLedgers, seq)
 		}
 	}
-	s.completedLedgers.removeRange(0, floor-1)
+	s.completedLedgers.removeRange(0, oldest-1)
+}
+
+func (s *Service) durableCompleteLocked(seq uint32) bool {
+	_, hasHash := s.completeLedgerHashes[seq]
+	_, pending := s.completeLedgerTokens[seq]
+	return hasHash && !pending && s.completedLedgers != nil && s.completedLedgers.contains(seq)
+}
+
+func (s *Service) ledgerBelowFloor() (seq uint32, hash [32]byte, ok bool) {
+	s.completeMu.RLock()
+	defer s.completeMu.RUnlock()
+	if s.completeLedgerFloor == 0 || !s.durableCompleteLocked(s.completeLedgerFloor-1) {
+		return 0, [32]byte{}, false
+	}
+	seq = s.completeLedgerFloor - 1
+	return seq, s.completeLedgerHashes[seq], true
 }
 
 func (s *Service) hasCompleteLedger(l *ledger.Ledger) bool {

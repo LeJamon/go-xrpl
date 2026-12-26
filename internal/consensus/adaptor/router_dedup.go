@@ -104,7 +104,10 @@ type messageSuppression struct {
 	now     func() time.Time
 }
 
-const transactionProcessInterval = 10 * time.Second
+const (
+	transactionProcessInterval = 10 * time.Second
+	transactionRelayInterval   = 30 * time.Second
+)
 
 type transactionSuppression struct {
 	mu      sync.Mutex
@@ -113,6 +116,10 @@ type transactionSuppression struct {
 	ttl     time.Duration
 	maxSize int
 	now     func() time.Time
+
+	// Processing cache churn must never shorten the relay interval.
+	relayed    map[[32]byte]time.Time
+	relayOrder [][32]byte
 }
 
 const (
@@ -137,6 +144,7 @@ func newTransactionSuppression(ttl time.Duration, maxSize int) *transactionSuppr
 	}
 	return &transactionSuppression{
 		entries: make(map[[32]byte]*transactionSuppressionEntry),
+		relayed: make(map[[32]byte]time.Time),
 		ttl:     ttl,
 		maxSize: maxSize,
 		now:     time.Now,
@@ -154,7 +162,6 @@ func (s *transactionSuppression) claimWithSignatureContexts(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	s.evictExpiredLocked(now)
 	entry := s.entryLocked(hash, peerID, now)
 	if !roleBearing {
 		return s.claimContextLocked(entry, now, 0, entry.bad)
@@ -200,6 +207,7 @@ func (s *transactionSuppression) entryLocked(hash [32]byte, peerID uint64, now t
 		s.order.MoveToBack(entry.order)
 		return entry
 	}
+	s.evictExpiredLocked(now)
 	entry := &transactionSuppressionEntry{
 		touchedAt: now,
 	}
@@ -235,25 +243,52 @@ func addTransactionPeer(entry *transactionSuppressionEntry, peerID uint64) {
 	entry.peers[peerID] = struct{}{}
 }
 
-func (s *transactionSuppression) releasePeers(hash [32]byte) map[uint64]struct{} {
+// shouldRelay claims the relay of hash once per interval and hands over its known holders.
+func (s *transactionSuppression) shouldRelay(hash [32]byte, origin uint64) (map[uint64]struct{}, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entry := s.entries[hash]
-	if entry == nil {
-		return nil
+	now := s.now()
+	entry := s.entryLocked(hash, origin, now)
+	for len(s.relayOrder) > 0 {
+		oldest := s.relayOrder[0]
+		if now.Sub(s.relayed[oldest]) < transactionRelayInterval {
+			break
+		}
+		delete(s.relayed, oldest)
+		s.relayOrder = s.relayOrder[1:]
 	}
+	if _, recent := s.relayed[hash]; recent {
+		return nil, false
+	}
+	s.relayed[hash] = now
+	s.relayOrder = append(s.relayOrder, hash)
 	peers := entry.peers
 	entry.peers = nil
-	return peers
+	return peers, true
 }
 
 func (s *transactionSuppression) markBad(hash [32]byte) {
 	s.mu.Lock()
-	if entry := s.entries[hash]; entry != nil {
-		entry.bad = true
-		entry.processedAt[0] = s.now()
-	}
+	now := s.now()
+	entry := s.entryLocked(hash, 0, now)
+	entry.bad = true
+	entry.processedAt[0] = now
 	s.mu.Unlock()
+}
+
+func (r *TransactionRelay) TransactionKnownBad(hash [32]byte) bool {
+	s := r.txSeen
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.entryLocked(hash, 0, s.now()).bad
+}
+
+func (r *TransactionRelay) MarkTransactionBad(hash [32]byte) {
+	s := r.txSeen
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// A local submission does not start the peer processing interval.
+	s.entryLocked(hash, 0, s.now()).bad = true
 }
 
 // markBadSignature records a signature failure in the namespace that produced

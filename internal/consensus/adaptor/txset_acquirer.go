@@ -304,11 +304,7 @@ func defaultTxSetRetryKnobs() txSetRetryKnobs {
 // `tx_blob || WireTypeTransaction`; inner nodes and malformed data are
 // skipped by the trailing-type-byte check. Membership and execution happen
 // on a transaction worker, never on the consensus router. A tx the open
-// ledger already holds is not resubmitted. The submit is peer-sourced and
-// the relay reuses relayTransaction exactly as handleTransaction does for an inbound
-// TMTransaction (see handleTransaction), excluding originPeer and every other
-// recorded source — so a set the node only holds transiently still pushes its
-// novel txs to peers instead of relying on the slower TMHaveTransactions announce.
+// ledger already holds is not resubmitted.
 //
 // We deliberately do not keep a per-acquisition node cache: the acquired
 // node is already held in txMap and the missing-leaf local-fill (below)
@@ -318,18 +314,13 @@ func (a *txSetAcquirer) learnTxFromLeaf(originPeer uint64, wire []byte) {
 	if len(wire) < 2 || protocol.WireType(wire[len(wire)-1]) != protocol.WireTypeTransaction {
 		return
 	}
-	leaf, err := shamap.NewTransactionLeafFromWire(wire)
-	if err != nil {
-		return
-	}
-	item := leaf.Item()
-	if item == nil {
+	blob := wire[:len(wire)-1]
+	if len(blob) > shamap.MaxItemBytes {
 		return
 	}
 	a.learn(txSetLearnJob{
 		peer: originPeer,
-		id:   item.Key(),
-		blob: bytes.Clone(item.Data()),
+		blob: bytes.Clone(blob),
 	})
 }
 

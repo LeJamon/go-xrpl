@@ -92,14 +92,13 @@ func TestTxSetLearningQueueCopiesBlob(t *testing.T) {
 	r := newRouterFixture(t, withEngine(&mockEngine{})).router
 	r.lifecycleState = routerLifecycleRunning
 	r.txSetLearnJobs = make(chan txSetLearnJob, 1)
-	_, id, blob := txSetLearningTestData(t)
+	_, _, blob := txSetLearningTestData(t)
 	wire := txLeafWire(blob)
 	r.txSetAcquirer.learnTxFromLeaf(7, wire)
 	require.Len(t, r.txSetLearnJobs, 1)
 	wire[0] ^= 0xff // the overlay frame may be released/reused immediately
 	job := <-r.txSetLearnJobs
 	require.Equal(t, uint64(7), job.peer)
-	require.Equal(t, [32]byte(id), job.id)
 	require.Equal(t, blob, job.blob)
 }
 

@@ -228,45 +228,64 @@ func TestTransactionSuppressionClaimIsAtomic(t *testing.T) {
 	close(start)
 	workers.Wait()
 	require.Equal(t, int32(1), processed.Load())
-	require.Len(t, cache.releasePeers(hash), 64)
+	peers, ok := cache.shouldRelay(hash, 0)
+	require.True(t, ok)
+	require.Len(t, peers, 64)
 }
 
-func TestTransactionSuppressionReleasePeersMovesSet(t *testing.T) {
+func TestTransactionSuppressionRelaysOncePerInterval(t *testing.T) {
+	now := time.Unix(1_000, 0)
 	cache := newTransactionSuppression(5*time.Minute, 64)
-	var hash [32]byte
-	hash[0] = 1
+	cache.now = func() time.Time { return now }
+	hash := [32]byte{1}
 
 	cache.claim(hash, 11)
 	cache.claim(hash, 12)
-	first := cache.releasePeers(hash)
-	require.Equal(t, map[uint64]struct{}{11: {}, 12: {}}, first)
-	require.Empty(t, cache.releasePeers(hash))
+	first, ok := cache.shouldRelay(hash, 13)
+	require.True(t, ok)
+	require.Equal(t, map[uint64]struct{}{11: {}, 12: {}, 13: {}}, first)
 
-	cache.claim(hash, 13)
-	second := cache.releasePeers(hash)
-	require.Equal(t, map[uint64]struct{}{13: {}}, second)
-	require.Equal(t, map[uint64]struct{}{11: {}, 12: {}}, first)
+	cache.claim(hash, 14)
+	now = now.Add(transactionRelayInterval - time.Second)
+	_, ok = cache.shouldRelay(hash, 15)
+	require.False(t, ok)
+
+	now = now.Add(time.Second)
+	second, ok := cache.shouldRelay(hash, 0)
+	require.True(t, ok)
+	require.Equal(t, map[uint64]struct{}{14: {}, 15: {}}, second)
+	require.Equal(t, map[uint64]struct{}{11: {}, 12: {}, 13: {}}, first)
+
+	unseen, ok := cache.shouldRelay([32]byte{2}, 0)
+	require.True(t, ok)
+	require.Empty(t, unseen)
+	_, ok = cache.shouldRelay([32]byte{2}, 0)
+	require.False(t, ok)
 }
 
-func TestTransactionRelaySkipIncludesDuplicateSources(t *testing.T) {
-	cache := newTransactionSuppression(5*time.Minute, 64)
-	router := &Router{txSeen: cache}
-	var hash [32]byte
-	hash[0] = 1
-
-	cache.claim(hash, 3)
-	cache.claim(hash, 4)
-	require.Equal(t,
-		map[peermanagement.PeerID]struct{}{3: {}, 4: {}},
-		router.transactionRelaySkip(hash, 3),
-	)
-
-	var missing [32]byte
-	missing[0] = 2
-	require.Equal(t,
-		map[peermanagement.PeerID]struct{}{3: {}},
-		router.transactionRelaySkip(missing, 3),
-	)
+func TestTransactionRelaySurvivesProcessCacheEviction(t *testing.T) {
+	now := time.Unix(1_000, 0)
+	cache := newTransactionSuppression(5*time.Minute, 1)
+	cache.now = func() time.Time { return now }
+	first, second := [32]byte{1}, [32]byte{2}
+	_, ok := cache.shouldRelay(first, 1)
+	require.True(t, ok)
+	now = now.Add(time.Second)
+	_, ok = cache.shouldRelay(second, 2)
+	require.True(t, ok)
+	require.NotContains(t, cache.entries, first)
+	_, ok = cache.shouldRelay(first, 3)
+	require.False(t, ok)
+	now = now.Add(transactionRelayInterval - time.Second)
+	peers, ok := cache.shouldRelay(first, 0)
+	require.True(t, ok)
+	require.Contains(t, peers, uint64(3))
+	_, ok = cache.shouldRelay(second, 0)
+	require.False(t, ok)
+	now = now.Add(transactionRelayInterval)
+	_, ok = cache.shouldRelay(second, 0)
+	require.True(t, ok)
+	require.Len(t, cache.relayed, 1)
 }
 
 func TestTransactionSuppressionVerdictAndIntervals(t *testing.T) {
@@ -291,6 +310,12 @@ func TestTransactionSuppressionVerdictAndIntervals(t *testing.T) {
 	require.True(t, bad)
 
 	now = now.Add(5 * time.Minute)
+	shouldProcess, bad = cache.claim(hash, 0)
+	require.True(t, shouldProcess)
+	require.True(t, bad)
+
+	now = now.Add(5 * time.Minute)
+	cache.claim([32]byte{2}, 0)
 	shouldProcess, bad = cache.claim(hash, 0)
 	require.True(t, shouldProcess)
 	require.False(t, bad)

@@ -14,7 +14,6 @@ const txSetLearnQueueDepth = 256
 
 type txSetLearnJob struct {
 	peer uint64
-	id   [32]byte
 	blob []byte
 }
 
@@ -48,18 +47,28 @@ func (r *Router) handleTxSetLearnJob(job txSetLearnJob) {
 	defer r.recoverFrame(&peermanagement.InboundMessage{
 		PeerID: peermanagement.PeerID(job.peer), Type: message.TypeLedgerData,
 	}, "txset-learning")
-	exists, err := r.adaptor.HasTx(consensus.TxID(job.id))
+	pending, err := openledger.ParsePendingTx(job.blob)
+	if err != nil || r.adaptor.ledgerService == nil {
+		return
+	}
+	exists, err := r.adaptor.HasTx(consensus.TxID(pending.Hash))
 	if err != nil || exists {
 		return
 	}
 	// Preserve the acquired-leaf admission path: ordinary gossip suppression
 	// must not swallow a novel acquired transaction merely seen from a peer.
-	if outcome, err := r.adaptor.submitPendingTx(job.blob, false, true); err == nil && outcome.Class == openledger.ResultSuccess {
-		r.relayTransaction(
-			r.transactionRelaySkip(job.id, peermanagement.PeerID(job.peer)),
-			job.blob,
-			outcome.Queued,
-		)
+	if rules, _, check := r.adaptor.peerSignatureSnapshot(); check {
+		if err := r.adaptor.validatePeerSignature(pending, rules); err != nil {
+			return
+		}
+	}
+	outcome, err := r.adaptor.ledgerService.LearnOpenLedgerTxOwned(pending)
+	if err != nil {
+		r.logger.Debug("tx-set transaction admission failed", "peer", job.peer, "err", err)
+		return
+	}
+	if outcome.Class == openledger.ResultSuccess {
+		r.RelaySubmittedTransaction(pending.Hash, pending.Blob, outcome.Queued)
 	}
 }
 

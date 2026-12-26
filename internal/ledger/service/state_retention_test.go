@@ -40,7 +40,7 @@ func retentionTestLedger(t *testing.T, tree *shamap.SHAMap, seq uint32) *ledger.
 	t.Helper()
 	root, err := tree.Hash()
 	require.NoError(t, err)
-	h := header.LedgerHeader{LedgerIndex: seq, AccountHash: root}
+	h := header.LedgerHeader{LedgerIndex: seq, AccountHash: root, CloseTimeResolution: 10}
 	h.Hash = header.CalculateHash(h)
 	l, err := ledger.NewFromHeader(h, tree, shamap.New(shamap.TypeTransaction), drops.Fees{})
 	require.NoError(t, err)
@@ -94,6 +94,69 @@ func TestStateRetentionRejectsStalePlan(t *testing.T) {
 			committed, err = db.RotateGeneration(mutationCtx, 40, 21)
 			require.NoError(t, err)
 			require.True(t, committed, "failed admission must release the generation pin")
+		})
+	}
+}
+
+func TestStateRetentionKeepsOnlyReadableLedgerBelowFloor(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		storeHeader bool
+		storeState  bool
+		missingTx   bool
+		complete    string
+	}{
+		{name: "readable", storeHeader: true, storeState: true, complete: "9-20"},
+		{name: "missing header", storeState: true, complete: "10-20"},
+		{name: "missing state", storeHeader: true, complete: "10-20"},
+		{name: "missing transactions", storeHeader: true, storeState: true, missingTx: true, complete: "10-20"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, db, family := newRetentionTestService(t)
+			oldFamily := family
+			if !tc.storeState {
+				_, _, oldFamily = newRetentionTestService(t)
+			}
+			buildLedger := func(family *shamapbackend.NodeStore, value string, seq uint32) *ledger.Ledger {
+				tree, err := shamap.NewBacked(shamap.TypeState, family)
+				require.NoError(t, err)
+				require.NoError(t, tree.Put([32]byte{0x30}, []byte(value)))
+				l := retentionTestLedger(t, tree, seq)
+				require.NoError(t, l.StoreStateDirty(func(entries []shamap.FlushEntry) error {
+					return family.StoreBatch(t.Context(), entries)
+				}))
+				return l
+			}
+			oldest := buildLedger(oldFamily, "last-rotated-state", 9).Header()
+			if tc.missingTx {
+				oldest.TxHash = [32]byte{0x90}
+				oldest.Hash = header.CalculateHash(oldest)
+			}
+			if tc.storeHeader {
+				require.NoError(t, db.Store(t.Context(), &nodestore.Node{
+					Type: nodestore.NodeLedger, Hash: nodestore.Hash256(oldest.Hash), Data: header.AddRaw(oldest, true), LedgerSeq: 9,
+				}))
+			}
+			svc.validatedLedger = buildLedger(family, "validated-state", 20)
+			seedCompleteLedgers(t, svc, 5, 20)
+			svc.completeLedgerHashes[9] = oldest.Hash
+			svc.AdvanceMinimumOnlineFloor(10)
+			require.Equal(t, "9-20", svc.completeLedgersString())
+
+			for range 2 {
+				seq, guard, err := svc.PrepareStateRetention(t.Context(), 20, nil)
+				require.NoError(t, err)
+				committed, err := db.RotateGenerationWithRetention(t.Context(), seq, 10, guard, family.BeginPrune)
+				require.NoError(t, err)
+				require.True(t, committed)
+			}
+			require.Equal(t, tc.complete, svc.completeLedgersString())
+			if tc.storeHeader && tc.storeState && !tc.missingTx {
+				h, err := svc.loadStoredLedgerHeaderByHash(t.Context(), oldest.Hash)
+				require.NoError(t, err)
+				require.NotNil(t, h)
+				require.NoError(t, svc.verifyStoredSHAMap(t.Context(), h.AccountHash, shamap.TypeState))
+			}
 		})
 	}
 }
