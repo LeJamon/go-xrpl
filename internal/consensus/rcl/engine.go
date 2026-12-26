@@ -469,6 +469,13 @@ func (e *Engine) broadcastValidation(v *consensus.Validation) {
 	}
 }
 
+func (e *Engine) unlockAndRunPending() {
+	e.deferPostUnlock--
+	pending := e.takePendingPostUnlockLocked()
+	e.mu.Unlock()
+	runPostUnlock(pending)
+}
+
 // takePendingPostUnlockLocked drains the queued post-lock closures.
 // Caller must hold e.mu; pass the result to runPostUnlock after Unlock.
 func (e *Engine) takePendingPostUnlockLocked() []func() {

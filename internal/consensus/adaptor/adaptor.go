@@ -738,12 +738,19 @@ type ledgerEvents struct {
 	ledgerSwitched       func(seq uint32, hash, parentHash [32]byte, historyFloor uint32)
 	ledgerFullyValidated func(seq uint32, hash [32]byte)
 	ledgerBuilt          func(seq uint32, hash [32]byte)
+	disputedTransaction  func(hash [32]byte, blob []byte)
 }
 
 // setLedgerEvents is called by newRouter, which needs the adaptor built first;
 // it runs once before Start and is not concurrency-safe.
 func (a *Adaptor) setLedgerEvents(events ledgerEvents) {
 	a.events = events
+}
+
+func (a *Adaptor) ShareDisputedTransaction(hash [32]byte, blob []byte) {
+	if a.events.disputedTransaction != nil {
+		a.events.disputedTransaction(hash, blob)
+	}
 }
 
 func (a *Adaptor) RequestTxSet(id consensus.TxSetID) error {

@@ -420,6 +420,7 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 			ledgerSwitched:       r.catchupReplay.onLedgerSwitched,
 			ledgerFullyValidated: r.catchupReplay.onLedgerFullyValidated,
 			ledgerBuilt:          r.catchupReplay.onLedgerBuilt,
+			disputedTransaction:  r.RelayDisputedTransaction,
 		})
 	}
 	if r.ledgers != nil {

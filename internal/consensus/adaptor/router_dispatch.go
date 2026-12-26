@@ -1024,19 +1024,25 @@ func (r *TransactionRelay) RelayRecoveredTransaction(hash [32]byte, blob []byte)
 	})
 }
 
-// relayTransactionFrom sends msg at most once per relay interval, skipping origin and known holders.
-//
-// Overlay.RelayTransactionSkipping applies reduce-relay peer selection: the
-// full frame goes to a subset of peers and the rest learn of the tx via the
-// TMHaveTransactions announce.
+// Disputes use the same interval but share with all peers, including prior sources.
+func (r *Router) RelayDisputedTransaction(hash [32]byte, blob []byte) {
+	if len(blob) == 0 || r.txSeen == nil {
+		return
+	}
+	if _, ok := r.txSeen.shouldRelay(hash, 0); ok {
+		r.sendTransaction(nil, &message.Transaction{RawTransaction: blob, Status: message.TxStatusNew})
+	}
+}
+
 func (r *TransactionRelay) relayTransactionFrom(origin peermanagement.PeerID, hash [32]byte, msg *message.Transaction) bool {
 	if r.txSeen == nil {
 		return false
 	}
 	peers, ok := r.txSeen.shouldRelay(hash, uint64(origin))
-	if !ok {
-		return false
-	}
+	return ok && r.sendTransaction(peers, msg)
+}
+
+func (r *TransactionRelay) sendTransaction(peers map[uint64]struct{}, msg *message.Transaction) bool {
 	if r.overlay == nil {
 		return true
 	}

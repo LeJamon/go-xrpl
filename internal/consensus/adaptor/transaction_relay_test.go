@@ -15,6 +15,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDisputedTransactionSharesRelayInterval(t *testing.T) {
+	f := newRouterFixture(t, withEngine(&mockEngine{}))
+	overlay := &transactionRelayRecorder{}
+	f.router.overlay = overlay
+	now := time.Now()
+	f.router.txSeen.now = func() time.Time { return now }
+	blob, id := signedPaymentFrame(t, jtx.NewTestEnv(t), 1)
+	require.True(t, f.router.RelaySubmittedTransaction(id, blob, false))
+	f.router.txSeen.claim(id, 4)
+	f.adaptor.ShareDisputedTransaction(id, blob)
+	require.Len(t, overlay.relays, 1)
+
+	now = now.Add(transactionRelayInterval)
+	f.adaptor.ShareDisputedTransaction(id, blob)
+	f.router.RelayRecoveredTransaction(id, blob)
+	require.Len(t, overlay.relays, 2)
+	require.Empty(t, overlay.relays[1].toSkip)
+	_, decoded := decodeFrame(t, overlay.relays[1].frame)
+	relayed := decoded.(*message.Transaction)
+	require.Equal(t, blob, relayed.RawTransaction)
+	require.Equal(t, message.TxStatusNew, relayed.Status)
+	require.NotZero(t, relayed.ReceiveTimestamp)
+	require.False(t, relayed.DeferredSet)
+}
+
 func TestHeldTransactionRelayAfterSequenceGapCloses(t *testing.T) {
 	f := newRouterFixture(t, withEngine(&mockEngine{}))
 	overlay := &transactionRelayRecorder{}
