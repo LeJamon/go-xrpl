@@ -13,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/crypto/secp256k1"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
+	"github.com/LeJamon/go-xrpl/internal/testing/mpt"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/internal/tx/signerlist"
@@ -604,6 +605,123 @@ func TestXChainAccountCreateAttestationSplitsIssuedReward(t *testing.T) {
 				require.Equal(t, usd(test.wantShare).Value(), env.IOUBalance(witness, gateway, "USD").Value())
 			}
 			require.Equal(t, usd(test.wantDoor).Value(), env.IOUBalance(door, gateway, "USD").Value())
+		})
+	}
+}
+
+func TestXChainAccountCreateAttestationSplitsMPTReward(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		reward    int64
+		wantCode  string
+		wantShare int64
+	}{
+		{name: "tie rounds down", reward: 5, wantCode: "tesSUCCESS", wantShare: 2},
+		{name: "tie rounds up and overpays", reward: 3, wantCode: "tecINTERNAL"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			env := jtx.NewTestEnv(t)
+			env.EnableFeature("XChainBridge")
+			env.EnableFeature("MPTokensV2")
+			env.EnableFeature("fixXChainRewardRounding")
+			env.Close()
+
+			first, second := jtx.NewAccount("first"), jtx.NewAccount("second")
+			bridge, door, issuer := newAttestationBridge(t, env, 2, first, second)
+			token := mpt.NewMPTTesterNoFund(t, env, issuer)
+			token.Create(mpt.CreateOpts{Flags: mpt.TfMPTCanTransfer})
+			for _, holder := range []*jtx.Account{door, first, second} {
+				token.Authorize(mpt.AuthorizeOpts{Account: holder})
+			}
+			token.Pay(issuer, door, 10)
+			env.Close()
+
+			// Local submission filters MPT rewards, but ledger application accepts them.
+			env.SetOpenLedger(false)
+			destination := jtx.NewAccount("destination")
+			reward := token.MPTAmount(test.reward)
+			attest := func(witness *jtx.Account) jtx.TxResult {
+				return env.Submit(newCreateAttestation(t, witness, witness, bridge, 1, issuer.Address,
+					destination.Address, txcore.NewXRPAmount(250*dropsPerXRP), reward))
+			}
+			claimKey := keylet.XChainCreateAccountClaimID(claimBridgeKey(t, bridge), 1)
+			jtx.RequireTxSuccess(t, attest(first))
+			require.True(t, env.LedgerEntryExists(claimKey))
+			require.Equal(t, test.wantCode, attest(second).Code)
+			token.RequireMPTokenAmount(door, 10-2*test.wantShare)
+			token.RequireMPTokenAmount(first, test.wantShare)
+			token.RequireMPTokenAmount(second, test.wantShare)
+
+			success := test.wantCode == "tesSUCCESS"
+			require.Equal(t, success, env.Exists(destination))
+			require.Equal(t, !success, env.LedgerEntryExists(claimKey))
+			data, err := env.LedgerEntry(keylet.Bridge(door.ID, [20]byte{}))
+			require.NoError(t, err)
+			var stored entry.Bridge
+			require.NoError(t, stored.Decode(data))
+			count, err := stored.GetXChainAccountClaimCount()
+			require.NoError(t, err)
+			if success {
+				require.Equal(t, uint64(1), count)
+			} else {
+				require.Zero(t, count)
+			}
+		})
+	}
+}
+
+func TestXChainClaimKeepsUnpaidRewardShares(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		explicit bool
+	}{
+		{name: "automatic"},
+		{name: "explicit", explicit: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			env := jtx.NewTestEnv(t)
+			env.EnableFeature("XChainBridge")
+			env.Close()
+			paid, blocked, submitter := jtx.NewAccount("paid"), jtx.NewAccount("blocked"), jtx.NewAccount("submitter")
+			bridge, door, owner := newAttestationBridge(t, env, 3, paid, blocked, submitter)
+			destination, missing := jtx.NewAccount("destination"), jtx.NewAccount("missing")
+			env.Fund(destination)
+			env.EnableDepositAuth(blocked)
+			reward := txcore.NewXRPAmount(10)
+			modify := xchaintx.NewXChainModifyBridge(door.Address, bridge)
+			modify.SignatureReward = &reward
+			jtx.RequireTxSuccess(t, env.Submit(modify))
+			jtx.RequireTxSuccess(t, env.Submit(xchaintx.NewXChainCreateClaimID(owner.Address, bridge, reward, owner.Address)))
+			env.Close()
+
+			ownerBefore, paidBefore := env.Balance(owner), env.Balance(paid)
+			blockedBefore, destinationBefore := env.Balance(blocked), env.Balance(destination)
+			amount := txcore.NewXRPAmount(dropsPerXRP)
+			dst := destination.Address
+			if test.explicit {
+				dst = ""
+			}
+			for _, witness := range []*jtx.Account{paid, blocked, submitter} {
+				att := newClaimAttestation(t, submitter, witness, bridge, 1, owner.Address, dst, amount)
+				if witness == submitter {
+					att.AttestationRewardAccount = missing.Address
+					signClaimAttestation(t, att, witness)
+				}
+				jtx.RequireTxSuccess(t, env.Submit(att))
+			}
+			claimKey := keylet.XChainClaimID(claimBridgeKey(t, bridge), 1)
+			if test.explicit {
+				require.True(t, env.LedgerEntryExists(claimKey))
+				result := env.Submit(xchaintx.NewXChainClaim(owner.Address, bridge, 1, destination.Address, amount))
+				jtx.RequireTxSuccess(t, result)
+				ownerBefore -= result.Fee
+			}
+			require.False(t, env.LedgerEntryExists(claimKey))
+			require.Equal(t, destinationBefore+uint64(dropsPerXRP), env.Balance(destination))
+			require.Equal(t, ownerBefore-3, env.Balance(owner))
+			require.Equal(t, paidBefore+3, env.Balance(paid))
+			require.Equal(t, blockedBefore, env.Balance(blocked))
+			require.False(t, env.Exists(missing))
 		})
 	}
 }

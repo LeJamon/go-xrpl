@@ -521,11 +521,9 @@ func finalizeClaim(
 		if ctx.Rules().Enabled(amendment.FeatureFixXChainRewardRounding) {
 			mode = state.RoundDownward
 		}
-		share := ctx.NumberContext().DivideByInt(rewardPool, int64(len(rewardAccounts)), mode)
-		distributed := tx.NewXRPAmount(0)
-		if !rewardPool.IsNative() {
-			distributed = tx.NewIssuedAmount(0, 0, rewardPool.Currency, rewardPool.Issuer)
-		}
+		numbers := ctx.NumberContext()
+		share := numbers.DivideByInt(rewardPool, int64(len(rewardAccounts)), mode)
+		distributed := numbers.ToAmount(numbers.Int(0), rewardPool, state.RoundToNearest)
 		for _, rewardAccount := range rewardAccounts {
 			transferResult := transferOnView(ctx, inner, rewardSource, rewardAccount, nil, "", share, false, false, false)
 			if transferResult == ter.TecUNFUNDED_PAYMENT || transferResult == ter.TecINTERNAL ||
@@ -535,7 +533,7 @@ func finalizeClaim(
 			}
 			if transferResult == ter.TesSUCCESS {
 				var err error
-				distributed, err = distributed.AddWithNumberContext(share, ctx.NumberContext(), state.RoundToNearest)
+				distributed, err = distributed.AddWithNumberContext(share, numbers, state.RoundToNearest)
 				if err != nil {
 					result.reward = ter.TecINTERNAL
 					break
