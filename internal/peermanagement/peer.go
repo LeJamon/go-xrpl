@@ -1608,6 +1608,26 @@ func (p *Peer) pingLoop(ctx context.Context) error {
 
 func (p *Peer) runPingTick(now time.Time) error {
 	timeoutSeq, age, stale, deferred := p.pingTimeoutStatus(now, pingTimeout)
+	// Probe at rippled's 60s peerTimerInterval cadence; the finer 15s tick
+	// serves only the stale-ping check below. Peers charge
+	// every ping, so probing faster inflates our resource cost at each peer.
+	probeDue := p.lastPingProbe.IsZero() || now.Sub(p.lastPingProbe) >= pingTimeout
+	if probeDue {
+		p.lastPingProbe = now
+		if p.SendQueueLen() < targetSendQueue {
+			p.largeSendQ.Store(0)
+		} else if intervals := p.largeSendQ.Add(1); intervals > sendqIntervals {
+			slog.Warn("peer large send queue",
+				"t", "Peer", "peer", p.id,
+				"endpoint", p.endpoint.String(),
+				"intervals", intervals,
+			)
+			return ErrLargeSendQueue
+		}
+		if p.notUseful(now) {
+			return ErrPeerNotUseful
+		}
+	}
 	if stale {
 		slog.Warn("peer ping timeout",
 			"t", "Peer", "peer", p.id,
@@ -1616,27 +1636,7 @@ func (p *Peer) runPingTick(now time.Time) error {
 		)
 		return ErrPingTimeout
 	}
-	// Probe at rippled's 60s peerTimerInterval cadence; the finer 15s tick
-	// serves only the stale-ping check above. Peers charge
-	// every ping, so probing faster inflates our resource cost at each peer.
-	if !p.lastPingProbe.IsZero() && now.Sub(p.lastPingProbe) < pingTimeout {
-		return nil
-	}
-	p.lastPingProbe = now
-	if p.SendQueueLen() < targetSendQueue {
-		p.largeSendQ.Store(0)
-	} else if intervals := p.largeSendQ.Add(1); intervals > sendqIntervals {
-		slog.Warn("peer large send queue",
-			"t", "Peer", "peer", p.id,
-			"endpoint", p.endpoint.String(),
-			"intervals", intervals,
-		)
-		return ErrLargeSendQueue
-	}
-	if p.notUseful(now) {
-		return ErrPeerNotUseful
-	}
-	if deferred {
+	if !probeDue || deferred {
 		return nil
 	}
 	seq := uint32(now.UnixMilli())
@@ -2353,6 +2353,9 @@ func (p *Peer) Close() error {
 
 func (p *Peer) setState(state PeerState) {
 	p.mu.Lock()
+	if state == PeerStateConnected && p.state != PeerStateConnected {
+		p.trackingSince = time.Now()
+	}
 	p.state = state
 	p.mu.Unlock()
 }

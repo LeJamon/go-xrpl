@@ -251,6 +251,64 @@ func TestOutboundPeerOffTheNetworkIsDropped(t *testing.T) {
 	}
 }
 
+func TestOutboundPeerTrackingStartsWhenConnected(t *testing.T) {
+	peer := NewPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, nil, nil)
+	peer.maxUnknownTime = 301 * time.Second
+	peer.trackingSince = time.Now().Add(-5 * time.Second)
+
+	transitionStarted := time.Now()
+	peer.setState(PeerStateConnected)
+	transitionFinished := time.Now()
+
+	connectedAt := peer.trackingSince
+	require.False(t, connectedAt.Before(transitionStarted))
+	require.False(t, connectedAt.After(transitionFinished))
+
+	assert.False(t, peer.notUseful(connectedAt.Add(300*time.Second)))
+	assert.False(t, peer.notUseful(connectedAt.Add(peer.maxUnknownTime)))
+	assert.True(t, peer.notUseful(connectedAt.Add(peer.maxUnknownTime+time.Nanosecond)))
+}
+
+func TestPeerProbeFailurePriority(t *testing.T) {
+	now := time.Unix(10_000, 0)
+	prepareExpiredProbe := func(p *Peer, trackingExpired bool) {
+		p.lastPingProbe = now.Add(-pingTimeout)
+		p.recordPingSent(1, now.Add(-pingTimeout))
+		if trackingExpired {
+			p.trackingSince = now.Add(-p.maxUnknownTime - time.Nanosecond)
+		}
+	}
+
+	t.Run("large send queue", func(t *testing.T) {
+		peer := NewPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, nil, nil)
+		for range targetSendQueue {
+			require.NoError(t, peer.Send([]byte{0}))
+		}
+		peer.largeSendQ.Store(sendqIntervals)
+		prepareExpiredProbe(peer, true)
+		require.ErrorIs(t, peer.runPingTick(now), ErrLargeSendQueue)
+	})
+
+	t.Run("not useful", func(t *testing.T) {
+		peer := NewPeer(PeerID(2), Endpoint{Host: "127.0.0.1", Port: 2}, false, nil, nil)
+		prepareExpiredProbe(peer, true)
+		require.ErrorIs(t, peer.runPingTick(now), ErrPeerNotUseful)
+	})
+
+	t.Run("stale ping", func(t *testing.T) {
+		peer := NewPeer(PeerID(3), Endpoint{Host: "127.0.0.1", Port: 3}, false, nil, nil)
+		prepareExpiredProbe(peer, false)
+		require.ErrorIs(t, peer.runPingTick(now), ErrPingTimeout)
+	})
+
+	t.Run("stale ping on subinterval", func(t *testing.T) {
+		peer := NewPeer(PeerID(4), Endpoint{Host: "127.0.0.1", Port: 4}, false, nil, nil)
+		prepareExpiredProbe(peer, true)
+		peer.lastPingProbe = now.Add(-pingProbeInterval)
+		require.ErrorIs(t, peer.runPingTick(now), ErrPingTimeout)
+	})
+}
+
 func TestDroppedUselessPeerIsMarkedFailed(t *testing.T) {
 	requirePeerTLSSupported(t)
 	remote := startBootstrapTestOverlay(t)
