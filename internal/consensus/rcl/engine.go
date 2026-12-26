@@ -989,15 +989,24 @@ func (e *Engine) startRoundPreparedLocked(
 	_ = e.startRoundLockedWithPreferredNotification(round, proposing, recovering, true, preparation)
 }
 
-// startRoundLockedWithPreferredNotification is the shared round-start body;
-// caller must hold e.mu. A prepared preferred switch uses the notify-only
-// post-unlock callback while the synchronous compatibility path invokes the
-// adaptor callback in its original position and propagates its error.
+// A synchronous switch can still fail. Keep the old position until it succeeds.
 func (e *Engine) startRoundLockedWithPreferredNotification(
 	round consensus.RoundID,
 	proposing, recovering, prepared bool,
 	preparation consensus.PreferredLedgerPreparation,
 ) error {
+	if recovering && e.prevLedger != nil {
+		if !prepared {
+			if err := e.adaptor.OnLedgerSwitched(e.prevLedger); err != nil {
+				return fmt.Errorf("switch ledger: %w", err)
+			}
+		}
+		e.leaveConsensusLocked()
+		if prepared {
+			e.enqueuePreferredLedgerSwitchedLocked(e.prevLedger, preparation)
+		}
+	}
+
 	// First round after boot has no prior round to measure; seed prevRoundTime
 	// to the idle interval so round-1 convergePercent uses the 15s divisor, not
 	// the 5s floor (else avalanche state escalates ~3x faster than rippled).
@@ -1008,16 +1017,6 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 
 	// Before the mode switch so it runs in every mode (preStartRound parity).
 	e.driveNegativeUNLNewValidatorsLocked()
-
-	// A recovery restart means we just jumped to a different LCL — tell peers
-	// via SWITCHED_LEDGER so their tallies drop our abandoned ledger.
-	if recovering && e.prevLedger != nil {
-		if prepared {
-			e.enqueuePreferredLedgerSwitchedLocked(e.prevLedger, preparation)
-		} else if err := e.adaptor.OnLedgerSwitched(e.prevLedger); err != nil {
-			return fmt.Errorf("switch ledger: %w", err)
-		}
-	}
 
 	// Carry our observed close time across normal round boundaries. A recovery
 	// switch restarts the current round internally and must retain the existing

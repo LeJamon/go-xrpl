@@ -649,6 +649,16 @@ func (a *Adaptor) UpdatePeerLCL(peerID uint64, ledger consensus.LedgerID) {
 	a.peerLCLs[peerID] = ledger
 }
 
+func (a *Adaptor) forgetPeerLCL(ledger consensus.LedgerID) {
+	a.peerLCLsMu.Lock()
+	defer a.peerLCLsMu.Unlock()
+	for peerID, reported := range a.peerLCLs {
+		if reported == ledger {
+			delete(a.peerLCLs, peerID)
+		}
+	}
+}
+
 // PeerReportedLedgers returns a snapshot of all known peer LCL hashes.
 func (a *Adaptor) PeerReportedLedgers() []consensus.LedgerID {
 	a.peerLCLsMu.RLock()

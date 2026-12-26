@@ -328,6 +328,7 @@ func (e *Engine) commitPreparedRecovery(
 		return preferredCommitResult{status: preferredCommitPublished}
 	}
 
+	e.deferPostUnlock++
 	if job.resetRoundState.Load() {
 		e.resetWrongLedgerStateLocked(job.request.id)
 	}
@@ -335,6 +336,7 @@ func (e *Engine) commitPreparedRecovery(
 	// fallible callback after publication, so the engine cannot leave the
 	// service frontier committed while abandoning its consensus parent.
 	e.switchToLedgerStatePreparedLocked(job.request.id, l, prepared)
+	e.deferPostUnlock--
 	pending := e.takePendingPostUnlockLocked()
 	e.mu.Unlock()
 	return preferredCommitResult{status: preferredCommitPublished, pending: pending}
