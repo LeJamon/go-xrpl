@@ -170,8 +170,8 @@ type Peer struct {
 	acceptEndpointsMu   sync.Mutex
 	whenAcceptEndpoints time.Time
 
-	// announced holds the addresses this peer sent us, so they are not sent back.
-	announced livecache
+	// recentEndpoints includes both received and advertised addresses.
+	recentEndpoints livecache
 
 	// Consecutive timer intervals with a large send queue.
 	largeSendQ atomic.Uint32

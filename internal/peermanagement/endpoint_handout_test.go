@@ -2,6 +2,7 @@ package peermanagement
 
 import (
 	"bytes"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -15,13 +16,10 @@ func newHandoutOverlay(t *testing.T, now *time.Time, opts ...Option) *Overlay {
 	t.Helper()
 	opts = append([]Option{
 		WithListenAddr(""),
-		WithVerifyEndpoints(false),
 		func(c *Config) { c.Clock = func() time.Time { return *now } },
 	}, opts...)
 	o, err := New(opts...)
 	require.NoError(t, err)
-	require.NoError(t, o.discovery.Start(t.Context()))
-	t.Cleanup(o.discovery.Stop)
 	return o
 }
 
@@ -81,18 +79,20 @@ func TestSendEndpointsEmptyHandout(t *testing.T) {
 
 func TestEndpointHandoutsOnlyCarryAnnouncedAddresses(t *testing.T) {
 	const (
-		privateFixed = "198.51.100.1:51235"
-		publicFixed  = "198.51.100.2:51235"
-		bootstrap    = "198.51.100.3:51235"
-		dialled      = "198.51.100.4:51235"
-		redirected   = "198.51.100.5:51235"
-		announced    = "198.51.100.6:51235"
+		privateFixed = "65.0.0.1:51235"
+		publicFixed  = "65.0.0.2:51235"
+		bootstrap    = "65.0.0.3:51235"
+		dialled      = "65.0.0.4:51235"
+		redirected   = "65.0.0.5:51235"
+		announced    = "65.0.0.6:51235"
 	)
 	now := time.Unix(10_000, 0)
 	o := newHandoutOverlay(t, &now, WithFixedPeers(privateFixed, publicFixed), WithBootstrapPeers(bootstrap))
+	require.NoError(t, o.discovery.Start(t.Context()))
+	t.Cleanup(o.discovery.Stop)
 	o.discovery.MarkConnected(dialled, PeerID(9))
 	o.ingestRedirectEndpoints([]string{redirected}, PeerID(9))
-	fixedPeer := addHandoutPeer(t, o, 1, "198.51.100.2")
+	fixedPeer := addHandoutPeer(t, o, 1, "65.0.0.2")
 	recipient := addHandoutPeer(t, o, 2, "203.0.113.1")
 
 	o.sendEndpoints()
@@ -111,7 +111,7 @@ func TestEndpointHandoutsOnlyCarryAnnouncedAddresses(t *testing.T) {
 }
 
 func TestEndpointHandoutsExpire(t *testing.T) {
-	const address = "198.51.100.6:51235"
+	const address = "65.0.0.6:51235"
 	type mention struct {
 		at   time.Duration
 		hops uint32
@@ -150,12 +150,12 @@ func TestEndpointHandoutsExpire(t *testing.T) {
 }
 
 func TestSendEndpointsSkipsWhatTheRecipientKnows(t *testing.T) {
-	const address = "198.51.100.6:51235"
+	const address = "65.0.0.6:51235"
 	now := time.Unix(10_000, 0)
 	o := newHandoutOverlay(t, &now)
 	sender := addHandoutPeer(t, o, 1, "203.0.113.1")
 	farther := addHandoutPeer(t, o, 2, "203.0.113.2")
-	owner := NewPeer(3, Endpoint{Host: "::ffff:198.51.100.6", Port: 40000}, true, o.identity, o.events)
+	owner := NewPeer(3, Endpoint{Host: "::ffff:65.0.0.6", Port: 40000}, true, o.identity, o.events)
 	owner.setState(PeerStateConnected)
 	o.peers[owner.ID()] = owner
 	other := addHandoutPeer(t, o, 4, "203.0.113.4")
@@ -177,13 +177,80 @@ func TestSendEndpointsCarriesOneAddressPerHost(t *testing.T) {
 	sender := addHandoutPeer(t, o, 1, "203.0.113.1")
 	recipient := addHandoutPeer(t, o, 2, "203.0.113.2")
 	announceEndpoints(t, o, sender,
-		message.Endpointv2{Endpoint: "198.51.100.6:51235", Hops: 1},
-		message.Endpointv2{Endpoint: "198.51.100.6:51236", Hops: 1},
-		message.Endpointv2{Endpoint: "198.51.100.7:51235", Hops: 1},
+		message.Endpointv2{Endpoint: "65.0.0.6:51235", Hops: 1},
+		message.Endpointv2{Endpoint: "65.0.0.6:51236", Hops: 1},
+		message.Endpointv2{Endpoint: "65.0.0.7:51235", Hops: 1},
 	)
 
 	o.sendEndpoints()
 	assert.Len(t, queuedEndpoints(t, recipient), 2)
+}
+
+func TestEndpointHandoutsRotateAcrossPeers(t *testing.T) {
+	now := time.Unix(10_000, 0)
+	o := newHandoutOverlay(t, &now)
+	first := addHandoutPeer(t, o, 1, "203.0.113.1")
+	second := addHandoutPeer(t, o, 2, "203.0.113.2")
+	for i := 1; i <= 24; i++ {
+		o.discovery.addAnnounced(fmt.Sprintf("65.0.0.%d:51235", i), 2, 0)
+	}
+
+	o.sendEndpoints()
+
+	a := queuedEndpoints(t, first)
+	b := queuedEndpoints(t, second)
+	require.Len(t, a, 12)
+	require.Len(t, b, 12)
+	for address := range a {
+		assert.NotContains(t, b, address)
+	}
+}
+
+func TestEndpointHandoutsCycleThroughHopCounts(t *testing.T) {
+	now := time.Unix(10_000, 0)
+	o := newHandoutOverlay(t, &now, WithListenAddr(":51235"))
+	recipient := addHandoutPeer(t, o, 1, "203.0.113.1")
+	for i := 1; i <= 12; i++ {
+		o.discovery.addAnnounced(fmt.Sprintf("65.0.0.%d:51235", i), 1, 0)
+		o.discovery.addAnnounced(fmt.Sprintf("65.0.1.%d:51235", i), 6, 0)
+	}
+
+	o.sendEndpoints()
+
+	entries := readEndpointHandout(t, recipient)
+	require.Len(t, entries, 12)
+	assert.Equal(t, message.Endpointv2{Endpoint: "[::]:51235"}, entries[0])
+	for i, entry := range entries[1:] {
+		assert.Equal(t, []uint32{1, 6}[i%2], entry.Hops)
+	}
+
+	redirects := o.collectRedirectEndpoints(nil)
+	require.Len(t, redirects, 10)
+	for i, addr := range redirects {
+		assert.Contains(t, addr, fmt.Sprintf("65.0.%d.", i%2))
+	}
+}
+
+func TestEndpointHandoutsRememberSentAddresses(t *testing.T) {
+	const address = "65.0.0.6:51235"
+	now := time.Unix(10_000, 0)
+	o := newHandoutOverlay(t, &now)
+	recipient := addHandoutPeer(t, o, 1, "203.0.113.1")
+
+	o.discovery.addAnnounced(address, 3, 0)
+	o.sendEndpoints()
+	assert.Equal(t, map[string]uint32{address: 3}, queuedEndpoints(t, recipient))
+	o.sendEndpoints()
+	assert.Empty(t, queuedEndpoints(t, recipient))
+	assert.Equal(t, []string{address}, o.collectRedirectEndpoints(nil))
+
+	o.discovery.addAnnounced(address, 2, 0)
+	o.sendEndpoints()
+	assert.Equal(t, map[string]uint32{address: 2}, queuedEndpoints(t, recipient))
+	now = now.Add(30 * time.Second)
+	o.discovery.addAnnounced(address, 2, 0)
+	o.sendEndpoints()
+	assert.Equal(t, map[string]uint32{address: 2}, queuedEndpoints(t, recipient))
 }
 
 func TestSendEndpointsAnnouncesOurListeningPort(t *testing.T) {
@@ -194,7 +261,7 @@ func TestSendEndpointsAnnouncesOurListeningPort(t *testing.T) {
 		want map[string]uint32
 	}{
 		{"accepts inbound", []Option{WithListenAddr(listen)}, map[string]uint32{"[::]:51234": 0}},
-		{"public IP configured", []Option{WithListenAddr(listen), WithPublicIP(net.ParseIP("198.51.100.9"))}, map[string]uint32{"[::]:51234": 0}},
+		{"public IP configured", []Option{WithListenAddr(listen), WithPublicIP(net.ParseIP("65.0.0.9"))}, map[string]uint32{"[::]:51234": 0}},
 		{"private", []Option{WithListenAddr(listen), WithPrivateMode(true)}, map[string]uint32{}},
 		{"no inbound slots", []Option{WithListenAddr(listen), WithMaxInbound(0)}, map[string]uint32{}},
 		{"no peer port", nil, map[string]uint32{}},
@@ -216,11 +283,11 @@ func TestAnnouncedPortIsStoredWithTheSocketAddress(t *testing.T) {
 	sender.sendEndpoints()
 
 	receiver := newHandoutOverlay(t, &now)
-	from := addHandoutPeer(t, receiver, 1, "198.51.100.9")
+	from := addHandoutPeer(t, receiver, 1, "65.0.0.9")
 	for address, hops := range queuedEndpoints(t, link) {
 		announceEndpoints(t, receiver, from, message.Endpointv2{Endpoint: address, Hops: hops})
 	}
 
-	assert.Equal(t, []string{"198.51.100.9:51234"}, receiver.collectRedirectEndpoints(nil))
+	assert.Equal(t, []string{"65.0.0.9:51234"}, receiver.collectRedirectEndpoints(nil))
 	assert.Zero(t, from.BadDataCount())
 }

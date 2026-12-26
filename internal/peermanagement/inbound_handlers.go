@@ -692,7 +692,7 @@ func (o *Overlay) handleEndpointsMessage(evt Event) {
 	}
 
 	now := o.discovery.now()
-	peer.announced.expire(now)
+	peer.recentEndpoints.expire(now)
 	neighborSeen := false
 	seen := make(map[string]struct{}, len(accepted))
 	for _, e := range accepted {
@@ -717,7 +717,7 @@ func (o *Overlay) handleEndpointsMessage(evt Event) {
 			continue
 		}
 		seen[address] = struct{}{}
-		peer.announced.insert(address, e.hops+1, now)
+		peer.recentEndpoints.insert(address, e.hops+1, now)
 		if e.hops == 0 && peer.Inbound() && !o.checkPeerListeningPort(peer, address) {
 			continue
 		}

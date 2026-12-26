@@ -9,8 +9,11 @@
 package peermanagement
 
 import (
+	"container/list"
 	"log/slog"
+	"math/rand/v2"
 	"net"
+	"net/netip"
 	"strconv"
 	"time"
 
@@ -25,67 +28,109 @@ import (
 // gossip.
 const endpointsBroadcastInterval = 151 * time.Second
 
-// endpointsBroadcastMaxEntries caps a single outbound frame's
-// endpoints_v2 length. Matches the inbound bound rippled enforces at
-// PeerImp.cpp:1206 (1024) but with a tighter ceiling — we don't need
-// to push that many in a single message and a smaller cap protects
-// recipients from doing 1024 IP parses on a single packet.
-const endpointsBroadcastMaxEntries = 32
+const endpointsBroadcastMaxEntries = 2 * maxGossipHops
 
-// sendEndpoints emits a TMEndpoints frame to every connected peer.
-// Each peer receives a fresh per-peer endpoint set so the recipient
-// list never includes the recipient itself (rippled's
-// PeerImp::sendEndpoints does the same — the iterator at
-// OverlayImpl.cpp:1362 walks the per-slot handout from
-// buildEndpointsForPeers, which excludes the slot's own address).
-//
-// We synthesize the handout from two sources:
-//   - hops=0 self-entry: our listening port, when we accept inbound peers.
-//   - hops≥1 peers: addresses heard in TMEndpoints within livecacheTTL.
-//
-// Per-peer caps + recipient exclusion are applied before encoding so
-// each Send carries only the bytes that peer can actually use.
-func (o *Overlay) sendEndpoints() {
-	hopsGreaterEntries := o.discovery.liveEndpoints()
-	now := o.discovery.now()
+type endpointCandidate struct {
+	host  netip.Addr
+	entry message.Endpointv2
+}
 
-	selfEntry, hasSelf := o.localEndpointForGossip()
+type endpointHandout struct {
+	hosts   map[netip.Addr]struct{}
+	recent  *livecache
+	entries []message.Endpointv2
+}
 
-	o.peersMu.RLock()
-	defer o.peersMu.RUnlock()
+func newEndpointHandout(recipient netip.Addr, recent *livecache) endpointHandout {
+	return endpointHandout{
+		hosts:  map[netip.Addr]struct{}{recipient.Unmap(): {}},
+		recent: recent,
+	}
+}
 
-	for id, peer := range o.peers {
-		if peer.State() != PeerStateConnected {
+func (h *endpointHandout) takeOne(bucket *list.List, now time.Time) bool {
+	for item := bucket.Front(); item != nil; item = item.Next() {
+		candidate := item.Value.(endpointCandidate)
+		if _, seen := h.hosts[candidate.host]; seen {
 			continue
 		}
+		e := candidate.entry
+		if h.recent != nil && !h.recent.markSent(e.Endpoint, e.Hops, now) {
+			continue
+		}
+		h.hosts[candidate.host] = struct{}{}
+		h.entries = append(h.entries, e)
+		bucket.MoveToBack(item)
+		return true
+	}
+	return false
+}
 
-		// One address per IP, and never the recipient's own.
-		hosts := map[string]struct{}{connectAttemptHost(peer.Endpoint().String()): {}}
-		eps := make([]message.Endpointv2, 0, 1+len(hopsGreaterEntries))
+// Each recipient gets one eligible address per hop count per round.
+// Rotating only successful handouts leaves skipped addresses first for the next peer.
+func (d *Discovery) distributeEndpoints(targets []endpointHandout, limit int) {
+	entries := d.liveEndpoints()
+	// #nosec G404 -- Randomize addresses within each hop count.
+	rand.Shuffle(len(entries), func(i, j int) { entries[i], entries[j] = entries[j], entries[i] })
+	var buckets [maxGossipHops + 1]list.List
+	for _, e := range entries {
+		addr, err := netip.ParseAddrPort(e.Endpoint)
+		if err != nil || e.Hops == 0 || e.Hops > maxGossipHops {
+			continue
+		}
+		buckets[e.Hops].PushBack(endpointCandidate{host: addr.Addr().Unmap(), entry: e})
+	}
+
+	now := d.now()
+	for i := range targets {
+		if recent := targets[i].recent; recent != nil {
+			recent.expire(now)
+		}
+	}
+	for {
+		progress := false
+		for i := range buckets {
+			for j := range targets {
+				target := &targets[j]
+				if len(target.entries) < limit && target.takeOne(&buckets[i], now) {
+					progress = true
+				}
+			}
+		}
+		if !progress {
+			return
+		}
+	}
+}
+
+func (o *Overlay) sendEndpoints() {
+	peers := o.connectedPeers()
+	if len(peers) == 0 {
+		return
+	}
+	// #nosec G404 -- Vary which peer receives the first address.
+	rand.Shuffle(len(peers), func(i, j int) { peers[i], peers[j] = peers[j], peers[i] })
+	self, hasSelf := o.localEndpointForGossip()
+	targets := make([]endpointHandout, len(peers))
+	for i, p := range peers {
+		host, _ := netip.ParseAddr(p.peer.Endpoint().Host)
+		targets[i] = newEndpointHandout(host, &p.peer.recentEndpoints)
 		if hasSelf {
-			eps = append(eps, selfEntry)
+			targets[i].entries = append(targets[i].entries, self)
 		}
-		for _, e := range hopsGreaterEntries {
-			host := connectAttemptHost(e.Endpoint)
-			if _, exists := hosts[host]; exists || peer.announced.heard(e.Endpoint, e.Hops, now) {
-				continue
-			}
-			hosts[host] = struct{}{}
-			eps = append(eps, e)
-			if len(eps) >= endpointsBroadcastMaxEntries {
-				break
-			}
-		}
+	}
+	o.discovery.distributeEndpoints(targets, endpointsBroadcastMaxEntries)
 
-		frame, err := buildEndpointsFrame(eps)
+	for i, p := range peers {
+		frame, err := buildEndpointsFrame(targets[i].entries)
 		if err != nil {
 			slog.Debug("sendEndpoints frame build failed",
-				"t", "Overlay", "peer", id, "err", err)
+				"t", "Overlay", "peer", p.id, "err", err)
 			continue
 		}
-		if err := peer.Send(frame); err != nil {
+		if err := p.peer.Send(frame); err != nil {
 			slog.Debug("sendEndpoints send failed",
-				"t", "Overlay", "peer", id, "err", err)
+				"t", "Overlay", "peer", p.id, "err", err)
 		}
 	}
 }
