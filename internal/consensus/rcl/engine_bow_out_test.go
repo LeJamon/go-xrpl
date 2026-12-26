@@ -130,6 +130,24 @@ func TestEngine_ProposerBowsOutWhenItSwitchesLedger(t *testing.T) {
 	}
 }
 
+func TestEngine_PeerStatusAloneDoesNotWithdrawProposal(t *testing.T) {
+	base := newMockAdaptor()
+	engine := startClosedRound(t, base, base, nil)
+	position := engine.state.OurPosition
+	require.NotNil(t, position)
+	target := chainLedger(105, 105, 104)
+	base.ledgers[target.ID()] = target
+	base.peerLCLs = []consensus.LedgerID{target.ID(), target.ID()}
+
+	result, err := engine.TrySwitchToLedger(target.ID())
+	require.NoError(t, err)
+	require.Equal(t, consensus.LedgerSwitchIrrelevant, result)
+	engine.TimerEntry()
+	require.Equal(t, consensus.ModeProposing, engine.Mode())
+	require.Same(t, position, engine.state.OurPosition)
+	require.Empty(t, base.bowOuts())
+}
+
 func TestEngine_RejectedSwitchKeepsProposing(t *testing.T) {
 	base := newMockAdaptor()
 	adaptor := &switchedLedgerErrorAdaptor{mockAdaptor: base, err: errors.New("switch failed")}

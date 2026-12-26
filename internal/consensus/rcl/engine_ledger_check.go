@@ -485,10 +485,8 @@ func (e *Engine) demoteForLedgerChange() {
 	}
 }
 
-// getNetworkLedger returns the network-preferred prevLedger. Trusted
-// validations decide first. Without a validation preference, every connected
-// peer's reported LCL is counted independently, with the larger ledger ID
-// breaking equal-count ties.
+// Peer status can guide recovery, but only trusted validations can displace
+// a live proposal through ledger preference.
 func (e *Engine) getNetworkLedger() consensus.LedgerID {
 	if e.prevLedger == nil {
 		return consensus.LedgerID{}
@@ -500,6 +498,9 @@ func (e *Engine) getNetworkLedger() consensus.LedgerID {
 
 	if id, ok := e.validationPreferredLocked(); ok {
 		return id
+	}
+	if e.phase == consensus.PhaseEstablish && e.mode == consensus.ModeProposing {
+		return ourID
 	}
 
 	counts := map[consensus.LedgerID]uint32{ourID: 0}
