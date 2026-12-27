@@ -13,6 +13,7 @@ func TestFreshNonStandaloneValidatedFrontierAdvancesAtQuorum(t *testing.T) {
 	a := New(Config{LedgerService: svc})
 
 	require.Equal(t, consensus.LedgerID{}, a.GetValidatedLedgerHash())
+	require.Zero(t, a.GetValidatedLedgerIndex())
 
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
@@ -23,4 +24,5 @@ func TestFreshNonStandaloneValidatedFrontierAdvancesAtQuorum(t *testing.T) {
 	require.Equal(t, closed.Sequence(), svc.GetValidatedLedgerIndex())
 	require.Equal(t, closed.Hash(), validated.Hash())
 	require.Equal(t, consensus.LedgerID(closed.Hash()), a.GetValidatedLedgerHash())
+	require.Equal(t, closed.Sequence(), a.GetValidatedLedgerIndex())
 }

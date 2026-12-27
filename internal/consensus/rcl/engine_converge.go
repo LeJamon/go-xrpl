@@ -106,16 +106,7 @@ func (e *Engine) pruneStaleProposalsLocked() {
 // drift further past validated (#451). Clears once the round exceeds
 // LedgerMaxConsensus or peers catch up. Caller must hold e.mu.
 func (e *Engine) shouldPause(roundTime time.Duration) bool {
-	if e.prevLedger == nil {
-		return false
-	}
-	// Early-out: not a validator, no validation history, nothing ahead, or
-	// past the hard timeout. Skipping with no prior validation lets bootstrap
-	// rounds run — pause guards ongoing drift, not startup.
-	if !e.adaptor.IsValidator() {
-		return false
-	}
-	if e.ourLastValidatedSeq == 0 {
+	if e.prevLedger == nil || !e.adaptor.IsValidator() {
 		return false
 	}
 	if e.timing.LedgerMaxConsensus > 0 && roundTime > e.timing.LedgerMaxConsensus {
@@ -124,13 +115,10 @@ func (e *Engine) shouldPause(roundTime time.Duration) bool {
 
 	prevSeq := e.prevLedger.Seq()
 	validatedSeq := e.validatedSeqLocked()
-	if validatedSeq >= prevSeq {
+	if validatedSeq == 0 || validatedSeq >= prevSeq {
 		return false
 	}
 	ahead := prevSeq - validatedSeq
-	if ahead == 0 {
-		return false
-	}
 
 	trusted, quorum := e.adaptor.GetTrustedValidatorsAndQuorum()
 	totalValidators := len(trusted)
@@ -175,9 +163,13 @@ func (e *Engine) shouldPause(roundTime time.Duration) bool {
 	return false
 }
 
-// validatedSeqLocked returns the most-recently fully-validated seq (0 if
-// none), from the adaptor's validated hash+ledger. Caller must hold e.mu.
+// validatedSeqLocked returns the installed validated ledger sequence, or zero
+// before the first fully validated ledger. Caller must hold e.mu.
 func (e *Engine) validatedSeqLocked() uint32 {
+	// The history cache can miss even while the validated ledger is installed.
+	if source, ok := e.adaptor.(interface{ GetValidatedLedgerIndex() uint32 }); ok {
+		return source.GetValidatedLedgerIndex()
+	}
 	vh := e.adaptor.GetValidatedLedgerHash()
 	if vh == (consensus.LedgerID{}) {
 		return 0

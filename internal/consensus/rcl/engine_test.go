@@ -4289,9 +4289,6 @@ func TestShouldPause_AheadAndLaggards(t *testing.T) {
 	engine.StartRound(round, true)
 
 	engine.mu.Lock()
-	// Mark this node as having previously emitted a validation so the
-	// bootstrap early-out in shouldPause doesn't fire.
-	engine.ourLastValidatedSeq = 9
 	// Anchor our prev at seq=12 (ahead of validated tip by 3) and put
 	// the engine in establish to mirror the phaseEstablish entry state.
 	engine.prevLedger = &mockLedger{id: consensus.LedgerID{0x0c}, seq: 12, closeTime: time.Now()}
@@ -4311,11 +4308,7 @@ func TestShouldPause_AheadAndLaggards(t *testing.T) {
 	}
 }
 
-// TestShouldPause_BootstrapEarlyOut pins the early-out at
-// Consensus.h:1269-1276: shouldPause MUST return false before the node
-// has ever fully validated a ledger. Without this guard a fresh
-// validator could pause itself out of the very first round and never
-// emit anything — the network would never reach consensus.
+// A validator with no fully validated ledger can start its first round.
 func TestShouldPause_BootstrapEarlyOut(t *testing.T) {
 	adaptor := newMockAdaptor()
 	adaptor.validator = true
@@ -4334,16 +4327,12 @@ func TestShouldPause_BootstrapEarlyOut(t *testing.T) {
 	engine.StartRound(round, true)
 
 	engine.mu.Lock()
-	// ourLastValidatedSeq stays at zero (no prior validation) — the
-	// bootstrap gate must short-circuit shouldPause to false even when
-	// the trivial ahead/validator conditions would otherwise match.
-	engine.ourLastValidatedSeq = 0
 	engine.prevLedger = &mockLedger{id: consensus.LedgerID{0x05}, seq: 5, closeTime: time.Now()}
 	paused := engine.shouldPause(0)
 	engine.mu.Unlock()
 
 	if paused {
-		t.Fatalf("shouldPause must return false before any prior validation (bootstrap); a fresh node never pauses out of round 1")
+		t.Fatal("shouldPause must return false without a fully validated ledger")
 	}
 }
 
