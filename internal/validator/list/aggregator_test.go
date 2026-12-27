@@ -681,6 +681,78 @@ func TestAggregator_PendingListSkipsMalformedValidatorEntry(t *testing.T) {
 	require.Equal(t, [][33]byte{validator}, masters)
 }
 
+func TestAggregator_ApplyCollection_MalformedEntriesAndPendingManifests(t *testing.T) {
+	pub := newPublisher(t, 0x01, 0x02)
+	current := derivedValidatorKey(0x10)
+	listed := newPublisher(t, 0x20, 0x21)
+	ignored := newPublisher(t, 0x22, 0x23)
+	now := fixedClock()()
+	cache := manifest.NewCache()
+	agg, err := list.New(list.Config{
+		PublisherKeys:      []list.PublisherKey{list.PublisherKey(pub.masterPub)},
+		Threshold:          1,
+		ValidatorManifests: cache,
+		PublisherManifests: manifest.NewCache(),
+		Clock:              func() time.Time { return now },
+	})
+	require.NoError(t, err)
+
+	blob1, sig1 := pub.signJSON(t, map[string]any{
+		"sequence":   1,
+		"expiration": now.Add(24*time.Hour).Unix() - protocol.RippleEpochUnix,
+		"validators": []any{nil, map[string]any{"validation_public_key": hex.EncodeToString(current[:])}},
+	})
+	blob2, sig2 := pub.signJSON(t, map[string]any{
+		"sequence":   2,
+		"effective":  now.Add(time.Hour).Unix() - protocol.RippleEpochUnix,
+		"expiration": now.Add(48*time.Hour).Unix() - protocol.RippleEpochUnix,
+		"validators": []any{
+			map[string]any{"validation_public_key": "zz", "manifest": string(listed.manifestB64)},
+			map[string]any{"validation_public_key": nil, "manifest": string(ignored.manifestB64)},
+			map[string]any{"validation_public_key": hex.EncodeToString(listed.masterPub[:])},
+			map[string]any{"validation_public_key": hex.EncodeToString(ignored.masterPub[:])},
+		},
+	})
+	dispositions, key, seq := agg.ApplyCollection(&message.ValidatorListCollection{
+		Version:  2,
+		Manifest: pub.manifestB64,
+		Blobs: []message.ValidatorBlobInfo{
+			{Blob: blob1, Signature: sig1},
+			{Blob: blob2, Signature: sig2},
+		},
+	}, "test://")
+	require.Equal(t, []list.Disposition{list.Accepted, list.Pending}, dispositions)
+	require.Equal(t, list.PublisherKey(pub.masterPub), key)
+	require.Equal(t, uint32(2), seq)
+	_, trusted := agg.TrustedValidators()
+	require.Equal(t, [][33]byte{current}, trusted)
+	_, ok := cache.GetSigningKey(listed.masterPub)
+	require.False(t, ok)
+	_, ok = cache.GetSigningKey(ignored.masterPub)
+	require.False(t, ok)
+	publisher := hex.EncodeToString(pub.masterPub[:])
+	wire, ok := agg.AvailableList(publisher, 2)
+	require.True(t, ok)
+	want := []map[string]any{
+		{"blob": string(blob1), "signature": string(sig1)},
+		{"blob": string(blob2), "signature": string(sig2)},
+	}
+	require.Equal(t, want, wire["blobs_v2"])
+
+	now = now.Add(time.Hour)
+	agg.Tick()
+	_, trusted = agg.TrustedValidators()
+	require.ElementsMatch(t, [][33]byte{listed.masterPub, ignored.masterPub}, trusted)
+	signingKey, ok := cache.GetSigningKey(listed.masterPub)
+	require.True(t, ok)
+	require.Equal(t, listed.ephPub, signingKey)
+	_, ok = cache.GetSigningKey(ignored.masterPub)
+	require.False(t, ok)
+	wire, ok = agg.AvailableList(publisher, 2)
+	require.True(t, ok)
+	require.Equal(t, want[1:], wire["blobs_v2"])
+}
+
 func TestAggregator_ApplyCollection_AcceptedAndStale(t *testing.T) {
 	pub := newPublisher(t, 0x01, 0x02)
 	v1 := derivedValidatorKey(0x10)
