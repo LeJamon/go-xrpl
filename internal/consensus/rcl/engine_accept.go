@@ -590,7 +590,13 @@ func (e *Engine) needsProposalLocked(now time.Time) bool {
 		if e.ourTxSet != nil && e.ourTxSet.ID() != e.state.OurPosition.TxSet {
 			return true
 		}
-		return now.Sub(e.state.OurPosition.Timestamp) >= e.timing.ProposeInterval
+		last := e.state.OurPosition.Timestamp
+		interval := e.timing.ProposeInterval
+		// Simulations can configure intervals finer than the network clock.
+		if interval%time.Second != 0 {
+			return now.Sub(last) >= interval
+		}
+		return last.Unix() <= now.Add(-interval).Unix()
 	}
 	return false
 }
