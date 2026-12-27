@@ -41,7 +41,12 @@ type successorOptions struct {
 	retrySalt          *[32]byte
 	anyDisputes        bool
 	feeLevels          []txq.FeeLevel
+	roundTime          time.Duration
 	check              func(*Service) error
+}
+
+func (o successorOptions) timeLeap() bool {
+	return o.preferred || o.allowReplayFault || o.roundTime.Truncate(time.Millisecond) > slowConsensusThreshold
 }
 
 type preferredRelay struct {
@@ -86,8 +91,7 @@ type PreparedPreferredLedger struct {
 	locals     []openledger.PendingTx
 	unfinished *speculativeSuccessor
 
-	networkID     uint32
-	lastRoundSlow bool
+	networkID uint32
 
 	openView     *openledger.OpenLedger
 	queue        *txq.TxQ
@@ -314,7 +318,6 @@ func (s *Service) prepareSuccessorOnce(ctx context.Context, parent *ledger.Ledge
 	p.captureFrontierLocked()
 	p.unfinished = s.speculativeSuccessor
 	p.networkID = s.config.NetworkID
-	p.lastRoundSlow = options.preferred || options.allowReplayFault || s.lastConsensusRoundTime > slowConsensusThreshold
 	p.relayFn = s.txRelay
 	p.provisionalReplace = s.networkLedgerState == networkLedgerFastLoadProvisional &&
 		parent.Sequence() == s.closedLedger.Sequence() && parent.Hash() != s.closedLedger.Hash()
@@ -961,7 +964,7 @@ func (p *PreparedPreferredLedger) processClosedLedger() {
 	p.queue.ProcessClosedLedger(&closedLedgerCtx{
 		ledger: p.parent, baseFee: baseFee, reserveBase: reserveBase, reserveIncrement: reserveIncrement,
 		feeLevels: p.options.feeLevels,
-	}, p.lastRoundSlow)
+	}, p.options.timeLeap())
 	p.options.feeLevels = nil
 	p.timings.feeLevels += time.Since(started)
 }

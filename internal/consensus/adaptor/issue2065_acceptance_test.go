@@ -46,6 +46,7 @@ func (a *issue2065EmptyPoolAdaptor) BuildLedger(
 	closeTime time.Time,
 	closeTimeCorrect bool,
 	disputedTxs [][]byte,
+	roundTime time.Duration,
 ) (consensus.Ledger, error) {
 	// Keep the agreed set empty while supplying one disputed transaction to
 	// the real adaptor callback. This exercises successor replay without
@@ -53,7 +54,7 @@ func (a *issue2065EmptyPoolAdaptor) BuildLedger(
 	if len(a.successorBlob) != 0 {
 		disputedTxs = [][]byte{a.successorBlob}
 	}
-	return a.Adaptor.BuildLedger(ctx, parent, txSet, closeTime, closeTimeCorrect, disputedTxs)
+	return a.Adaptor.BuildLedger(ctx, parent, txSet, closeTime, closeTimeCorrect, disputedTxs, roundTime)
 }
 
 func (a *issue2065EmptyPoolAdaptor) SignValidation(validation *consensus.Validation) error {

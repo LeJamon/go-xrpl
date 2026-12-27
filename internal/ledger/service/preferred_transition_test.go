@@ -9,6 +9,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSuccessorTimeLeap(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		options successorOptions
+		want    bool
+	}{
+		{"no round time", successorOptions{}, false},
+		{"at threshold", successorOptions{roundTime: 5 * time.Second}, false},
+		{"fractional millisecond", successorOptions{roundTime: 5*time.Second + 999*time.Microsecond}, false},
+		{"first slow millisecond", successorOptions{roundTime: 5001 * time.Millisecond}, true},
+		{"preferred ledger", successorOptions{preferred: true}, true},
+		{"replay repair", successorOptions{allowReplayFault: true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, tc.options.timeLeap())
+		})
+	}
+}
+
 func TestPreparedPreferredLedgerFinishCallbackCanStopService(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.PersistenceMemory = &relayTestMemory{limit: 256 << 20}

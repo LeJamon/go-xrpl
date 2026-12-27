@@ -382,7 +382,7 @@ func (s *Service) fixMismatchLocked(adopted *ledger.Ledger, ancestors []ancestor
 // replay completes asynchronously; ingress waits for that replay outside the
 // publication gate, while later consensus acceptances can advance the frontier.
 func (s *Service) AcceptConsensusResult(ctx context.Context, parent *ledger.Ledger, txBlobs, disputedBlobs [][]byte, closeTime time.Time, closeTimeCorrect bool) (uint32, error) {
-	closed, err := s.acceptConsensusResult(ctx, parent, txBlobs, disputedBlobs, closeTime, closeTimeCorrect, nil)
+	closed, err := s.acceptConsensusResult(ctx, parent, txBlobs, disputedBlobs, closeTime, closeTimeCorrect, 0, nil)
 	if err != nil {
 		return 0, err
 	}

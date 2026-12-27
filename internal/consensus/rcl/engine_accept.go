@@ -127,11 +127,6 @@ func (e *Engine) acceptLedger(result consensus.Result) {
 		}
 	}
 
-	// prevRoundTime must exclude LCL build time (rippled ConsensusParms.h:
-	// "Does not include the time to build the LCL"); capture both durations
-	// before the off-lock apply so the converge-percent divisor and abandon
-	// clamp track convergence, not the apply.
-	roundTime := e.now().Sub(e.roundStartTime)
 	roundDuration := e.now().Sub(e.state.StartTime)
 	// disputedNoTxs returns detached blobs; work keeps that snapshot while
 	// the ledger is built after e.mu is released.
@@ -156,7 +151,7 @@ func (e *Engine) acceptLedger(result consensus.Result) {
 		closeTimeCorrect: closeTimeCorrect,
 		resolution:       resolution,
 		disputedNoTxs:    disputedNoTxs,
-		roundTime:        roundTime,
+		roundTime:        e.currentRoundTime,
 		roundDuration:    roundDuration,
 	}
 	e.buildInProgress = true
@@ -204,6 +199,7 @@ func (e *Engine) buildAcceptedLedger(work ledgerAcceptWork) (consensus.Ledger, e
 		work.closeTime,
 		work.closeTimeCorrect,
 		work.disputedNoTxs,
+		work.roundTime,
 	)
 	if err != nil {
 		return nil, err
