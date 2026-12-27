@@ -31,12 +31,17 @@ type amendmentVoteController interface {
 }
 
 func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
-	var request struct {
-		Feature requestField[string] `json:"feature"`
-		Vetoed  jsonCppBoolField     `json:"vetoed"`
+	fields, rpcErr := rawJSONFields(params)
+	if rpcErr != nil || fields == nil {
+		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 	}
-	if rpcErr := decodeRequestObject(params, &request); rpcErr != nil {
+	if rpcErr := validateJsonCppIntegerRange(params); rpcErr != nil {
 		return nil, rpcErr
+	}
+	rawFeature, hasFeature := fields["feature"]
+	feature, isString := rawJSONString(rawFeature)
+	if hasFeature && !isString {
+		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 	}
 
 	enabledSet, majorities := m.getAmendmentState(ctx.Services)
@@ -51,7 +56,7 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 	}
 	isAdmin := ctx.Role.IsAdmin()
 
-	if !request.Feature.present {
+	if !hasFeature {
 		features := make(map[string]any)
 		for _, id := range listedFeatureIDs(enabledSet, majorities, tbl) {
 			info := buildFeatureInfo(id, enabledSet, tbl, lastVote, isAdmin)
@@ -65,17 +70,18 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 		}, nil
 	}
 
-	id, ok := resolveFeatureID(request.Feature.value, tbl)
+	id, ok := resolveFeatureID(feature, tbl)
 	if !ok {
 		return nil, rpcerrors.RpcErrorBadFeature(badFeatureMessage)
 	}
 
 	// Admin vote mutation (rippled AmendmentTableImpl::veto / unVeto).
-	if request.Vetoed.present {
+	if raw, present := fields["vetoed"]; present {
 		if !isAdmin {
 			return nil, rpcerrors.RpcErrorNoPermission("feature")
 		}
-		if !request.Vetoed.isBool {
+		vetoed, isBool := rawJSONBool(raw)
+		if !isBool {
 			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 		}
 		if ctrl == nil || tbl == nil {
@@ -83,7 +89,7 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 		}
 		listed := featureListed(id, enabledSet, majorities, tbl)
 		vote := featureVote(id, tbl)
-		if request.Vetoed.value {
+		if vetoed {
 			if knownFeature(id) == nil {
 				tbl.AddEntry(id, "")
 			}

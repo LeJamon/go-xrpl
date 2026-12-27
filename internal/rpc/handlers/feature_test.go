@@ -13,6 +13,44 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
 
+func TestFeatureParameterCase(t *testing.T) {
+	for _, version := range []int{1, 2, 3} {
+		controller := &voteRecordingController{table: amendment.NewTable()}
+		ctx := &types.RpcContext{
+			Context: t.Context(), Role: types.RoleGuest, ApiVersion: version,
+			Services: types.NewTestServiceGraph(&types.ServiceContainer{Ledger: controller}),
+		}
+		method := &FeatureMethod{}
+		query := func(params string) map[string]any {
+			t.Helper()
+			result, err := method.Handle(ctx, json.RawMessage(params))
+			require.Nil(t, err, params)
+			return result.(map[string]any)
+		}
+		all := query(`{}`)
+		did := featureHex(amendment.FeatureDID)
+		entries := all["features"].(map[string]any)
+		require.Contains(t, entries, did)
+		require.Contains(t, entries, featureHex(amendment.FeatureAMM))
+		for _, params := range []string{`{"Feature":"DID"}`, `{"FEATURE":"did"}`, `{"Feature":1}`} {
+			require.Equal(t, all, query(params), params)
+		}
+		single := map[string]any{did: entries[did]}
+		for _, params := range []string{
+			`{"feature":"DID"}`,
+			`{"feature":"DID","Feature":"AMM"}`,
+			`{"Feature":false,"feature":"DID"}`,
+			`{"feature":"DID","Vetoed":true}`,
+		} {
+			require.Equal(t, single, query(params), params)
+		}
+		_, err := method.Handle(ctx, json.RawMessage(`{"feature":"did","FEATURE":"DID"}`))
+		require.NotNil(t, err)
+		require.Equal(t, rpcerrors.RpcBAD_FEATURE, err.Code)
+		require.Zero(t, controller.persisted)
+	}
+}
+
 func TestBuildFeatureInfo_TableVetoOverride(t *testing.T) {
 	f := amendment.FeatureByName("DID") // supported, DefaultNo
 	if f == nil {
