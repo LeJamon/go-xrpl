@@ -143,8 +143,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handlePostRequest(w, r)
 }
 
-type jsonReal float64
-
 // rpcMethodNotFoundCode is the JSON-RPC error code rippled attaches to malformed
 // batch elements (ServerHandler.cpp:605, method_not_found = -32601). It is
 // distinct from go-xrpl's XRPL-token error model and appears only inside the
