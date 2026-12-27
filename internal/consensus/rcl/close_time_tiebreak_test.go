@@ -150,6 +150,7 @@ func TestUpdateCloseTimePositionProposesDisagreement(t *testing.T) {
 	}
 
 	engine.updateCloseTimePosition()
+	engine.publishPositionLocked()
 
 	if !engine.state.OurPosition.CloseTime.IsZero() {
 		t.Fatalf("close time = %v, want zero disagreement position", engine.state.OurPosition.CloseTime)
