@@ -409,3 +409,50 @@ func marshalToMap(t *testing.T, v any) map[string]any {
 	require.NoError(t, json.Unmarshal(b, &m))
 	return m
 }
+
+func TestFeatureValidatedMajority(t *testing.T) {
+	const closeTime uint32 = 700_000_000
+	did := amendment.FeatureDID
+	id := strings.ToUpper(hex.EncodeToString(did[:]))
+	view := func(majorities ...pseudo.MajorityEntry) *stubAmendmentsView {
+		t.Helper()
+		data, err := pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{Majorities: majorities})
+		require.NoError(t, err)
+		return &stubAmendmentsView{amendmentsData: data}
+	}
+	empty := view()
+	gain := view(pseudo.MajorityEntry{Amendment: did, CloseTime: closeTime})
+	for _, tc := range []struct {
+		name              string
+		validated, closed *stubAmendmentsView
+		want              bool
+	}{
+		{"no validated ledger", nil, gain, false},
+		{"pending gain", empty, gain, false},
+		{"validated gain", gain, gain, true},
+		{"pending loss", gain, empty, true},
+		{"validated loss", empty, empty, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ledger := &mockFeatureLedger{mockLedgerService: newMockLedgerService(), view: tc.validated, closed: tc.closed}
+			method := &handlers.FeatureMethod{}
+			for _, version := range []int{1, 2, 3} {
+				ctx := &types.RpcContext{Context: t.Context(), Role: types.RoleGuest, ApiVersion: version, Services: newTestServices(ledger)}
+				list, rpcErr := method.Handle(ctx, nil)
+				require.Nil(t, rpcErr)
+				entries := list.(map[string]any)["features"].(map[string]any)
+				single, rpcErr := method.Handle(ctx, json.RawMessage(`{"feature":"DID"}`))
+				require.Nil(t, rpcErr)
+				response := single.(map[string]any)
+				require.NotContains(t, response[id], "majority")
+				for _, obj := range []map[string]any{entries[id].(map[string]any), response} {
+					value, present := obj["majority"]
+					require.Equal(t, tc.want, present)
+					if tc.want {
+						require.Equal(t, closeTime, value)
+					}
+				}
+			}
+		})
+	}
+}
