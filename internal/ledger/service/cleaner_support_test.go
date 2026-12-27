@@ -176,15 +176,16 @@ func TestCleanerReacquireTargetRepairsMissingCanonicalProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tipHash := [32]byte{0xAA}
-	tip, err := ledger.NewFromHeader(header.LedgerHeader{
+	h := header.LedgerHeader{
 		LedgerIndex: 10,
-		Hash:        tipHash,
 		ParentHash:  hashes[8],
 		AccountHash: stateRoot,
 		TxHash:      txRoot,
 		Validated:   true,
-	}, backedState, txMap, drops.Fees{})
+	}
+	tipHash := header.CalculateHash(h)
+	h.Hash = tipHash
+	tip, err := ledger.NewFromHeader(h, backedState, txMap, drops.Fees{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,6 +195,8 @@ func TestCleanerReacquireTargetRepairsMissingCanonicalProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	require.NoError(t, svc.Start())
+	t.Cleanup(svc.Stop)
 	svc.mu.Lock()
 	svc.validatedLedger = tip
 	svc.mu.Unlock()
@@ -205,6 +208,28 @@ func TestCleanerReacquireTargetRepairsMissingCanonicalProof(t *testing.T) {
 	if !ok || hash != tipHash || seq != tip.Sequence() {
 		t.Fatalf("CleanerReacquireTarget() = (%x, %d, %t), want (%x, %d, true)", hash, seq, ok, tipHash, tip.Sequence())
 	}
+
+	svc.ledgerEventMu.Lock()
+	svc.ledgerEventHaveFrontier = true
+	svc.ledgerEventFrontierSeq = 1
+	svc.ledgerEventFrontierHash = hashes[0]
+	svc.ledgerEventMu.Unlock()
+	seq, hash = svc.RetryLedgerPublication(t.Context())
+	require.Equal(t, tip.Sequence(), seq)
+	require.Equal(t, tipHash, hash)
+
+	svc.historyComponent.mu.Lock()
+	svc.cachePersistedLedgerLocked(tip)
+	svc.historyComponent.mu.Unlock()
+	h.Validated = false
+	prepared, err := svc.PrepareAcquiredLedger(t.Context(), &h, stateMap, txMap)
+	require.NoError(t, err)
+	defer prepared.Release()
+	require.NoError(t, svc.StorePreparedLedger(t.Context(), prepared))
+	require.Same(t, tip, svc.GetValidatedLedger())
+	seq, hash = svc.RetryLedgerPublication(t.Context())
+	require.Equal(t, uint32(2), seq)
+	require.Equal(t, hashes[1], hash)
 }
 
 func TestCleanerReacquireTargetUsesResolvedTargetBehindLocalAnchor(t *testing.T) {

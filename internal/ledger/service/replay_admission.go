@@ -1149,6 +1149,9 @@ func (s *Service) publishPreparedLedger(ctx context.Context, prepared *PreparedL
 	if err == nil {
 		s.rememberReplayProof(prepared.header, fingerprint,
 			prepared.stateMap.IsBacked() && prepared.txMap.IsBacked() && s.hasDurableFamily())
+		if mode == preparedAcquisitionHistory {
+			s.publishHeldLedgers(ctx)
+		}
 	}
 	prepared.finishConsume(err == nil)
 	published = err == nil

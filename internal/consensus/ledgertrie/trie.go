@@ -309,9 +309,9 @@ func (t *Trie) BranchSupport(l Ledger) uint32 {
 // GetPreferred returns the preferred ledger's tip, or false when the
 // trie is empty. largestIssued seeds uncommitted support from earlier
 // sequences so ancient validations cannot retroactively swing preference.
-func (t *Trie) GetPreferred(largestIssued uint32) (SpanTip, bool) {
+func (t *Trie) GetPreferred(largestIssued uint32) (consensus.PreferredLedger, bool) {
 	if t.empty() {
-		return SpanTip{}, false
+		return consensus.PreferredLedger{}, false
 	}
 
 	curr := t.root
@@ -343,7 +343,7 @@ func (t *Trie) GetPreferred(largestIssued uint32) (SpanTip, bool) {
 				// nextSeq > curr.s.start by construction; this is unreachable.
 				panic("ledgertrie: GetPreferred: before(nextSeq) yielded empty span")
 			}
-			return sub.tip(), true
+			return sub.preferred(), true
 		}
 
 		var best *node
@@ -393,7 +393,7 @@ func (t *Trie) GetPreferred(largestIssued uint32) (SpanTip, bool) {
 		}
 		break
 	}
-	return curr.s.tip(), true
+	return curr.s.preferred(), true
 }
 
 // ledgerIDGreater matches rippled's base_uint::operator> (big-endian memcmp).

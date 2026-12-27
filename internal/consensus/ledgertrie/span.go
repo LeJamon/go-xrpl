@@ -46,6 +46,15 @@ func (s span) tip() SpanTip {
 	return SpanTip{Seq: tipSeq, ID: s.ledger.Ancestor(tipSeq)}
 }
 
+func (s span) preferred() consensus.PreferredLedger {
+	tip := s.tip()
+	pref := consensus.PreferredLedger{ID: tip.ID, Seq: tip.Seq}
+	if tip.Seq > 0 {
+		pref.ParentID = s.ledger.Ancestor(tip.Seq - 1)
+	}
+	return pref
+}
+
 // mergeSpans combines two adjacent spans, taking the ledger from the
 // higher-end span so the tip resolves correctly.
 func mergeSpans(a, b span) span {

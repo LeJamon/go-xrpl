@@ -154,6 +154,25 @@ const (
 	LedgerSwitchRejected
 )
 
+// PreferredLedger records a single selection. ParentID is zero when ancestry is unavailable.
+type PreferredLedger struct {
+	ID       LedgerID
+	Seq      uint32
+	ParentID LedgerID
+}
+
+func (p PreferredLedger) IsChildOf(current Ledger, getLedger func(LedgerID) (Ledger, error)) bool {
+	if p.Seq == 0 || p.Seq-1 != current.Seq() {
+		return false
+	}
+	if p.ParentID != (LedgerID{}) {
+		return p.ParentID == current.ID()
+	}
+	// A held ledger can still be waiting for its ancestry to load.
+	l, err := getLedger(p.ID)
+	return err == nil && l != nil && l.ParentID() == current.ID()
+}
+
 // ValidationHistorian exposes the validation subsystem to an adaptor:
 // per-ledger trusted-validation lookups and trie-based preferred-LCL
 // selection. Implemented by rcl.ValidationTracker, wired via WireableAdaptor.
@@ -164,7 +183,7 @@ type ValidationHistorian interface {
 	// happens to share a ledger hash.
 	GetTrustedFullValidations(ledgerID LedgerID, ledgerSeq uint32) []*Validation
 
-	GetPreferred(largestIssued uint32) (LedgerID, uint32, bool)
+	GetPreferred(largestIssued uint32) (PreferredLedger, bool)
 	PreferredFromValidations(minSeq uint32) (LedgerID, uint32, bool)
 
 	// SetSeqToKeep pins the validation range [low, high) against expiry so
@@ -340,7 +359,7 @@ type networkBroadcaster interface {
 	BroadcastProposal(proposal *Proposal) error
 
 	// BroadcastValidation sends our own validation to all peers (no squelch
-	// filter).
+	// filter). An error means it was withheld, not that a peer missed it.
 	BroadcastValidation(validation *Validation) error
 
 	// RelayProposal forwards a peer's proposal to others, honoring per-peer

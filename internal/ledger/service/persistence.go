@@ -1031,7 +1031,7 @@ func (s *Service) RepairLedgerTransactions(ctx context.Context, seq uint32, hash
 	l := s.historyComponent.ledgerBySequence(seq)
 	if l == nil || l.Hash() != hash {
 		var err error
-		l, err = s.cleanerLedgerByHash(ctx, hash)
+		l, err = s.storedLedgerByHash(ctx, hash)
 		if err != nil {
 			return err
 		}

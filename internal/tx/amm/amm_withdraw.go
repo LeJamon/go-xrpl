@@ -575,8 +575,7 @@ func (a *AMMWithdraw) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		if lpTokensRequested.IsZero() {
 			return ter.TecAMM_INVALID_TOKENS
 		}
-		if math.fromAmount(lpTokensRequested).Cmp(math.fromAmount(lpTokensHeld)) > 0 ||
-			math.fromAmount(lpTokensRequested).Cmp(math.fromAmount(lptBalance)) > 0 {
+		if math.fromAmount(lpTokensRequested).Cmp(math.fromAmount(lpTokensHeld)) > 0 {
 			return ter.TecAMM_INVALID_TOKENS
 		}
 		isWithdrawAsset1 := matchesAsset(a.Amount, a.Asset)
