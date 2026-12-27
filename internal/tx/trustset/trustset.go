@@ -14,9 +14,7 @@ import (
 type TrustSet struct {
 	tx.BaseTx
 
-	// LimitAmount defines the trust line (required)
-	// The issuer field is the account to trust
-	LimitAmount tx.Amount `json:"LimitAmount" xrpl:"LimitAmount,amount"`
+	LimitAmount *tx.Amount `json:"LimitAmount,omitempty" xrpl:"LimitAmount,omitempty,amount"`
 
 	// QualityIn is the quality in (1e9 = 1:1) - optional
 	QualityIn *uint32 `json:"QualityIn,omitempty" xrpl:"QualityIn,omitempty"`
@@ -60,8 +58,16 @@ const (
 func NewTrustSet(account string, limitAmount tx.Amount) *TrustSet {
 	return &TrustSet{
 		BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, account),
-		LimitAmount: limitAmount,
+		LimitAmount: &limitAmount,
 	}
+}
+
+// GetLimitAmount reads an omitted limit as zero XRP without adding it to the signed fields.
+func (t *TrustSet) GetLimitAmount() tx.Amount {
+	if t.LimitAmount == nil {
+		return tx.NewXRPAmount(0)
+	}
+	return *t.LimitAmount
 }
 
 func (t *TrustSet) TxType() tx.Type {
@@ -92,42 +98,39 @@ func (t *TrustSet) validate(rules *amendment.Rules) error {
 
 	// isLegalNet: a native limit whose magnitude exceeds the total XRP supply is
 	// temBAD_AMOUNT, checked before the native -> temBAD_LIMIT rejection.
-	if t.LimitAmount.IsNative() {
-		mag := t.LimitAmount.Drops()
+	limit := t.GetLimitAmount()
+	if limit.IsNative() {
+		mag := limit.Drops()
 		if mag < 0 {
 			mag = -mag
 		}
 		if mag > cMaxNativeN {
 			return ter.Errorf(ter.TemBAD_AMOUNT, "limit amount exceeds maximum")
 		}
-	}
-
-	// LimitAmount must be an issued currency, not XRP
-	if t.LimitAmount.IsNative() {
 		return ter.Errorf(ter.TemBAD_LIMIT, "cannot create trust line for XRP")
 	}
 
-	if t.LimitAmount.Currency == "" {
+	if limit.Currency == "" {
 		return ter.Errorf(ter.TemBAD_CURRENCY, "currency is required")
 	}
 
 	// Check for XRP currency code
-	if t.LimitAmount.Currency == "XRP" {
+	if limit.Currency == "XRP" {
 		return ter.Errorf(ter.TemBAD_CURRENCY, "cannot use XRP as IOU currency")
 	}
-	if keylet.CurrencyBytes(t.LimitAmount.Currency) == keylet.BadCurrency() {
+	if keylet.CurrencyBytes(limit.Currency) == keylet.BadCurrency() {
 		return ter.Errorf(ter.TemBAD_CURRENCY, "invalid currency")
 	}
 
 	// Negative limit is not allowed
-	if t.LimitAmount.IsNegative() {
+	if limit.IsNegative() {
 		return ter.Errorf(ter.TemBAD_LIMIT, "negative credit limit")
 	}
 
 	// Check if destination makes sense
 	// In rippled, preflight checks: if (!issuer || issuer == noAccount())
 	// noAccount() is ACCOUNT_ONE = rrrrrrrrrrrrrrrrrrrrBZbvji
-	if t.LimitAmount.Issuer == "" || t.LimitAmount.Issuer == "rrrrrrrrrrrrrrrrrrrrBZbvji" {
+	if limit.Issuer == "" || limit.Issuer == "rrrrrrrrrrrrrrrrrrrrBZbvji" {
 		return ter.Errorf(ter.TemDST_NEEDED, "issuer is required")
 	}
 
@@ -204,11 +207,12 @@ func computeFreezeFlags(
 // Apply applies a TrustSet transaction to the ledger state.
 // Reference: rippled SetTrust.cpp doApply
 func (t *TrustSet) Apply(ctx *tx.ApplyContext) ter.Result {
+	limitAmount := t.GetLimitAmount()
 	ctx.Log.Trace("trust set apply",
 		"account", t.Account,
-		"currency", t.LimitAmount.Currency,
-		"issuer", t.LimitAmount.Issuer,
-		"value", t.LimitAmount.Value,
+		"currency", limitAmount.Currency,
+		"issuer", limitAmount.Issuer,
+		"value", limitAmount.Value,
 		"qualityIn", t.QualityIn,
 		"qualityOut", t.QualityOut,
 		"flags", t.GetFlags(),
@@ -218,7 +222,7 @@ func (t *TrustSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	if err != nil {
 		return ter.TefINTERNAL
 	}
-	issuerAccountID, err := state.DecodeAccountID(t.LimitAmount.Issuer)
+	issuerAccountID, err := state.DecodeAccountID(limitAmount.Issuer)
 	if err != nil {
 		return ter.TemBAD_ISSUER
 	}
@@ -245,7 +249,7 @@ func (t *TrustSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 
 	// Get or create the trust line.
-	trustLineKey := keylet.Line(accountID, issuerAccountID, t.LimitAmount.Currency)
+	trustLineKey := keylet.Line(accountID, issuerAccountID, limitAmount.Currency)
 	trustLineExists, err := ctx.View.Exists(trustLineKey)
 	if err != nil {
 		return ter.TefINTERNAL
@@ -315,7 +319,7 @@ func (t *TrustSet) Apply(ctx *tx.ApplyContext) ter.Result {
 				}
 				// Compute LP token currency from the AMM's asset pair
 				lptCurrency := amm.GenerateAMMLPTCurrencyForAssets(ammData.Asset, ammData.Asset2)
-				if lptCurrency != t.LimitAmount.Currency {
+				if lptCurrency != limitAmount.Currency {
 					return ter.TecNO_PERMISSION
 				}
 				// LP token trust line to non-empty AMM — allow creation
@@ -404,9 +408,6 @@ func (t *TrustSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	}
 
-	// Use the limit amount directly (it's already a tx.Amount)
-	limitAmount := t.LimitAmount
-
 	if !trustLineExists {
 		// Setting a non-existent line to defaults is redundant.
 		// Reference: rippled SetTrust.cpp lines 698-708
@@ -450,8 +451,8 @@ func (t *TrustSet) Apply(ctx *tx.ApplyContext) ter.Result {
 			NoRipple:    bSetNoRipple && !bClearNoRipple,
 			Freeze:      bSetFreeze && !bClearFreeze,
 			DeepFreeze:  bSetDeepFreeze,
-			Balance:     tx.NewIssuedAmount(0, -100, t.LimitAmount.Currency, state.AccountOneAddress),
-			Limit:       tx.NewIssuedAmount(limitAmount.IOU().Mantissa(), limitAmount.IOU().Exponent(), t.LimitAmount.Currency, accountStr),
+			Balance:     tx.NewIssuedAmount(0, -100, limitAmount.Currency, state.AccountOneAddress),
+			Limit:       tx.NewIssuedAmount(limitAmount.IOU().Mantissa(), limitAmount.IOU().Exponent(), limitAmount.Currency, accountStr),
 			QualityIn:   uQualityIn,
 			QualityOut:  uQualityOut,
 			Sponsor:     sponsorAddress,
@@ -611,7 +612,7 @@ func (t *TrustSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		bHighReserved := (rs.Flags & state.LsfHighReserve) != 0
 
 		bDefault := !bLowReserveSet && !bHighReserveSet
-		badCurrency := keylet.CurrencyBytes(t.LimitAmount.Currency) == keylet.BadCurrency()
+		badCurrency := keylet.CurrencyBytes(limitAmount.Currency) == keylet.BadCurrency()
 
 		if bLowReserveSet && !bLowReserved {
 			if !bHigh && requiresReserve {

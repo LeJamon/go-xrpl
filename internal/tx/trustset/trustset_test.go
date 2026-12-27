@@ -23,7 +23,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "valid trust line creation with positive limit",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(800, "USD", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(800, "USD", "rGateway")),
 			},
 			expectError: false,
 		},
@@ -31,7 +31,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "valid trust line with EUR currency",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(1000, "EUR", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(1000, "EUR", "rGateway")),
 			},
 			expectError: false,
 		},
@@ -39,7 +39,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "valid trust line with BTC currency",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rBob"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(100, "BTC", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(100, "BTC", "rGateway")),
 			},
 			expectError: false,
 		},
@@ -47,7 +47,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "valid trust line with large limit",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(999999999999, "USD", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(999999999999, "USD", "rGateway")),
 			},
 			expectError: false,
 		},
@@ -56,7 +56,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "valid remove trust line with zero limit",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(0, "USD", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(0, "USD", "rGateway")),
 			},
 			expectError: false,
 		},
@@ -65,7 +65,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "missing LimitAmount currency - should fail",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(100, "", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(100, "", "rGateway")),
 			},
 			expectError: true,
 			errorMsg:    "temBAD_CURRENCY: currency is required",
@@ -74,7 +74,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "missing LimitAmount issuer - should fail",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(100, "USD", ""),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(100, "USD", "")),
 			},
 			expectError: true,
 			errorMsg:    "temDST_NEEDED: issuer is required",
@@ -83,7 +83,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "XRP as LimitAmount - cannot create trust line for XRP",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewXRPAmount(1000000),
+				LimitAmount: new(tx.NewXRPAmount(1000000)),
 			},
 			expectError: true,
 			errorMsg:    "temBAD_LIMIT: cannot create trust line for XRP",
@@ -92,7 +92,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "XRP currency code - should fail",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(100, "XRP", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(100, "XRP", "rGateway")),
 			},
 			expectError: true,
 			errorMsg:    "temBAD_CURRENCY: cannot use XRP as IOU currency",
@@ -101,7 +101,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "noCurrency sentinel from binary - passes preflight",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(100, "1", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(100, "1", "rGateway")),
 			},
 			expectError: false,
 		},
@@ -109,7 +109,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "badCurrency sentinel - should fail",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(100, "0000000000000000000000005852500000000000", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(100, "0000000000000000000000005852500000000000", "rGateway")),
 			},
 			expectError: true,
 			errorMsg:    "temBAD_CURRENCY: invalid currency",
@@ -118,7 +118,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "negative limit - should fail",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(-100, "USD", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(-100, "USD", "rGateway")),
 			},
 			expectError: true,
 			errorMsg:    "temBAD_LIMIT: negative credit limit",
@@ -131,7 +131,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "trust line to self - passes preflight",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(100, "USD", "rAlice"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(100, "USD", "rAlice")),
 			},
 			expectError: false,
 		},
@@ -141,7 +141,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "native limit above max drops - temBAD_AMOUNT",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewXRPAmount(200_000_000_000_000_000),
+				LimitAmount: new(tx.NewXRPAmount(200_000_000_000_000_000)),
 			},
 			expectError: true,
 			errorMsg:    "temBAD_AMOUNT: limit amount exceeds maximum",
@@ -151,7 +151,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "missing account - should fail",
 			trustSet: &TrustSet{
 				BaseTx:      tx.BaseTx{Common: tx.Common{TransactionType: "TrustSet"}},
-				LimitAmount: tx.NewIssuedAmountFromFloat64(100, "USD", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(100, "USD", "rGateway")),
 			},
 			expectError: true,
 			errorMsg:    "temBAD_SRC_ACCOUNT: Account is required",
@@ -161,7 +161,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "valid trust line with QualityIn",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(100, "USD", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(100, "USD", "rGateway")),
 				QualityIn:   ptrUint32(1000000000), // 1:1 ratio
 			},
 			expectError: false,
@@ -170,7 +170,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "valid trust line with QualityOut",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(100, "USD", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(100, "USD", "rGateway")),
 				QualityOut:  ptrUint32(1000000000), // 1:1 ratio
 			},
 			expectError: false,
@@ -179,7 +179,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "valid trust line with both QualityIn and QualityOut",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(100, "USD", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(100, "USD", "rGateway")),
 				QualityIn:   ptrUint32(900000000),  // 0.9 ratio
 				QualityOut:  ptrUint32(1100000000), // 1.1 ratio
 			},
@@ -189,7 +189,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "valid trust line with zero QualityIn (removes quality)",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(100, "USD", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(100, "USD", "rGateway")),
 				QualityIn:   ptrUint32(0),
 			},
 			expectError: false,
@@ -198,7 +198,7 @@ func TestTrustSetValidation(t *testing.T) {
 			name: "valid trust line with zero QualityOut (removes quality)",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(100, "USD", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(100, "USD", "rGateway")),
 				QualityOut:  ptrUint32(0),
 			},
 			expectError: false,
@@ -461,7 +461,7 @@ func TestTrustSetFlatten(t *testing.T) {
 			name: "basic trust line",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(100, "USD", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(100, "USD", "rGateway")),
 			},
 			checkMap: func(t *testing.T, m map[string]any) {
 				if m["Account"] != "rAlice" {
@@ -486,7 +486,7 @@ func TestTrustSetFlatten(t *testing.T) {
 			name: "trust line with QualityIn",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(200, "EUR", "rIssuer"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(200, "EUR", "rIssuer")),
 				QualityIn:   ptrUint32(1000000000),
 			},
 			checkMap: func(t *testing.T, m map[string]any) {
@@ -502,7 +502,7 @@ func TestTrustSetFlatten(t *testing.T) {
 			name: "trust line with QualityOut",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rBob"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(500, "BTC", "rIssuer"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(500, "BTC", "rIssuer")),
 				QualityOut:  ptrUint32(900000000),
 			},
 			checkMap: func(t *testing.T, m map[string]any) {
@@ -518,7 +518,7 @@ func TestTrustSetFlatten(t *testing.T) {
 			name: "trust line with both quality fields",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(1000, "USD", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(1000, "USD", "rGateway")),
 				QualityIn:   ptrUint32(1100000000),
 				QualityOut:  ptrUint32(900000000),
 			},
@@ -535,7 +535,7 @@ func TestTrustSetFlatten(t *testing.T) {
 			name: "trust line with zero limit (removal)",
 			trustSet: &TrustSet{
 				BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, "rAlice"),
-				LimitAmount: tx.NewIssuedAmountFromFloat64(0, "USD", "rGateway"),
+				LimitAmount: new(tx.NewIssuedAmountFromFloat64(0, "USD", "rGateway")),
 			},
 			checkMap: func(t *testing.T, m map[string]any) {
 				limitAmount, ok := m["LimitAmount"].(map[string]any)
