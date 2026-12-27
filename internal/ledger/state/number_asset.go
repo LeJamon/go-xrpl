@@ -44,6 +44,19 @@ func (n XRPLNumber) RoundToAsset(integral bool) XRPLNumber {
 	return NewXRPLNumberScaled(iou.Mantissa(), iou.Exponent(), n.scale, RoundToNearest)
 }
 
+// RoundToDrops rounds the magnitude to whole drops before restoring the sign.
+// It panics if the rounded magnitude exceeds the XRP supply.
+func (n XRPLNumber) RoundToDrops(mode RoundingMode) XRPLNumber {
+	negative := n.negative
+	n.negative = false
+	ctx := NewNumberContext(n.scale, true)
+	rounded := ctx.FromAmount(ctx.ToAmount(n, NewXRPAmountFromInt(0), mode), RoundToNearest)
+	if negative {
+		return rounded.Negate()
+	}
+	return rounded
+}
+
 // AssociateAssetField applies the associateAsset semantics to one NUMBER field
 // value: it rounds the value to the asset's precision and reports whether a
 // soeDEFAULT-styled field must be removed because the rounded value equals its
