@@ -12,6 +12,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRouterProposalReceiptTime(t *testing.T) {
+	engine := &mockEngine{}
+	f := newRouterFixture(t, withEngine(engine))
+	f.adaptor.closeOffsetNs.Store(int64(3 * time.Second))
+	received := time.Unix(1_750_000_000, 800_000_000)
+	position := makeValidProposeSet()
+	position.NodePubKey = make([]byte, 33)
+	position.NodePubKey[0] = 0x02
+	f.router.handleProposal(&peermanagement.InboundMessage{
+		PeerID: 12, Type: message.TypeProposeLedger, ReceivedAt: received,
+		Payload: encodePayload(t, position),
+	})
+	proposals := engine.getProposals()
+	require.Len(t, proposals, 1)
+	require.Equal(t, received.Truncate(time.Second).Add(3*time.Second), proposals[0].Timestamp)
+}
+
 func TestRouterProposalAdmissionDropsTrackingAndLoadTrafficBeforeEngine(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

@@ -502,6 +502,7 @@ func TestProposalTracker_LatestFresh(t *testing.T) {
 	pt.bufferRecent(&consensus.Proposal{NodeID: nodeA, Position: 1, Timestamp: now.Add(-1 * time.Second)})
 	pt.bufferRecent(&consensus.Proposal{NodeID: nodeB, Position: 0, Timestamp: now})
 	pt.bufferRecent(&consensus.Proposal{NodeID: nodeC, Position: 0, Timestamp: now.Add(-60 * time.Second)})
+	pt.bufferRecent(&consensus.Proposal{NodeID: nodeC, Position: 1, Timestamp: now.Add(-freshness + 800*time.Millisecond)})
 
 	trusted := func(n consensus.NodeID) bool { return n == nodeA || n == nodeC }
 	out := pt.latestFresh(trusted, now, freshness)
