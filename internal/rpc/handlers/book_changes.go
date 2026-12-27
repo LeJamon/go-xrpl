@@ -255,7 +255,8 @@ func accumulateBookChanges(changes map[string]*bookChange, txJSON, metadata map[
 		if finalFields == nil || previousFields == nil {
 			continue
 		}
-		if nodeType == "DeletedNode" && offerCancel != nil {
+		// Sequences are per account, so the canceled offer is the submitter's own.
+		if nodeType == "DeletedNode" && offerCancel != nil && finalFields["Account"] == txJSON["Account"] {
 			if offerSeq, ok := jsonUint32(finalFields["Sequence"]); ok && offerSeq == *offerCancel {
 				continue
 			}
