@@ -344,9 +344,7 @@ func (e *Engine) canBeCurrentLocked(candidate consensus.Ledger) bool {
 	return true
 }
 
-// validationLaggardFreshness (20s): a validation older than this counts
-// the peer as offline, not a laggard. Shorter than the 3m/5m isCurrent
-// windows — laggard accounting wants "validated in the last interval".
+// The pause uses a shorter freshness window than validation admission.
 const validationLaggardFreshness = 20 * time.Second
 
 // countLaggardsAndOfflineLocked partitions trusted validators (except us)
@@ -358,7 +356,8 @@ func (e *Engine) countLaggardsAndOfflineLocked(prevSeq uint32, trusted []consens
 		return 0, 0
 	}
 	self, _ := e.adaptor.GetValidatorKey()
-	now := e.adaptor.Now()
+	// Compare whole network seconds at each endpoint, including the cutoff.
+	cutoff := e.adaptor.Now().Add(-validationLaggardFreshness).Unix()
 	for _, k := range trusted {
 		if k == self {
 			continue
@@ -372,7 +371,7 @@ func (e *Engine) countLaggardsAndOfflineLocked(prevSeq uint32, trusted []consens
 		if seen.IsZero() {
 			seen = v.SignTime
 		}
-		if !seen.IsZero() && now.Sub(seen) > validationLaggardFreshness {
+		if !seen.IsZero() && seen.Unix() <= cutoff {
 			offline++
 			continue
 		}
