@@ -77,31 +77,22 @@ func TestAssetEqualUsesCurrencyBytes(t *testing.T) {
 	))
 }
 
-func TestRewardShareRounding(t *testing.T) {
-	tests := []struct {
-		name      string
-		pool      int64
-		count     uint64
-		roundDown bool
-		want      int64
-	}{
-		{name: "legacy nearest rounds up", pool: 2, count: 3, want: 1},
-		{name: "fixed rounds positive down", pool: 2, count: 3, roundDown: true, want: 0},
-		{name: "legacy bias breaks half upward", pool: 1, count: 2, want: 1},
-		{name: "legacy overpays odd pool", pool: 5, count: 2, want: 3},
-		{name: "fixed odd pool", pool: 5, count: 2, roundDown: true, want: 2},
-		{name: "exact split", pool: 6, count: 3, want: 2},
-		{name: "fixed exact split", pool: 6, count: 3, roundDown: true, want: 2},
-		{name: "max pool single attester", pool: 100_000_000_000_000_000, count: 1, want: 100_000_000_000_000_000},
-		{name: "fixed rounds negative down", pool: -1, count: 2, roundDown: true, want: -1},
-		{name: "legacy negative bias", pool: -1, count: 2, want: -1},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			got := rewardShare(tx.NewXRPAmount(test.pool), test.count, test.roundDown)
-			assert.Equal(t, test.want, got.Drops())
-		})
-	}
+func TestAttestationAmountEquality(t *testing.T) {
+	const (
+		issuer = "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"
+		other  = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+		id     = "00000001AE123A8556F3CF91154711376AFB0F894F832B3D"
+		id2    = "00000002AE123A8556F3CF91154711376AFB0F894F832B3D"
+	)
+	usd := tx.NewIssuedAmount(1, 0, "USD", issuer)
+	assert.True(t, amountEqual(usd, tx.NewIssuedAmount(1, 0, "USD", other)))
+	assert.False(t, amountEqual(usd, tx.NewIssuedAmount(1, 0, "EUR", issuer)))
+	assert.False(t, amountEqual(usd, tx.NewIssuedAmount(2, 0, "USD", issuer)))
+
+	token := state.NewMPTAmountWithIssuanceID(1, issuer, id)
+	assert.True(t, amountEqual(token, state.NewMPTAmountWithIssuanceID(1, "", id)))
+	assert.False(t, amountEqual(token, state.NewMPTAmountWithIssuanceID(1, issuer, id2)))
+	assert.False(t, amountEqual(token, usd))
 }
 
 func TestNativeAmountLegalNetPreflightParity(t *testing.T) {

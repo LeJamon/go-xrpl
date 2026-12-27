@@ -886,7 +886,7 @@ func TestValidationTracker_Flush(t *testing.T) {
 	if vt.latestValidation(n1) == nil {
 		t.Fatal("pre-flush: n1 latest validation missing")
 	}
-	if _, _, ok := vt.GetPreferred(0); !ok {
+	if _, ok := vt.GetPreferred(0); !ok {
 		t.Fatal("pre-flush: GetPreferred should resolve with trie wired")
 	}
 
@@ -902,7 +902,7 @@ func TestValidationTracker_Flush(t *testing.T) {
 	if got := vt.trustedSupport(abc.ID()); got != 0 {
 		t.Errorf("post-flush: want 0 trusted support, got %d", got)
 	}
-	if _, _, ok := vt.GetPreferred(0); ok {
+	if _, ok := vt.GetPreferred(0); ok {
 		t.Error("post-flush: trie not reset — GetPreferred still resolves")
 	}
 
@@ -912,7 +912,7 @@ func TestValidationTracker_Flush(t *testing.T) {
 		t.Fatal("post-flush: Add should accept a fresh validation")
 	}
 	vt.Add(makeTrustedValidation(n2, abc.ID(), abc.Seq(), now))
-	if _, _, ok := vt.GetPreferred(0); !ok {
+	if _, ok := vt.GetPreferred(0); !ok {
 		t.Error("post-flush: GetPreferred should resolve again after re-adding")
 	}
 }

@@ -157,6 +157,55 @@ func TestMessageSuppression_PeerAssociationsExpireAsOneEntry(t *testing.T) {
 	assert.True(t, s.peerHasHash(hash, 22))
 }
 
+func TestMessageSuppression_LocalValidationSurvivesPeerTurnover(t *testing.T) {
+	router := &Router{
+		messageSeen:    newMessageSuppression(time.Minute, 2),
+		ownValidations: newMessageSuppression(messageDedupTTL, messageDedupMaxEntries),
+		gossip:         &noopSender{},
+	}
+	validation := buildTestValidation()
+	msg, err := validationToMessageChecked(validation)
+	require.NoError(t, err)
+	hash := hashValidationSuppression(msg.Validation)
+
+	router.suppressOwnValidation(validation)
+	router.messageSeen.observe([32]byte{1})
+	router.messageSeen.observe([32]byte{2})
+	router.messageSeen.observe([32]byte{3})
+
+	firstSeen, bad := router.observeValidation(hash, 7)
+	require.False(t, firstSeen, "a current own validation must stay suppressed after peer-cache turnover")
+	require.False(t, bad)
+	require.Len(t, router.messageSeen.entries, 2, "peer traffic remains bounded independently")
+}
+
+func TestMessageSuppression_LocalValidationExpires(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	router := &Router{
+		messageSeen:    newMessageSuppression(messageDedupTTL, messageDedupMaxEntries),
+		ownValidations: newMessageSuppression(messageDedupTTL, messageDedupMaxEntries),
+		gossip:         &noopSender{},
+	}
+	clock := func() time.Time { return now }
+	router.messageSeen.now = clock
+	router.ownValidations.now = clock
+	validation := buildTestValidation()
+	msg, err := validationToMessageChecked(validation)
+	require.NoError(t, err)
+	hash := hashValidationSuppression(msg.Validation)
+
+	router.suppressOwnValidation(validation)
+	firstSeen, bad := router.observeValidation(hash, 7)
+	require.False(t, firstSeen)
+	require.False(t, bad)
+
+	now = now.Add(messageDedupTTL)
+	firstSeen, bad = router.observeValidation(hash, 7)
+	require.True(t, firstSeen, "an expired own validation must be eligible for normal ingress handling")
+	require.False(t, bad)
+	require.NotContains(t, router.ownValidations.entries, hash)
+}
+
 func TestMessageSuppression_AllowRetryRemovesWholeEntry(t *testing.T) {
 	s := newMessageSuppression(time.Minute, 4)
 	hash := [32]byte{1}

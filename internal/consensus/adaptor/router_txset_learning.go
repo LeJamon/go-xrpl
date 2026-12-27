@@ -47,6 +47,9 @@ func (r *Router) handleTxSetLearnJob(job txSetLearnJob) {
 	defer r.recoverFrame(&peermanagement.InboundMessage{
 		PeerID: peermanagement.PeerID(job.peer), Type: message.TypeLedgerData,
 	}, "txset-learning")
+	if r.needsNetworkLedger() {
+		return
+	}
 	pending, err := openledger.ParsePendingTx(job.blob)
 	if err != nil || r.adaptor.ledgerService == nil {
 		return

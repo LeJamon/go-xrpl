@@ -305,7 +305,7 @@ func BenchmarkBookOfferTraversal(b *testing.B) {
 					step.offersUsed = 0
 					sb := NewPaymentSandbox(view)
 					step.forEachOffer(sb, sb, make(map[[32]byte]bool), QualityOne, QualityOne,
-						func() bool { return false }, func(offerExec) bool { return true })
+						func(offerExec) bool { return true })
 					if step.offersUsed != uint32(count) {
 						b.Fatalf("walked %d offers, want %d", step.offersUsed, count)
 					}
@@ -339,7 +339,7 @@ func TestBookWaitsForRerankingAfterExpiredTip(t *testing.T) {
 				step.offersUsed = 0
 				var filled bool
 				step.forEachOffer(NewChildSandbox(base), NewChildSandbox(base), removals, QualityOne, QualityOne,
-					func() bool { return false }, func(e offerExec) bool {
+					func(e offerExec) bool {
 						filled = true
 						require.Equal(t, uint32(2), e.clobOffer.Sequence)
 						return false

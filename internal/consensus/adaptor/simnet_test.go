@@ -774,11 +774,39 @@ func TestSimnetRestartCatchesUp(t *testing.T) {
 		require.Equal(t, canonical.Hash(), loaded.Hash())
 		require.True(t, lag.svc.IsFastLoadProvisional())
 
+		var published [][32]byte
+		lag.svc.SetEventSink(service.EventSinkFunc(func(event *service.LedgerAcceptedEvent) error {
+			if event.Ledger.IsValidated() {
+				published = append(published, event.Ledger.Hash())
+			}
+			return nil
+		}))
+
 		n.connectAll(n.nodes...)
+		n.closeLedgers(1)
+		pivot := n.nodes[0].svc.GetClosedLedger()
 		n.waitSynced(lag, time.Minute)
-		// A provisional fast-loaded ledger has no recorded link to the trusted
-		// tip, so recovery makes exactly one state jump to it rather than
-		// replaying the gap.
-		require.Len(t, lag.fullStateFetches(), 1)
+
+		// Recovery jumps directly to the first trusted tip. Publication then
+		// fetches the skipped ledgers even with history backfill disabled.
+		tip := lag.svc.GetValidatedLedgerIndex()
+		require.Eventually(t, func() bool {
+			return lag.svc.GetServerInfo().PublishedLedgerSeq == tip
+		}, time.Minute, simLatency)
+		synctest.Wait()
+		requests := lag.net.calls("RequestStateNodes")
+		require.NotEmpty(t, requests)
+		require.Equal(t, pivot.Hash(), requests[0].hash)
+		fetches := lag.fullStateFetches()
+		require.Len(t, published, int(tip-loaded.Sequence()))
+		for seq := loaded.Sequence() + 1; seq <= tip; seq++ {
+			l, err := n.nodes[0].svc.GetLedgerBySequence(seq)
+			require.NoError(t, err)
+			require.Equal(t, l.Hash(), published[seq-loaded.Sequence()-1], "ledger %d", seq)
+			if seq < pivot.Sequence() {
+				delete(fetches, l.Hash())
+			}
+		}
+		require.Len(t, fetches, 1)
 	})
 }
