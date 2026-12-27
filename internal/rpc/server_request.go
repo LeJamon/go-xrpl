@@ -10,6 +10,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/internal/xrpljson"
 )
 
 func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
@@ -56,12 +57,7 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 			writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
 			return
 		}
-		err := &rpcJSONParseError{
-			data:    body,
-			offset:  0,
-			extra:   -1,
-			message: "A valid JSON document must be either an array or an object value.",
-		}
+		err := xrpljson.NewParseError(body, 0, "A valid JSON document must be either an array or an object value.")
 		s.chargeMalformedRequest(r)
 		writePlainHTTPError(w, http.StatusBadRequest, rpcJSONDiagnostic(err))
 		return

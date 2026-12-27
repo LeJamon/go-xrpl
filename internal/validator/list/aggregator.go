@@ -278,9 +278,8 @@ type Aggregator struct {
 	validatorManifests *manifest.Cache
 	publisherManifests *manifest.Cache
 
-	// threshold is the minimum number of publishers from `publishers`
-	// that must list a validator before that validator is admitted to
-	// the effective trusted UNL. Mirrors rippled's listThreshold_
+	// threshold is the minimum number of live list entries required
+	// to trust a validator. Mirrors rippled's listThreshold_
 	// (ValidatorList.h:140-141 / ValidatorList.cpp:289).
 	threshold int
 
@@ -864,11 +863,8 @@ func (a *Aggregator) handleRevocation(pubKey PublisherKey, asyncDispatch bool) {
 	a.recomputeAndEmitLocked()
 }
 
-// computeValidatorCountsLocked counts, per unrevoked validator master key, how
-// many publishers with a live (available, effective, unexpired) list carry
-// it. Caller must hold a.mu and filters by threshold afterwards. As a
-// side effect the listed-NodeID snapshot is republished, so IsListed
-// tracks every count recompute (ingest, Tick, trusted-set reads).
+// Repeated entries from one publisher each count toward the threshold.
+// The caller must hold a.mu while the listed-key snapshots are refreshed.
 func (a *Aggregator) computeValidatorCountsLocked(now time.Time) map[[33]byte]int {
 	counts := make(map[[33]byte]int, 64)
 	listedMasters := make(map[[33]byte]struct{}, 64)
@@ -885,14 +881,7 @@ func (a *Aggregator) computeValidatorCountsLocked(now time.Time) map[[33]byte]in
 		if !s.Effective.IsZero() && s.Effective.After(now) {
 			continue
 		}
-		// Use a set per publisher so duplicate entries in one
-		// publisher's list don't double-count toward the threshold.
-		seen := make(map[[33]byte]struct{}, len(s.Validators))
 		for _, k := range s.Validators {
-			if _, dup := seen[k]; dup {
-				continue
-			}
-			seen[k] = struct{}{}
 			if a.validatorManifests != nil && a.validatorManifests.Revoked(k) {
 				continue
 			}
