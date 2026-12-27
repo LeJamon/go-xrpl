@@ -614,7 +614,7 @@ func (s *Service) GetTransaction(txHash [32]byte) (*query.TransactionResult, err
 	return result, err
 }
 
-func (s *Service) getCachedTransaction(txHash [32]byte) (*query.TransactionResult, error) {
+func (s *Service) getCachedTransaction(ctx context.Context, txHash [32]byte) (*query.TransactionResult, error) {
 	s.mu.RLock()
 	openResult, found, openErr := s.getOpenTransactionLocked(txHash)
 	queue := s.txQueue
@@ -626,7 +626,7 @@ func (s *Service) getCachedTransaction(txHash [32]byte) (*query.TransactionResul
 		return openResult, nil
 	}
 
-	historyResult, historyErr := s.getHistoricalTransaction(txHash)
+	historyResult, historyErr := s.getHistoricalTransaction(ctx, txHash)
 	if historyErr == nil {
 		return historyResult, nil
 	}
@@ -652,24 +652,43 @@ func (s *Service) getCachedTransaction(txHash [32]byte) (*query.TransactionResul
 	return nil, svcerr.ErrTxnNotFound
 }
 
-func (s *Service) getHistoricalTransaction(txHash [32]byte) (*query.TransactionResult, error) {
+func (s *Service) getHistoricalTransaction(ctx context.Context, txHash [32]byte) (*query.TransactionResult, error) {
 	s.historyComponent.mu.RLock()
-	defer s.historyComponent.mu.RUnlock()
-
 	// Look up which ledger contains this transaction
 	ledgerSeq, found := s.txIndex[txHash]
 	if !found {
+		s.historyComponent.mu.RUnlock()
 		return nil, svcerr.ErrTxnNotFound
 	}
 
 	// Get the ledger
 	l, ok := s.ledgerHistory[ledgerSeq]
+	s.historyComponent.mu.RUnlock()
 	if !ok {
 		return nil, svcerr.ErrLedgerNotFound
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	validated := l.IsValidated()
+	if tip := s.GetValidatedLedger(); tip != nil && tip.IsValidated() && ledgerSeq <= tip.Sequence() {
+		canonical, known, err := s.canonicalValidatedLedgerHash(ctx, tip, ledgerSeq)
+		if err != nil {
+			return nil, err
+		}
+		if known {
+			if canonical != l.Hash() {
+				return nil, svcerr.ErrTxnNotFound
+			}
+			validated = true
+		} else if !validated {
+			return nil, svcerr.ErrTxnNotFound
+		}
+	}
 
 	// Get the transaction data
-	txData, found, err := l.GetTransaction(txHash)
+	txData, found, err := l.GetTransactionContext(ctx, txHash)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get transaction: %w", err)
 	}
@@ -682,7 +701,7 @@ func (s *Service) getHistoricalTransaction(txHash [32]byte) (*query.TransactionR
 		TxIndex:     invalidTransactionIndex,
 		LedgerIndex: ledgerSeq,
 		LedgerHash:  l.Hash(),
-		Validated:   l.IsValidated(),
+		Validated:   validated,
 		CloseTime:   protocol.RippleSeconds(l.CloseTime()),
 	}, nil
 }
@@ -713,25 +732,25 @@ func transactionMetadata(data []byte) (map[string]any, uint32) {
 }
 
 func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*query.LedgerContext, error) {
-	// Keep the published in-memory view authoritative. In particular, do not
-	// replace a same-sequence fork with a stale relational row while completion
-	// state still identifies another hash.
-	history, open, expectedHash, complete, err := s.lookupLedgerBySequenceContext(ctx, sequence)
+	history, _, expectedHash, complete, err := s.lookupLedgerBySequenceContext(ctx, sequence)
 	if err != nil {
 		return nil, err
 	}
-	if history != nil {
-		if context, ok := ledgerContextFromLedger(history, sequence, complete, expectedHash); ok {
-			return context, nil
-		}
+	canonical, known, err := s.canonicalValidatedLedgerHash(ctx, s.GetValidatedLedger(), sequence)
+	if err != nil {
+		return nil, err
 	}
-	if open != nil {
-		if context, ok := ledgerContextFromLedger(open, sequence, complete, expectedHash); ok {
+	if known {
+		expectedHash = canonical
+	}
+	haveHash := complete || known
+	if history != nil && (haveHash || history.IsValidated()) {
+		if context, ok := ledgerContextFromLedger(history, sequence, haveHash, expectedHash); ok {
 			return context, nil
 		}
 	}
 
-	if complete {
+	if haveHash {
 		s.historyComponent.mu.RLock()
 		cached := s.persistedLedgers[expectedHash]
 		s.historyComponent.mu.RUnlock()
@@ -756,7 +775,7 @@ func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*query
 	// NodeStore writes precede relational publication. When completion state
 	// supplies the exact canonical hash, a header-only fetch closes that lag
 	// without constructing either SHAMap root.
-	if complete && nodeStore != nil {
+	if haveHash && nodeStore != nil {
 		stored, err := s.loadStoredLedgerHeaderByHash(ctx, expectedHash)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -786,7 +805,7 @@ func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*query
 	if err != nil {
 		return nil, err
 	}
-	if info == nil || uint32(info.Sequence) != sequence {
+	if info == nil || uint32(info.Sequence) != sequence || (haveHash && [32]byte(info.Hash) != expectedHash) {
 		return nil, svcerr.ErrLedgerNotFound
 	}
 	stillCurrent, err := s.ledgerContextCompletionCurrent(ctx, sequence, complete, [32]byte(info.Hash))
@@ -841,7 +860,7 @@ func (s *Service) GetTransactionWithRange(ctx context.Context, txHash [32]byte, 
 }
 
 func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRange *relationaldb.LedgerRange) (*query.TransactionResult, relationaldb.TxSearchResult, error) {
-	cached, cacheErr := s.getCachedTransaction(txHash)
+	cached, cacheErr := s.getCachedTransaction(ctx, txHash)
 	if cacheErr != nil && !errors.Is(cacheErr, svcerr.ErrTxnNotFound) {
 		return nil, relationaldb.TxSearchUnknown, cacheErr
 	}
@@ -874,6 +893,10 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 		}
 	}
 	if dbResult == nil {
+		if cacheErr == nil && s.cachedCanonicalResident(cached) {
+			prepareCachedTransaction(cached)
+			return cached, searched, nil
+		}
 		return nil, searched, svcerr.ErrTxnNotFound
 	}
 
@@ -904,6 +927,14 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 		ledgerHash = [32]byte(ledgerInfo.Hash)
 		closeTime = protocol.RippleSeconds(ledgerInfo.CloseTime)
 		validated = dbResult.Status == "validated"
+		tip := s.GetValidatedLedger()
+		canonical, known, canonicalErr := s.canonicalValidatedLedgerHash(ctx, tip, uint32(dbResult.LedgerSeq))
+		if canonicalErr != nil {
+			return nil, searched, canonicalErr
+		}
+		if known && canonical != ledgerHash {
+			return nil, searched, svcerr.ErrTxnNotFound
+		}
 	}
 
 	return &query.TransactionResult{
@@ -915,6 +946,16 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 		TxIndex:     txIndex,
 		CloseTime:   closeTime,
 	}, searched, nil
+}
+
+func (s *Service) cachedCanonicalResident(result *query.TransactionResult) bool {
+	if result == nil || !result.Validated || result.LedgerIndex == 0 {
+		return false
+	}
+	s.historyComponent.mu.RLock()
+	l := s.ledgerHistory[result.LedgerIndex]
+	s.historyComponent.mu.RUnlock()
+	return l != nil && !l.IsValidated() && l.Hash() == result.LedgerHash
 }
 
 // SimulateTransaction runs a transaction against a snapshot of the open ledger

@@ -65,7 +65,8 @@ func handleNFTOffers(ctx *types.RpcContext, params json.RawMessage, fetch func(c
 	if selErr != nil {
 		return nil, selErr
 	}
-	if _, _, lookupErr := lookupLedger(ctx, parsedLedgerSpec); lookupErr != nil {
+	_, _, queryCtx, lookupErr := lookupLedgerWithContext(ctx, parsedLedgerSpec)
+	if lookupErr != nil {
 		return nil, lookupErr
 	}
 
@@ -74,7 +75,7 @@ func handleNFTOffers(ctx *types.RpcContext, params json.RawMessage, fetch func(c
 		var markerIsString bool
 		marker, markerIsString = strictJsonCppString(markerRaw)
 		if !markerIsString || marker == "" {
-			if _, err := fetch(ctx.Context, nftID, ledgerIndex, limit, ""); errors.Is(err, svcerr.ErrObjectNotFound) {
+			if _, err := fetch(queryCtx, nftID, ledgerIndex, limit, ""); errors.Is(err, svcerr.ErrObjectNotFound) {
 				return nil, rpcerrors.RpcErrorObjectNotFound("The requested object was not found.")
 			}
 			if !markerIsString {
@@ -84,7 +85,7 @@ func handleNFTOffers(ctx *types.RpcContext, params json.RawMessage, fetch func(c
 		}
 	}
 
-	result, err := fetch(ctx.Context, nftID, ledgerIndex, limit, marker)
+	result, err := fetch(queryCtx, nftID, ledgerIndex, limit, marker)
 	if err != nil {
 		if lgrErr := mapLedgerLookupErr(err); lgrErr != nil {
 			return nil, lgrErr

@@ -38,12 +38,12 @@ func (m *AccountOffersMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	if err := requireLedgerService(ctx.Services); err != nil {
 		return nil, err
 	}
-	ledgerIndex, ledgerFields, selErr := resolveAccountPage(ctx, selection, account, "Failed to get account information", true)
+	ledgerIndex, ledgerFields, queryCtx, selErr := resolveAccountPage(ctx, selection, account, "Failed to get account information", true)
 	if selErr != nil {
 		return nil, selErr
 	}
 
-	result, err := ctx.Services.Ledger().GetAccountOffers(ctx.Context, account, ledgerIndex, limit, marker)
+	result, err := ctx.Services.Ledger().GetAccountOffers(queryCtx, account, ledgerIndex, limit, marker)
 	if err != nil {
 		if rerr := mapLedgerLookupErr(err); rerr != nil {
 			return nil, rerr

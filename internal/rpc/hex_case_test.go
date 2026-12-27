@@ -29,7 +29,7 @@ func TestRPCHexCaseRegression(t *testing.T) {
 		closedHash[0] = 0xAB
 		closedHash[1] = 0xCD
 		closedHash[31] = 0xEF
-		mock.getLedgerBySequenceFn = func(seq uint32) (types.LedgerReader, error) {
+		mock.getLedgerByHashFn = func([32]byte) (types.LedgerReader, error) {
 			return &mockLedgerReader{seq: 2, hash: closedHash, closed: true, validated: true}, nil
 		}
 

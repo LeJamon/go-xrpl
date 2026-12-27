@@ -396,10 +396,10 @@ func preflightAccountPage(
 	account string,
 	internalDetail string,
 	includeLedgerFieldsOnError bool,
-) (string, map[string]any, *rpcerrors.RpcError) {
+) (string, map[string]any, context.Context, *rpcerrors.RpcError) {
 	selection, rpcErr := parseLedgerSelectorParams(params, ledgerselector.Current())
 	if rpcErr != nil {
-		return "", nil, rpcErr
+		return "", nil, ctx.Context, rpcErr
 	}
 	return resolveAccountPage(ctx, selection, account, internalDetail, includeLedgerFieldsOnError)
 }
@@ -413,26 +413,27 @@ func resolveAccountPage(
 	account string,
 	internalDetail string,
 	includeLedgerFieldsOnError bool,
-) (string, map[string]any, *rpcerrors.RpcError) {
+) (string, map[string]any, context.Context, *rpcerrors.RpcError) {
 	resolved, rpcErr := resolveLedgerSelection(ctx, selection)
 	if rpcErr != nil {
-		return "", nil, rpcErr
+		return "", nil, ctx.Context, rpcErr
 	}
 	reader := resolved.Value
-	ledgerIndex := strconv.FormatUint(uint64(reader.Sequence()), 10)
+	queryCtx := ledgerQueryContext(ctx.Context, reader, resolved.Validated)
+	ledgerIndex := resolvedLedgerSelector(reader)
 	ledgerFields := make(map[string]any, 3)
 	fillResolvedLedgerFields(ledgerFields, reader, resolved.Validated)
 	if rpcErr := validateClassicAccount(account); rpcErr != nil {
 		if includeLedgerFieldsOnError {
 			rpcErr = rpcErr.WithExtra(ledgerFields)
 		}
-		return "", nil, rpcErr
+		return "", nil, queryCtx, rpcErr
 	}
-	if _, err := ctx.Services.Ledger().GetAccountInfo(ctx.Context, account, ledgerIndex); err != nil {
+	if _, err := ctx.Services.Ledger().GetAccountInfo(queryCtx, account, ledgerIndex); err != nil {
 		rpcErr := mapAccountQueryErr(err, internalDetail)
-		return "", nil, rpcErr
+		return "", nil, queryCtx, rpcErr
 	}
-	return ledgerIndex, ledgerFields, nil
+	return ledgerIndex, ledgerFields, queryCtx, nil
 }
 
 // validAccountMarker reports whether marker has the "<hash256>,<hint>" shape
@@ -592,12 +593,18 @@ func resolveLedgerSelection(
 		return reader, reader != nil, err
 	}
 	current := func() (types.LedgerReader, bool, error) {
-		return bySequence(svc.GetCurrentLedgerIndex())
+		reader, err := currentLedger(svc)
+		return reader, reader != nil, err
 	}
 	closed := func() (types.LedgerReader, bool, error) {
-		return bySequence(svc.GetClosedLedgerIndex())
+		reader, err := closedLedger(ctx.Context, svc)
+		return reader, reader != nil, err
 	}
 	validated := func() (types.LedgerReader, bool, error) {
+		if source, ok := svc.(types.LedgerShortcutSource); ok {
+			_, reader, err := source.GetLedgerViewByShortcut(ctx.Context, "validated")
+			return reader, reader != nil, err
+		}
 		sequence := svc.GetValidatedLedgerIndex()
 		if sequence == 0 {
 			return nil, false, nil
@@ -605,7 +612,7 @@ func resolveLedgerSelection(
 		return bySequence(sequence)
 	}
 
-	resolved, err := ledgerselector.Resolve(selection, ledgerselector.Callbacks[types.LedgerReader]{
+	return resolveRPCSelection(ctx, selection, ledgerselector.Callbacks[types.LedgerReader]{
 		Absent:     current,
 		Current:    current,
 		Closed:     closed,
@@ -613,26 +620,56 @@ func resolveLedgerSelection(
 		BySequence: bySequence,
 		ByHash:     byHash,
 	})
-	if err != nil {
-		if selection.Kind() == ledgerselector.KindHash {
-			if errors.Is(err, svcerr.ErrLedgerNotFound) || errors.Is(err, ledgerselector.ErrLedgerNotFound) {
-				return ledgerselector.Result[types.LedgerReader]{}, rpcerrors.RpcErrorLgrNotFound("ledgerNotFound")
-			}
-			return ledgerselector.Result[types.LedgerReader]{}, rpcInternalError("ledger lookup: hash query failed", err)
-		}
-		switch selection.Kind() {
-		case ledgerselector.KindAbsent, ledgerselector.KindCurrent, ledgerselector.KindClosed, ledgerselector.KindValidated:
-			if ctx.ApiVersion <= types.ApiVersion1 {
-				return ledgerselector.Result[types.LedgerReader]{}, rpcerrors.RpcErrorNoNetwork("InsufficientNetworkMode")
-			}
-			return ledgerselector.Result[types.LedgerReader]{}, rpcerrors.RpcErrorNotSynced("notSynced")
-		}
-		return ledgerselector.Result[types.LedgerReader]{}, rpcerrors.RpcErrorLgrNotFound("ledgerNotFound")
+}
+
+func ledgerUnavailable(apiVersion int) *rpcerrors.RpcError {
+	if apiVersion <= types.ApiVersion1 {
+		return rpcerrors.RpcErrorNoNetwork("InsufficientNetworkMode")
 	}
-	if selection.Kind() == ledgerselector.KindCurrent || selection.Kind() == ledgerselector.KindAbsent {
-		resolved.Validated = false
-	} else if selection.Kind() == ledgerselector.KindValidated {
+	return rpcerrors.RpcErrorNotSynced("notSynced")
+}
+
+func resolveRPCSelection[T ledgerselector.Ledger](
+	ctx *types.RpcContext,
+	selection ledgerselector.Selector,
+	callbacks ledgerselector.Callbacks[T],
+) (ledgerselector.Result[T], *rpcerrors.RpcError) {
+	var empty ledgerselector.Result[T]
+	svc := ctx.Services.Ledger()
+	age, hasSyncState := svc.(types.ValidatedLedgerAgeSource)
+	stale := func() bool {
+		return hasSyncState && !svc.IsStandalone() && age.GetValidatedLedgerAge() > types.MaxValidatedLedgerAge
+	}
+	kind := selection.Kind()
+	shortcut := kind != ledgerselector.KindHash && kind != ledgerselector.KindSequence
+	if shortcut && stale() {
+		return empty, ledgerUnavailable(ctx.ApiVersion)
+	}
+
+	resolved, err := ledgerselector.Resolve(selection, callbacks)
+	if err != nil {
+		if shortcut {
+			return empty, ledgerUnavailable(ctx.ApiVersion)
+		}
+		if kind == ledgerselector.KindHash && !errors.Is(err, svcerr.ErrLedgerNotFound) && !errors.Is(err, ledgerselector.ErrLedgerNotFound) {
+			return empty, rpcInternalError("ledger lookup: hash query failed", err)
+		}
+		return empty, rpcerrors.RpcErrorLgrNotFound("ledgerNotFound")
+	}
+	switch kind {
+	case ledgerselector.KindSequence:
+		if stale() && resolved.Sequence > svc.GetValidatedLedgerIndex() {
+			return empty, ledgerUnavailable(ctx.ApiVersion)
+		}
+	case ledgerselector.KindValidated:
 		resolved.Validated = true
+	case ledgerselector.KindAbsent, ledgerselector.KindCurrent, ledgerselector.KindClosed:
+		if hasSyncState && uint64(resolved.Sequence)+10 < uint64(svc.GetValidatedLedgerIndex()) {
+			return empty, ledgerUnavailable(ctx.ApiVersion)
+		}
+		if kind != ledgerselector.KindClosed {
+			resolved.Validated = false
+		}
 	}
 	return resolved, nil
 }
@@ -650,11 +687,58 @@ func lookupLedger(ctx *types.RpcContext, input any) (types.LedgerReader, bool, *
 	return resolved.Value, resolved.Validated, nil
 }
 
+func lookupLedgerWithContext(ctx *types.RpcContext, input any) (types.LedgerReader, bool, context.Context, *rpcerrors.RpcError) {
+	reader, validated, rpcErr := lookupLedger(ctx, input)
+	if rpcErr != nil {
+		return nil, false, ctx.Context, rpcErr
+	}
+	return reader, validated, ledgerQueryContext(ctx.Context, reader, validated), nil
+}
+
+func selectedLedgerView(reader types.LedgerReader) types.LedgerStateView {
+	if source, ok := reader.(interface{ LedgerView() types.LedgerStateView }); ok {
+		return source.LedgerView()
+	}
+	return nil
+}
+
+func ledgerQueryContext(ctx context.Context, reader types.LedgerReader, validated bool) context.Context {
+	if view := selectedLedgerView(reader); view != nil {
+		return types.WithLedgerView(ctx, view, validated)
+	}
+	return ctx
+}
+
 func getLedgerByHashContext(ctx context.Context, svc types.LedgerReadService, hash [32]byte) (types.LedgerReader, error) {
 	if contextual, ok := svc.(types.ContextLedgerHashReader); ok {
 		return contextual.GetLedgerByHashContext(ctx, hash)
 	}
 	return svc.GetLedgerByHash(hash)
+}
+
+func resolvedLedgerSelector(l types.LedgerReader) string {
+	if !l.IsClosed() {
+		return ledgerselector.Current().String()
+	}
+	return ledgerselector.FromHash(l.Hash()).String()
+}
+
+// currentLedger avoids the index, which can already name a closed validated ledger.
+func currentLedger(svc types.LedgerReadService) (types.LedgerReader, error) {
+	if source, ok := svc.(types.LedgerViewSource); ok {
+		_, reader, err := source.GetOpenLedgerView()
+		return reader, err
+	}
+	return svc.GetLedgerBySequence(svc.GetCurrentLedgerIndex())
+}
+
+// closedLedger avoids the index, which follows the validated chain.
+func closedLedger(ctx context.Context, svc types.LedgerReadService) (types.LedgerReader, error) {
+	if source, ok := svc.(types.LedgerShortcutSource); ok {
+		_, reader, err := source.GetLedgerViewByShortcut(ctx, "closed")
+		return reader, err
+	}
+	return getLedgerByHashContext(ctx, svc, svc.GetServerInfo().ClosedLedgerHash)
 }
 
 // mapLedgerLookupErr maps the ledger-resolution errors a ledger-backed account
@@ -727,10 +811,9 @@ func fillLedgerFields(
 	selector string,
 	ledgerHash string,
 	ledgerSeq uint32,
-	currentLedgerSeq uint32,
 	validated bool,
 ) {
-	if isOpenLedgerSelector(selector) || ledgerSeq == currentLedgerSeq {
+	if isOpenLedgerSelector(selector) {
 		response["ledger_current_index"] = ledgerSeq
 	} else {
 		response["ledger_hash"] = ledgerHash

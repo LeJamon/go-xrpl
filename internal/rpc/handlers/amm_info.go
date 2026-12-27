@@ -60,7 +60,10 @@ func (m *AMMInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 	if ledgerErr != nil {
 		return nil, ledgerErr
 	}
-	ledgerIndex := strconv.FormatUint(uint64(resolvedLedger.Sequence), 10)
+	ledgerIndex := resolvedLedgerSelector(resolvedLedger.Value)
+	queryContext := *ctx
+	queryContext.Context = ledgerQueryContext(ctx.Context, resolvedLedger.Value, resolvedLedger.Validated)
+	ctx = &queryContext
 
 	// For api_version < 3 the combination check runs before the per-field
 	// checks; for api_version >= 3 it runs after them, so a malformed
