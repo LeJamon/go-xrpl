@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -53,6 +54,39 @@ func TestEventBus_DropsAreCounted(t *testing.T) {
 	if got, want := eb.DroppedEvents(), uint64(total-2); got != want {
 		t.Errorf("DroppedEvents = %d, want %d", got, want)
 	}
+}
+
+func TestEventBus_ReliablePublishStopsWithBus(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bus := NewEventBus(1)
+		release := make(chan struct{})
+		bus.Subscribe(eventSubscriberFunc(func(Event) { <-release }))
+		if err := bus.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer bus.Stop()
+		defer close(release)
+		if !bus.Publish(&TimerFiredEvent{}) {
+			t.Fatal("first event rejected")
+		}
+		synctest.Wait()
+		if !bus.Publish(&TimerFiredEvent{}) {
+			t.Fatal("buffered event rejected")
+		}
+
+		done := make(chan bool, 1)
+		go func() { done <- bus.PublishReliable(&ValidationReceivedEvent{}) }()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("publisher returned before capacity was available")
+		default:
+		}
+		go bus.Stop()
+		if <-done {
+			t.Fatal("blocked publish succeeded during shutdown")
+		}
+	})
 }
 
 func TestEventBus_OrderedFanOut(t *testing.T) {

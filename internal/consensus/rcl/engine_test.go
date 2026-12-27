@@ -2294,6 +2294,40 @@ func TestSendValidation_PopulatesLoadFee(t *testing.T) {
 	}
 }
 
+func TestSendValidation_EmitsExplicitZeroConsensusHashForEmptyTxSet(t *testing.T) {
+	adaptor := newMockAdaptor()
+	adaptor.validator = true
+	adaptor.opMode = consensus.OpModeFull
+
+	engine := NewEngine(adaptor, DefaultConfig())
+	if err := engine.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer engine.Stop()
+
+	if err := engine.StartRound(consensus.RoundID{Seq: 100, ParentHash: consensus.LedgerID{1}}, true); err != nil {
+		t.Fatalf("StartRound: %v", err)
+	}
+
+	engine.mu.Lock()
+	engine.ourTxSet = &mockTxSet{}
+	engine.sendValidation(&mockLedger{id: consensus.LedgerID{0xAB}, seq: 101})
+	engine.mu.Unlock()
+
+	adaptor.mu.RLock()
+	defer adaptor.mu.RUnlock()
+	if len(adaptor.validationsBroadcast) != 1 {
+		t.Fatalf("want one validation, got %d", len(adaptor.validationsBroadcast))
+	}
+	validation := adaptor.validationsBroadcast[0]
+	if !validation.HasConsensusHash() {
+		t.Fatal("empty local tx-set ID must emit sfConsensusHash")
+	}
+	if validation.ConsensusHash != ([32]byte{}) {
+		t.Fatalf("ConsensusHash = %x, want all-zero tx-set ID", validation.ConsensusHash)
+	}
+}
+
 // TestSendValidation_LegacyFeeTriple verifies the pre-XRPFees path:
 // postXRPFees=false must populate the UINT triple and leave the
 // AMOUNT triple zero — mirroring FeeVoteImpl.cpp:120-192's hard

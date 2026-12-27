@@ -176,7 +176,10 @@ type Router struct {
 	// reduce-relay slot only feeds on DUPLICATE arrivals. Counting first-seen
 	// messages would accelerate selection and produce earlier squelches for
 	// the same traffic pattern.
-	messageSeen        *messageSuppression
+	messageSeen *messageSuppression
+	// ownValidations keeps local validation hashes independent from peer
+	// traffic, so a burst of peer messages cannot evict a current own hash.
+	ownValidations     *messageSuppression
 	txSeen             *transactionSuppression
 	txIngressMemo      *transactionIngressMemo
 	txIngressStats     transactionIngressStats
@@ -376,6 +379,7 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		peerDisconnectWake:     make(chan struct{}, 1),
 		peerConnectWake:        make(chan struct{}, 1),
 		messageSeen:            newMessageSuppression(messageDedupTTL, messageDedupMaxEntries),
+		ownValidations:         newMessageSuppression(messageDedupTTL, messageDedupMaxEntries),
 		manifestUntrustedLimit: manifest.DefaultMaxUntrustedCount,
 		txSeen:                 newTransactionSuppression(5*time.Minute, 1<<17),
 		txIngressMemo:          newTransactionIngressMemo(transactionIngressMemoTTL, transactionIngressMemoMaxEntries, transactionIngressMemoMaxBytes),
@@ -426,6 +430,7 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 			ledgerSwitched:       r.catchupReplay.onLedgerSwitched,
 			ledgerFullyValidated: r.catchupReplay.onLedgerFullyValidated,
 			ledgerBuilt:          r.catchupReplay.onLedgerBuilt,
+			validationIssued:     r.suppressOwnValidation,
 		})
 	}
 	if r.ledgers != nil {

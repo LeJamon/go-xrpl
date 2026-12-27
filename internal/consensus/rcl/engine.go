@@ -407,13 +407,17 @@ func (e *Engine) broadcastProposal(p *consensus.Proposal) {
 }
 
 // enqueueValidationBroadcastLocked stages a validation to be broadcast
-// after e.mu is released. Caller must hold e.mu.
+// after e.mu is released. Caller must hold e.mu. With no deferred scope, it
+// temporarily releases e.mu so reliable event admission cannot block an
+// engine callback that re-enters the engine.
 func (e *Engine) enqueueValidationBroadcastLocked(v *consensus.Validation) {
 	if v == nil {
 		return
 	}
 	if e.deferPostUnlock == 0 {
+		e.mu.Unlock()
 		e.broadcastValidation(v)
+		e.mu.Lock()
 		return
 	}
 	e.pendingValidationBroadcasts = append(e.pendingValidationBroadcasts, v)
@@ -452,21 +456,25 @@ func (e *Engine) enqueuePreferredLedgerSwitchedLocked(
 // broadcastValidation emits our own validation, logging on failure. Like
 // broadcastProposal, a silent drop is a liveness-critical invisible bow-out.
 func (e *Engine) broadcastValidation(v *consensus.Validation) {
-	if v != nil {
-		if networkID, conflict := e.authenticatedQuorumConflict(v.LedgerID, v.LedgerSeq); conflict {
-			slog.Warn("suppressing stale validation broadcast",
-				"t", "consensus",
-				"event", "stale-validation-broadcast",
-				"seq", v.LedgerSeq,
-				"built_hash", fmt.Sprintf("%x", v.LedgerID[:8]),
-				"quorum_hash", fmt.Sprintf("%x", networkID[:8]),
-			)
-			return
-		}
+	if networkID, conflict := e.authenticatedQuorumConflict(v.LedgerID, v.LedgerSeq); conflict {
+		slog.Warn("suppressing stale validation broadcast",
+			"t", "consensus",
+			"event", "stale-validation-broadcast",
+			"seq", v.LedgerSeq,
+			"built_hash", fmt.Sprintf("%x", v.LedgerID[:8]),
+			"quorum_hash", fmt.Sprintf("%x", networkID[:8]),
+		)
+		return
 	}
 	if err := e.adaptor.BroadcastValidation(v); err != nil {
 		slog.Warn("failed to broadcast own validation", "t", "consensus", "err", err)
+		return
 	}
+	e.eventBus.PublishReliable(&consensus.ValidationReceivedEvent{
+		Validation: v,
+		Trusted:    e.adaptor.IsTrusted(v.NodeID),
+		Timestamp:  e.adaptor.Now(),
+	})
 }
 
 // takePendingPostUnlockLocked drains the queued post-lock closures.
