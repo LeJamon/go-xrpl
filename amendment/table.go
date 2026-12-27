@@ -198,6 +198,27 @@ func (t *Table) EntryName(featureID [32]byte) (string, bool) {
 	return name, ok
 }
 
+// FindEntry returns the unique stored amendment with this name. A zero ID
+// signals a miss, including when several historical entries have no name.
+func (t *Table) FindEntry(name string) [32]byte {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	var match [32]byte
+	for id, entry := range t.entries {
+		if entry != name {
+			continue
+		}
+		if f := FeatureByID(id); f != nil && f.Supported == SupportedYes {
+			continue
+		}
+		if id == ([32]byte{}) || match != ([32]byte{}) {
+			return [32]byte{}
+		}
+		match = id
+	}
+	return match
+}
+
 // EntryIDs returns the amendments added by AddEntry or upvoted.
 func (t *Table) EntryIDs() [][32]byte {
 	t.mu.RLock()

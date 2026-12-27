@@ -163,6 +163,54 @@ func TestFeatureListedMatchesRippledTable(t *testing.T) {
 	}
 }
 
+func TestFeatureStoredName(t *testing.T) {
+	id := amendment.FeatureMPTokensV2
+	key := featureHex(id)
+	for _, version := range []int{1, 2, 3} {
+		for _, role := range []types.Role{types.RoleGuest, types.RoleAdmin} {
+			ctrl := &voteRecordingController{table: amendment.NewTable()}
+			ctx := &types.RpcContext{
+				Context: t.Context(), Role: role, ApiVersion: version,
+				Services: types.NewTestServiceGraph(&types.ServiceContainer{Ledger: ctrl}),
+			}
+			call := func(params string, wantCode int) any {
+				t.Helper()
+				result, err := (&FeatureMethod{}).Handle(ctx, json.RawMessage(params))
+				if wantCode == 0 {
+					require.Nil(t, err, params)
+				} else {
+					require.NotNil(t, err, params)
+					require.Equal(t, wantCode, err.Code, params)
+					require.Nil(t, result)
+				}
+				return result
+			}
+			const empty = `{"feature":""}`
+			call(empty, rpcerrors.RpcBAD_FEATURE)
+			ctrl.table.AddEntry([32]byte{}, "")
+			call(empty, rpcerrors.RpcBAD_FEATURE)
+			ctrl.table = amendment.NewTable()
+			ctrl.table.AddEntry(id, "")
+			info := map[string]any{"enabled": false, "supported": false}
+			code := rpcerrors.RpcNO_PERMISSION
+			if role == types.RoleAdmin {
+				info["vetoed"] = true
+				code = rpcerrors.RpcINVALID_PARAMS
+			}
+			want := map[string]any{key: info}
+			require.Equal(t, want, call(`{"feature":"`+key+`"}`, 0))
+			require.Equal(t, want, call(empty, 0))
+			call(`{"feature":"","vetoed":"bad"}`, code)
+			ctrl.table.AddEntry(id, "Historical")
+			info["name"] = "Historical"
+			require.Equal(t, want, call(`{"feature":"Historical"}`, 0))
+			call(empty, rpcerrors.RpcBAD_FEATURE)
+			call(`{"feature":"historical"}`, rpcerrors.RpcBAD_FEATURE)
+			require.Zero(t, ctrl.persisted)
+		}
+	}
+}
+
 // voteRecordingController applies votes to its table like the ledger service
 // and counts the persisted ones.
 type voteRecordingController struct {

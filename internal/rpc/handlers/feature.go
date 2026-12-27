@@ -190,8 +190,13 @@ func featureName(id [32]byte, tbl *amendment.Table) string {
 // resolveFeatureID looks up an amendment by the name rippled's table holds, or
 // by its 64-character hex ID.
 func resolveFeatureID(feature string, tbl *amendment.Table) ([32]byte, bool) {
-	if f := amendment.FeatureByName(feature); f != nil && featureName(f.ID, tbl) == feature {
+	if f := amendment.FeatureByName(feature); f != nil && f.Supported == amendment.SupportedYes {
 		return f.ID, true
+	}
+	if tbl != nil {
+		if stored := tbl.FindEntry(feature); stored != ([32]byte{}) {
+			return stored, true
+		}
 	}
 	var id [32]byte
 	if len(feature) != 64 {
