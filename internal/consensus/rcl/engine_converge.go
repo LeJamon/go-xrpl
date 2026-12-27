@@ -146,9 +146,7 @@ func (e *Engine) shouldPause(roundTime time.Duration) bool {
 		return false
 	}
 
-	// Phase-progressive threshold: each ledger we're ahead cycles through 5
-	// phases of increasing strictness — phase 0 pauses on a single laggard,
-	// maxPausePhase pauses unconditionally.
+	// Each ledger ahead advances the threshold from quorum to unanimity.
 	const maxPausePhase = 4
 	phase := int(ahead-1) % (maxPausePhase + 1)
 
@@ -162,13 +160,14 @@ func (e *Engine) shouldPause(roundTime time.Duration) bool {
 		// No tolerance — strictest phase.
 		return logPauseLocked(e, ahead, laggards, offline, totalValidators, quorum, phase)
 	default:
-		// Intermediate: require the non-laggard ratio to clear quorum + a
-		// linear share of slack.
-		nonLaggards := float64(totalValidators - laggards - offline)
-		quorumRatio := float64(quorum) / float64(totalValidators)
+		// Round the product separately to preserve the single-precision pause threshold.
+		total := float32(totalValidators)
+		nonLaggards := float32(totalValidators - laggards - offline)
+		quorumRatio := float32(quorum) / total
 		allowedDissent := 1.0 - quorumRatio
-		phaseFactor := float64(phase) / float64(maxPausePhase)
-		if nonLaggards/float64(totalValidators) < quorumRatio+(allowedDissent*phaseFactor) {
+		phaseFactor := float32(phase) / maxPausePhase
+		threshold := quorumRatio + float32(allowedDissent*phaseFactor)
+		if nonLaggards/total < threshold {
 			return logPauseLocked(e, ahead, laggards, offline, totalValidators, quorum, phase)
 		}
 	}
