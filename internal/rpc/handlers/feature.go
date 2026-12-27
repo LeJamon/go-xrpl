@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -188,21 +187,12 @@ func featureName(id [32]byte, tbl *amendment.Table) string {
 }
 
 // resolveFeatureID looks up an amendment by the name rippled's table holds, or
-// by its 64-character hex ID.
+// by its hexadecimal ID.
 func resolveFeatureID(feature string, tbl *amendment.Table) ([32]byte, bool) {
 	if f := amendment.FeatureByName(feature); f != nil && featureName(f.ID, tbl) == feature {
 		return f.ID, true
 	}
-	var id [32]byte
-	if len(feature) != 64 {
-		return id, false
-	}
-	idBytes, err := hex.DecodeString(feature)
-	if err != nil {
-		return id, false
-	}
-	copy(id[:], idBytes)
-	return id, true
+	return parseUint256Hex(feature)
 }
 
 // amendmentController returns the live amendment-vote controller if the wired
