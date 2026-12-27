@@ -563,7 +563,9 @@ func NewFromConfig(
 			"t", "adaptor.NewFromConfig")
 	}
 
-	engine := rcl.NewEngine(adaptor, rcl.DefaultConfig())
+	engineConfig := rcl.DefaultConfig()
+	engineConfig.ValidationSweepInterval = appCfg.ResolvedSweepInterval()
+	engine := rcl.NewEngine(adaptor, engineConfig)
 
 	engine.SetLedgerAncestryProvider(newAncestryProvider(ledgerSvc))
 

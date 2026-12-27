@@ -116,6 +116,8 @@ type Engine struct {
 	// server_info.validated_ledger forward.
 	validationTracker  *ValidationTracker
 	validationConfigMu sync.Mutex
+	sweepInterval      time.Duration
+	nextSweep          time.Time
 
 	// disputeTracker owns the per-tx DisputedTx entries and per-peer vote
 	// map. Written by createDisputesAgainst / OnProposal / OnTxSet /
@@ -526,6 +528,9 @@ type Config struct {
 	// time.Now; csf injects a virtual clock for deterministic runs.
 	Clock func() time.Time
 
+	// ValidationSweepInterval sets the cadence for expiring validation sets.
+	ValidationSweepInterval time.Duration
+
 	// ManualTick disables the heartbeat goroutine; the caller drives ticks
 	// via TimerEntry. Used by csf.
 	ManualTick bool
@@ -539,6 +544,9 @@ func DefaultConfig() Config {
 }
 
 func NewEngine(adaptor consensus.Adaptor, config Config) *Engine {
+	if config.ValidationSweepInterval <= 0 {
+		config.ValidationSweepInterval = time.Minute
+	}
 	e := &Engine{
 		timing:            config.Timing,
 		thresholds:        config.Thresholds,
@@ -555,6 +563,7 @@ func NewEngine(adaptor consensus.Adaptor, config Config) *Engine {
 		now:               config.Clock,
 		heartbeatNow:      time.Now,
 		manualTick:        config.ManualTick,
+		sweepInterval:     config.ValidationSweepInterval,
 		firstRound:        true,
 		trustedSnapshot:   make(map[consensus.NodeID]struct{}),
 		pendingTrustPurge: make(map[consensus.NodeID]struct{}),
@@ -750,6 +759,8 @@ func (e *Engine) Start(ctx context.Context) error {
 
 	trusted, quorum, negativeUNL := validationConfig(e.adaptor)
 	e.validationTracker = NewValidationTracker(quorum)
+	e.validationTracker.steadyNow = e.now
+	e.nextSweep = e.now().Add(e.sweepInterval)
 	e.setValidationConfig(trusted, quorum, negativeUNL)
 	e.validationTracker.setQuorumUnavailableFunc(e.adaptor.IsQuorumUnavailable)
 	e.trustMu.Lock()

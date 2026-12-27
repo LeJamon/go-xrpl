@@ -186,9 +186,8 @@ type ValidationHistorian interface {
 	GetPreferred(largestIssued uint32) (PreferredLedger, bool)
 	PreferredFromValidations(minSeq uint32) (LedgerID, uint32, bool)
 
-	// SetSeqToKeep pins the validation range [low, high) against expiry so
-	// the negative-UNL vote's flag-ledger scan window survives a
-	// fast-advancing retention floor.
+	// SetSeqToKeep protects validations in [low, high) on future sweeps
+	// for the next Negative UNL vote.
 	SetSeqToKeep(low, high uint32)
 
 	// GetJSONTrie returns a JSON-serializable snapshot of the ancestry trie's

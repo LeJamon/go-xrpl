@@ -117,6 +117,12 @@ type ledgerValidations struct {
 	lastAccess atomic.Int64
 }
 
+type voteSet struct {
+	seq     uint32
+	touched time.Time
+	byNode  map[consensus.NodeID]*consensus.Validation
+}
+
 type finalityKey struct {
 	ledgerID  consensus.LedgerID
 	ledgerSeq uint32
@@ -162,6 +168,12 @@ type ValidationTracker struct {
 
 	// validations maps ledger ID to validations for that ledger
 	validations map[consensus.LedgerID]*ledgerValidations
+
+	// Votes share immutable validation records with the retained history.
+	// Their lifetime follows the steady clock, independent of the archive floor.
+	votes           map[consensus.LedgerID]*voteSet
+	steadyNow       func() time.Time
+	nextVoteRefresh time.Time
 
 	// byNode maps node ID to their latest validation
 	byNode map[consensus.NodeID]*consensus.Validation
@@ -223,12 +235,7 @@ type ValidationTracker struct {
 	// Caller (the engine) advances minSeq as ledgers accept.
 	minSeq uint32
 
-	// keepLow, keepHigh pin the sequence range [keepLow, keepHigh) against
-	// ExpireOld: validations in it survive even below the retention floor and
-	// past their access age. The negative-UNL vote sets it via SetSeqToKeep so
-	// a fast-advancing tip (whose floor is anchored at the validated tip, not
-	// the flag ledger) can't prune the flag-ledger scan window mid-vote.
-	// keepLow == keepHigh disables the pin. Mirrors rippled's toKeep_.
+	// The next Negative UNL vote needs [keepLow, keepHigh).
 	keepLow  uint32
 	keepHigh uint32
 
@@ -270,6 +277,8 @@ type ValidationTracker struct {
 func NewValidationTracker(quorum int) *ValidationTracker {
 	return &ValidationTracker{
 		now:               time.Now,
+		steadyNow:         time.Now,
+		votes:             make(map[consensus.LedgerID]*voteSet),
 		validations:       make(map[consensus.LedgerID]*ledgerValidations),
 		byNode:            make(map[consensus.NodeID]*consensus.Validation),
 		bySequence:        make(map[uint32]*seqValidations),
@@ -372,14 +381,8 @@ func (vt *ValidationTracker) recheckFinality() {
 	vt.drainFinality()
 }
 
-// SetSeqToKeep pins validations in [low, high) so ExpireOld will not drop
-// them, even once the retention floor advances past them. The negative-UNL
-// vote calls this before scanning the flag-ledger window so a fast-advancing
-// tip can't prune its low end mid-scan. Unlike the seq floor — which is
-// anchored at the validated tip — the pin is anchored at the flag ledger, so
-// it holds regardless of how far the tip has raced ahead or how small the
-// configured retention is. Mirrors rippled's setSeqToKeep; a range with
-// high <= low clears the pin.
+// SetSeqToKeep protects [low, high) on future sweeps. A range with high <= low
+// clears the pin. Moving the range cannot restore votes that already expired.
 func (vt *ValidationTracker) SetSeqToKeep(low, high uint32) {
 	vt.mu.Lock()
 	defer vt.mu.Unlock()
@@ -629,6 +632,16 @@ func (vt *ValidationTracker) addStatusWithFinality(validation *consensus.Validat
 		vt.validations[validation.LedgerID] = ledgerVals
 	}
 	ledgerVals.vals[resolvedID] = validation
+	votes := vt.votes[validation.LedgerID]
+	if votes == nil {
+		votes = &voteSet{
+			seq:     validation.LedgerSeq,
+			touched: vt.steadyNow(),
+			byNode:  make(map[consensus.NodeID]*consensus.Validation),
+		}
+		vt.votes[validation.LedgerID] = votes
+	}
+	votes.byNode[resolvedID] = validation
 
 	// Rippled's current_ map is replaced by signing time, not by sequence.
 	// A higher-sequence validation with an older/equal sign time remains in
@@ -917,6 +930,35 @@ func (vt *ValidationTracker) quorumUnavailableLocked() bool {
 	return vt.quorumUnavailable != nil && vt.quorumUnavailable()
 }
 
+func (vt *ValidationTracker) expireVotes() {
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
+	now := vt.steadyNow()
+	refresh := vt.keepLow < vt.keepHigh && !now.Before(vt.nextVoteRefresh)
+	if refresh {
+		vt.nextVoteRefresh = now.Add(validationSetExpires - validationLaggardFreshness)
+	}
+	for id, set := range vt.votes {
+		if refresh && vt.keepLow <= set.seq && set.seq < vt.keepHigh {
+			set.touched = now
+		} else if now.Sub(set.touched) >= validationSetExpires {
+			delete(vt.votes, id)
+		}
+	}
+}
+
+func (vt *ValidationTracker) votesLocked(id consensus.LedgerID) map[consensus.NodeID]*consensus.Validation {
+	set := vt.votes[id]
+	if set == nil {
+		return nil
+	}
+	set.touched = vt.steadyNow()
+	if retained := vt.validations[id]; retained != nil {
+		retained.touch(vt.now())
+	}
+	return set.byNode
+}
+
 // GetTrustedFullValidations returns deep-cloned trusted full validations for
 // exactly (ledgerID, ledgerSeq). The sequence filter is deliberately enforced
 // inside the tracker so every protocol voting caller sees the same evidence.
@@ -924,16 +966,15 @@ func (vt *ValidationTracker) GetTrustedFullValidations(
 	ledgerID consensus.LedgerID,
 	ledgerSeq uint32,
 ) []*consensus.Validation {
-	vt.mu.RLock()
-	defer vt.mu.RUnlock()
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
 
-	ledgerVals, exists := vt.validations[ledgerID]
-	if !exists {
+	votes := vt.votesLocked(ledgerID)
+	if votes == nil {
 		return nil
 	}
-	ledgerVals.touch(vt.now())
-	result := make([]*consensus.Validation, 0, len(ledgerVals.vals))
-	for nodeID, validation := range ledgerVals.vals {
+	result := make([]*consensus.Validation, 0, len(votes))
+	for nodeID, validation := range votes {
 		if validation == nil || !validation.Full || validation.LedgerSeq != ledgerSeq || !vt.trusted[nodeID] {
 			continue
 		}
@@ -1163,19 +1204,14 @@ func (vt *ValidationTracker) acquiringMajorityLocked() (consensus.PreferredLedge
 // trusted && full and intentionally does NOT filter negUNL (negUNL
 // adjusts quorum, not the count).
 func (vt *ValidationTracker) proposersValidated(ledgerID consensus.LedgerID) int {
-	vt.mu.RLock()
-	defer vt.mu.RUnlock()
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
 
 	// Per-ledger map, not byNode — byNode overwrites once a validator
 	// advances, but shouldCloseLedger's peer-pressure short-circuit needs
 	// the historical count. Mirrors rippled's byLedger in RCLValidations.
-	perLedger, ok := vt.validations[ledgerID]
-	if !ok {
-		return 0
-	}
-	perLedger.touch(vt.now())
 	count := 0
-	for nodeID, v := range perLedger.vals {
+	for nodeID, v := range vt.votesLocked(ledgerID) {
 		if !vt.trusted[nodeID] {
 			continue
 		}
@@ -1399,9 +1435,7 @@ func (vt *ValidationTracker) flushStale() {
 // queryable for RPC and late peers. Memory stays bounded: Add rejects
 // below the engine's minSeq gate, so a below-floor set cannot reheat
 // from the network, and it drops on the first ExpireOld after going
-// cold. The seq floor coarsely protects the recent (negative-UNL voting)
-// window, but is anchored at the validated tip; SetSeqToKeep pins the exact
-// flag-ledger window so a fast-advancing tip can't outrun the vote's read.
+// cold. Voting history expires separately during the periodic sweep.
 func (vt *ValidationTracker) ExpireOld(minSeq uint32) {
 	vt.mu.Lock()
 
@@ -1465,6 +1499,9 @@ func (vt *ValidationTracker) flush() {
 	defer vt.mu.Unlock()
 
 	vt.validations = make(map[consensus.LedgerID]*ledgerValidations)
+	clear(vt.votes)
+	vt.nextVoteRefresh = time.Time{}
+	vt.keepLow, vt.keepHigh = 0, 0
 	vt.byNode = make(map[consensus.NodeID]*consensus.Validation)
 	vt.bySequence = make(map[uint32]*seqValidations)
 	vt.seqEnforcers = make(map[consensus.NodeID]*seqEnforcer)
