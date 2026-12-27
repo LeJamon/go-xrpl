@@ -75,6 +75,7 @@ func TestReplayReplacementTimeoutRetainsAnchorAndRetriesAfterCooldown(t *testing
 	assert.Equal(t, generation, c.replay.generation)
 	require.NotNil(t, c.replay.replacement)
 	assert.Nil(t, c.replay.replacement.acquisition)
+	assert.WithinDuration(t, time.Now().Add(time.Minute), c.replay.replacement.retryAt, 10*time.Second)
 	c.recovery.retryReplacement(time.Now())
 	assert.Nil(t, c.registry.Find(links[1].hash))
 	c.recovery.retryReplacement(c.replay.replacement.retryAt)

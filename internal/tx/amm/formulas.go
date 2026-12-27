@@ -327,10 +327,10 @@ func ammAssetOut(math numberMath, assetBalance, lptBalance, lpTokensIn tx.Amount
 		AddRounded(t1.MulRounded(twoMinusF, mode).Negate(), mode)
 	denominator := t1.MulRounded(f, mode).AddRounded(math.one().Negate(), mode)
 	if !fixAMMv1_3 {
-		b := math.div(math.fromAmount(assetBalance).MulRounded(numerator, mode), denominator, mode)
+		b := math.fromAmount(assetBalance).MulRounded(numerator, mode).DivRounded(denominator, mode)
 		return math.toAmount(b, assetBalance, mode)
 	}
-	frac := math.div(numerator, denominator, mode)
+	frac := numerator.DivRounded(denominator, mode)
 	return math.multiplyToAmount(
 		math.fromAmountRounded(assetBalance, state.RoundDownward),
 		frac,

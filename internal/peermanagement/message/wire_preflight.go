@@ -103,8 +103,27 @@ func ValidatePayload(msgType MessageType, data []byte) error {
 	return err
 }
 
+// ValidateLedgerData returns the hash of a local transaction-set reply, if
+// present, so the peer can match it before queuing the frame for decoding.
+func ValidateLedgerData(data []byte) (txSetHash []byte, err error) {
+	info, err := scanWirePayload(TypeLedgerData, data, true)
+	if err != nil {
+		return nil, err
+	}
+	if info.ledgerType == LedgerInfoTsCandidate && info.ledgerSeq == 0 &&
+		len(info.ledgerHash) == 32 && info.hasNodes && !info.hasCookie {
+		return info.ledgerHash, nil
+	}
+	return nil, nil
+}
+
 type wirePayloadInfo struct {
 	manifestCount int
+	ledgerHash    []byte
+	ledgerSeq     uint32
+	ledgerType    LedgerInfoType
+	hasNodes      bool
+	hasCookie     bool
 }
 
 func scanWirePayload(
@@ -189,8 +208,8 @@ func (s *wireScanState) scanMessage(
 				return 0, wireLimit(WireLimitFieldCount, limit, unknown)
 			}
 		}
-		if depth == 1 {
-			s.observeRootField(field, wireType)
+		if depth == 1 && known {
+			s.observeRootField(number, value)
 		}
 		required.observe(field, wireType, value)
 		offset += valueLen
@@ -259,18 +278,26 @@ func (s *wireScanState) scanValue(
 	}
 }
 
-func (s *wireScanState) observeRootField(
-	field protoreflect.FieldDescriptor,
-	wireType protowire.Type,
-) {
-	if field == nil {
-		return
-	}
-	if wireType != protowire.BytesType || !field.IsList() {
-		return
-	}
-	if s.msgType == TypeManifests && field.Number() == 1 {
+func (s *wireScanState) observeRootField(number protowire.Number, value []byte) {
+	if s.msgType == TypeManifests && number == 1 {
 		s.manifestCount++
+	}
+	if s.msgType != TypeLedgerData {
+		return
+	}
+	switch number {
+	case 1:
+		s.ledgerHash, _ = protowire.ConsumeBytes(value)
+	case 2:
+		seq, _ := protowire.ConsumeVarint(value)
+		s.ledgerSeq = uint32(seq)
+	case 3:
+		kind, _ := protowire.ConsumeVarint(value)
+		s.ledgerType = LedgerInfoType(kind)
+	case 4:
+		s.hasNodes = true
+	case 5:
+		s.hasCookie = true
 	}
 }
 

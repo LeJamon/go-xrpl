@@ -8,6 +8,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
+	"github.com/LeJamon/go-xrpl/shamap"
 )
 
 var _ ledgerRelayAccounting = (*OverlaySender)(nil)
@@ -118,24 +119,28 @@ func (s *OverlaySender) UpdateRelaySlot(validatorKey []byte, originPeer uint64, 
 	}
 }
 
-// RequestTxSet asks peers for a known-hash tx-set we don't hold via
-// TMGetLedger{itype=liTS_CANDIDATE, ledger_hash=txSetID, query_depth=3,
-// node_ids=[SHAMapNodeID root]}. node_ids is required for itype != liBASE
-// or peers reject the request. SHAMap root encoding is 33 zero bytes
-// (zero path + depth=0). Issue #401.
 func (s *OverlaySender) RequestTxSet(id consensus.TxSetID) error {
-	rootNodeID := make([]byte, 33) // 32 zeros + 1 depth byte (0)
+	return s.RequestTxSetMissingNodes(id, [][]byte{make([]byte, shamap.NodeIDSize)}, nil, false)
+}
+
+func encodeTxSetRequest(id consensus.TxSetID, nodeIDs [][]byte, indirect bool) ([]byte, error) {
+	if len(nodeIDs) == 0 {
+		return nil, fmt.Errorf("txset request: nodeIDs must be non-empty")
+	}
 	msg := &message.GetLedger{
 		InfoType:   message.LedgerInfoTsCandidate,
 		LedgerHash: id[:],
-		QueryDepth: 3,
-		NodeIDs:    [][]byte{rootNodeID},
+		NodeIDs:    nodeIDs,
+		QueryType:  indirectQueryType(indirect),
+	}
+	if len(nodeIDs) == 1 && isShamapRootNodeID(nodeIDs[0]) {
+		msg.QueryDepth = 3
 	}
 	frame, err := message.EncodeFrame(msg)
 	if err != nil {
-		return fmt.Errorf("encode txset request: %w", err)
+		return nil, fmt.Errorf("encode txset request: %w", err)
 	}
-	return s.overlay.BroadcastPriority(frame)
+	return frame, nil
 }
 
 // RequestTxSetMissingNodes requests specific SHAMap nodes after a partial
@@ -146,49 +151,26 @@ func (s *OverlaySender) RequestTxSet(id consensus.TxSetID) error {
 // When indirect is set, query_type=qtINDIRECT marks the request relayable
 // by intermediary peers (see indirectQueryType). Issue #420.
 func (s *OverlaySender) RequestTxSetMissingNodes(id consensus.TxSetID, nodeIDs [][]byte, excluded map[uint64]bool, indirect bool) error {
-	if len(nodeIDs) == 0 {
-		return fmt.Errorf("RequestTxSetMissingNodes: nodeIDs must be non-empty")
-	}
-	msg := &message.GetLedger{
-		InfoType:   message.LedgerInfoTsCandidate,
-		LedgerHash: id[:],
-		QueryDepth: 3,
-		NodeIDs:    nodeIDs,
-		QueryType:  indirectQueryType(indirect),
-	}
-	frame, err := message.EncodeFrame(msg)
+	frame, err := encodeTxSetRequest(id, nodeIDs, indirect)
 	if err != nil {
-		return fmt.Errorf("encode txset missing-nodes request: %w", err)
-	}
-	if len(excluded) == 0 {
-		return s.overlay.BroadcastPriority(frame)
+		return err
 	}
 	skip := make(map[peermanagement.PeerID]bool, len(excluded))
 	for id := range excluded {
 		skip[peermanagement.PeerID(id)] = true
 	}
-	return s.overlay.BroadcastPriorityExceptSet(skip, frame)
+	return s.overlay.BroadcastTxSetRequest(id, skip, frame)
 }
 
 // RequestTxSetMissingNodesFromPeer unicasts the missing-nodes request to the
 // single replying peer. indirect sets
 // query_type=qtINDIRECT.
 func (s *OverlaySender) RequestTxSetMissingNodesFromPeer(id consensus.TxSetID, nodeIDs [][]byte, peerID uint64, indirect bool) error {
-	if len(nodeIDs) == 0 {
-		return fmt.Errorf("RequestTxSetMissingNodesFromPeer: nodeIDs must be non-empty")
-	}
-	msg := &message.GetLedger{
-		InfoType:   message.LedgerInfoTsCandidate,
-		LedgerHash: id[:],
-		QueryDepth: 3,
-		NodeIDs:    nodeIDs,
-		QueryType:  indirectQueryType(indirect),
-	}
-	frame, err := message.EncodeFrame(msg)
+	frame, err := encodeTxSetRequest(id, nodeIDs, indirect)
 	if err != nil {
-		return fmt.Errorf("encode txset missing-nodes (unicast) request: %w", err)
+		return err
 	}
-	return s.overlay.SendPriority(peermanagement.PeerID(peerID), frame)
+	return s.overlay.SendTxSetRequest(peermanagement.PeerID(peerID), id, frame)
 }
 
 func (s *OverlaySender) BroadcastStatusChange(sc *message.StatusChange) error {

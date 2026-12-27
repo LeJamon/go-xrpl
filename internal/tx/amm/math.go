@@ -29,6 +29,7 @@ func isAMMAmountOverflowPanic(value any) bool {
 		"Native value overflow",
 		"overflow in muldiv",
 		"XRP mulRatio overflow",
+		"XRPLNumber: divide by zero",
 		"XRPLNumber→IOUAmountValue overflow",
 		"XRPLNumber::normalize overflow",
 		"XRPLNumber::operator rep() overflow",
