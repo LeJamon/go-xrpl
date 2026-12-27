@@ -88,6 +88,10 @@ func newLeafNodeWithHash(kind leafKind, item *Item, cachedHash *[32]byte) (*leaf
 	if item.DataSize() < 12 {
 		return nil, errItemTooSmall
 	}
+	return buildLeafNode(kind, item, cachedHash)
+}
+
+func buildLeafNode(kind leafKind, item *Item, cachedHash *[32]byte) (*leafNode, error) {
 	n := &leafNode{
 		item: item,
 		kind: kind,

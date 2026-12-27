@@ -4,8 +4,46 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/protocol"
+	"github.com/stretchr/testify/require"
 )
+
+func TestReplaceMinimalAmendments(t *testing.T) {
+	key := keylet.Amendments().Key
+	sibling := key
+	sibling[1] ^= 1
+	minimal := []byte{0x11, 0, 0x66, 0x22, 0, 0, 0, 0}
+	original := append([]byte{0x11, 0, 0x66, 0x22, 0, 0, 0, 0, 0x03, 0x13, 32}, make([]byte, 32)...)
+	sm := New(TypeState)
+	require.ErrorIs(t, sm.Put(key, minimal), errItemTooSmall)
+	_, err := newAccountStateLeafFromWire(encodeWireLeaf(leafAccountState, key, minimal))
+	require.ErrorIs(t, err, errItemTooSmall)
+	require.NoError(t, sm.Put(key, original))
+	require.NoError(t, sm.Put(sibling, original))
+	before, err := sm.Hash()
+	require.NoError(t, err)
+	snapshot, err := sm.SnapshotImmutable()
+	require.NoError(t, err)
+
+	require.ErrorIs(t, sm.PutWithNodeType(key, minimal, NodeTypeTransactionNoMeta), errItemTooSmall)
+	require.ErrorIs(t, sm.Put(key, make([]byte, 8)), errItemTooSmall)
+	require.ErrorIs(t, sm.PutItemsAtomically(NewItem(key, minimal), NewItem(sibling, minimal)), errItemTooSmall)
+	after, err := sm.Hash()
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+
+	require.NoError(t, sm.Put(key, minimal))
+	require.NoError(t, sm.Delete(sibling))
+	item, found, err := sm.Get(key)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, minimal, item.Data())
+	item, found, err = snapshot.Get(key)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, original, item.Data())
+}
 
 // TestNewLeafNode_RejectsShortPayload pins rippled's minSHAMapItemBytes
 // (SHAMapTreeNode.h): a leaf whose item payload is under 12 bytes is

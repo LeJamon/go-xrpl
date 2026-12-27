@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/LeJamon/go-xrpl/keylet"
 )
 
 // Put adds or updates an item in the SHAMap
@@ -75,8 +77,8 @@ func (sm *SHAMap) putItemWithNodeTypeUnsafe(item *Item, nodeType NodeType) error
 	existingKey := existingItem.Key()
 
 	// Case 1: Same key - update existing item
-	if bytes.Equal(key[:], existingKey[:]) {
-		newLeaf, err := sm.createTypedLeaf(nodeType, item)
+	if key == existingKey {
+		newLeaf, err := sm.replacementLeaf(nodeType, item)
 		if err != nil {
 			return err
 		}
@@ -148,6 +150,17 @@ func (sm *SHAMap) putItemWithNodeTypeUnsafe(item *Item, nodeType NodeType) error
 	}
 
 	return sm.assignRoot(newRoot, key)
+}
+
+// Losing the last majority can leave only LedgerEntryType and Flags.
+// The singleton already exists, so this is not a new leaf or a wire input.
+func (sm *SHAMap) replacementLeaf(nodeType NodeType, item *Item) (mapLeaf, error) {
+	if sm.tree.mapType == TypeState && nodeType == NodeTypeAccountState &&
+		bytes.Equal(item.dataBytes(), []byte{0x11, 0, 0x66, 0x22, 0, 0, 0, 0}) &&
+		item.Key() == keylet.Amendments().Key {
+		return buildLeafNode(leafAccountState, item, nil)
+	}
+	return sm.createTypedLeaf(nodeType, item)
 }
 
 func (sm *SHAMap) putItem(item *Item) error {
@@ -335,7 +348,7 @@ func (sm *SHAMap) consolidateAfterDelete(stack *nodeStack, key [32]byte) (mapNod
 					if err != nil {
 						return nil, err
 					}
-					newLeaf, err := sm.createTypedLeaf(nodeType, onlyItem)
+					newLeaf, err := sm.replacementLeaf(nodeType, onlyItem)
 					if err != nil {
 						return nil, fmt.Errorf("failed to create replacement leaf: %w", err)
 					}
