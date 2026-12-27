@@ -22,6 +22,9 @@ const (
 	DefaultConnectTimeout   = 10 * time.Second
 	DefaultHandshakeTimeout = 5 * time.Second
 
+	DefaultMaxUnknownTime  = 600 * time.Second
+	DefaultMaxDivergedTime = 300 * time.Second
+
 	DefaultEventBufferSize             = 256
 	DefaultMessageBufferSize           = 256
 	DefaultSendBufferSize              = 64
@@ -112,6 +115,10 @@ type Config struct {
 	// Timeouts
 	ConnectTimeout   time.Duration
 	HandshakeTimeout time.Duration
+
+	// Limits for an outbound peer that is off the network; non-positive means the default.
+	MaxUnknownTime  time.Duration
+	MaxDivergedTime time.Duration
 
 	// Buffer sizes. EventBufferSize and MessageBufferSize size the
 	// overlay's internal channels (see New).
@@ -453,6 +460,14 @@ func WithVerifyEndpoints(enabled bool) Option {
 	}
 }
 
+// WithTrackingTimeouts sets how long an outbound peer may stay unknown or diverged.
+func WithTrackingTimeouts(unknown, diverged time.Duration) Option {
+	return func(c *Config) {
+		c.MaxUnknownTime = unknown
+		c.MaxDivergedTime = diverged
+	}
+}
+
 func WithResourceLimits(limits resource.Limits) Option {
 	return func(c *Config) {
 		c.ResourceLimits = limits
@@ -584,6 +599,12 @@ func (c *Config) Validate() error {
 	}
 	if c.HandshakeTimeout <= 0 {
 		return errors.New("HandshakeTimeout must be positive")
+	}
+	if c.MaxUnknownTime <= 0 {
+		c.MaxUnknownTime = DefaultMaxUnknownTime
+	}
+	if c.MaxDivergedTime <= 0 {
+		c.MaxDivergedTime = DefaultMaxDivergedTime
 	}
 	if c.Clock == nil {
 		return errors.New("Clock function cannot be nil")

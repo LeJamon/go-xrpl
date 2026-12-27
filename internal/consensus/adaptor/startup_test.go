@@ -48,6 +48,23 @@ func TestOverlayOptionsFromConfig(t *testing.T) {
 			},
 		},
 		{
+			name:   "tracking timeouts",
+			appCfg: &config.Config{Overlay: config.OverlayConfig{MaxUnknownTime: 900, MaxDivergedTime: 120}},
+			check: func(t *testing.T, cfg peermanagement.Config) {
+				assert.Equal(t, 15*time.Minute, cfg.MaxUnknownTime)
+				assert.Equal(t, 2*time.Minute, cfg.MaxDivergedTime)
+			},
+		},
+		{
+			name:   "omitted tracking timeouts",
+			appCfg: &config.Config{},
+			check: func(t *testing.T, cfg peermanagement.Config) {
+				require.NoError(t, cfg.Validate())
+				assert.Equal(t, 10*time.Minute, cfg.MaxUnknownTime)
+				assert.Equal(t, 5*time.Minute, cfg.MaxDivergedTime)
+			},
+		},
+		{
 			name: "server domain and public IP",
 			appCfg: &config.Config{
 				ServerDomain: "example.com",
