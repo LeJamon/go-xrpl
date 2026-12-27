@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
+	"github.com/LeJamon/go-xrpl/storage/relationaldb/internal/sqlutil"
 )
 
 type migration struct {
-	version int
-	apply   func(context.Context, *sql.Tx) error
+	version          int
+	createsVoteTable bool
+	apply            func(context.Context, *sql.Tx) error
 }
 
 type migrationDB interface {
@@ -40,7 +42,7 @@ func migrateTransactions(ctx context.Context, db *sql.DB, ledgerPath string, mig
 	return errors.Join(err, detachErr)
 }
 
-func migrate(ctx context.Context, db migrationDB, migrations []migration) error {
+func migrate(ctx context.Context, db migrationDB, migrations []migration, initialVotes ...relationaldb.AmendmentVoteRecord) error {
 	latest, err := validateMigrationDefinitions(migrations)
 	if err != nil {
 		return err
@@ -60,7 +62,11 @@ func migrate(ctx context.Context, db migrationDB, migrations []migration) error 
 		if err != nil {
 			return err
 		}
-		if err := migration.apply(ctx, tx); err != nil {
+		err = migration.apply(ctx, tx)
+		if err == nil && migration.createsVoteTable {
+			err = sqlutil.SeedAmendmentVotes(ctx, tx, initialVotes)
+		}
+		if err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("migration %d: %w", migration.version, err)
 		}
@@ -133,7 +139,7 @@ var ledgerMigrations = []migration{
 			`CREATE INDEX IF NOT EXISTS idx_validations_initial ON validations(initial_seq, ledger_seq)`,
 		)
 	}},
-	{version: 3, apply: func(ctx context.Context, tx *sql.Tx) error {
+	{version: 3, createsVoteTable: true, apply: func(ctx context.Context, tx *sql.Tx) error {
 		return execAll(ctx, tx, `CREATE TABLE IF NOT EXISTS feature_votes (
 			amendment TEXT PRIMARY KEY,
 			name TEXT NOT NULL,

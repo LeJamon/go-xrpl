@@ -1,0 +1,167 @@
+package node
+
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+
+	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/config"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/rpc/adapter"
+	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
+	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
+	"github.com/LeJamon/go-xrpl/keylet"
+	xrpllog "github.com/LeJamon/go-xrpl/log"
+	"github.com/LeJamon/go-xrpl/protocol"
+	"github.com/stretchr/testify/require"
+)
+
+type emptyAmendmentsView struct{ types.LedgerStateView }
+
+func (emptyAmendmentsView) Read(keylet.Keylet) ([]byte, error) {
+	return pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{})
+}
+
+type voteLedger struct{ *adapter.LedgerServiceAdapter }
+
+func (voteLedger) GetClosedLedgerView() (types.LedgerStateView, error) {
+	return emptyAmendmentsView{}, nil
+}
+
+func (voteLedger) GetValidatedLedgerView() types.LedgerStateReader {
+	return emptyAmendmentsView{}
+}
+
+func withVoteLedger(t *testing.T, path string, votes config.AmendmentsConfig, check func(*types.ServiceGraph)) {
+	t.Helper()
+	cfg := &config.Config{DatabasePath: path, Amendments: votes}
+	_, repo, err := setupStorage(t.Context(), cfg, xrpllog.Discard(), nil)
+	require.NoError(t, err)
+	if repo != nil {
+		defer func() { require.NoError(t, repo.Close()) }()
+	}
+	table, err := buildTable(t.Context(), votes, repo, xrpllog.Discard())
+	require.NoError(t, err)
+	svc, err := service.New(service.Config{Table: table, RelationalDB: repo})
+	require.NoError(t, err)
+	ledger := voteLedger{adapter.NewLedgerServiceAdapter(svc)}
+	check(types.NewTestServiceGraph(types.NewServiceContainer(ledger)))
+}
+
+func TestAmendmentVoteRestart(t *testing.T) {
+	const historical = "fixNFTokenDirV1"
+	const hash = "0285B7E5E08E1A8E4C15636F0591D87F73CB6A7B6452A932AD72BBC8E5D1CBE3"
+	require.Equal(t, hash, protocol.Hash256Hex(amendment.FeatureFixNFTokenDirV1))
+	const supported = "fixBatchV1_2"
+	initial := config.AmendmentsConfig{Upvote: []string{historical}, Veto: []string{supported}}
+	empty := config.AmendmentsConfig{}
+	seeded := expectedVotes{historical: true, supportedVeto: true}
+	afterVeto := expectedVotes{supportedVeto: true}
+	for _, tc := range []struct {
+		name           string
+		first, restart config.AmendmentsConfig
+		veto           bool
+		want           expectedVotes
+	}{
+		{"configured votes survive removing config", initial, empty, false, seeded},
+		{"veto with original config", initial, initial, true, afterVeto},
+		{"veto without config", initial, empty, true, afterVeto},
+		{"existing empty store ignores config", empty, initial, false, expectedVotes{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			withVoteLedger(t, dir, tc.first, func(services *types.ServiceGraph) {
+				if tc.first.IsEmpty() {
+					checkFeatureVotes(t, services, expectedVotes{})
+					return
+				}
+				checkFeatureVotes(t, services, seeded)
+				if tc.veto {
+					ctx := &types.RpcContext{Context: t.Context(), Services: services, Role: types.RoleAdmin, ApiVersion: types.ApiVersion1}
+					_, rpcErr := (&handlers.FeatureMethod{}).Handle(ctx, json.RawMessage(`{"feature":"`+hash+`","vetoed":true}`))
+					require.Nil(t, rpcErr)
+					checkFeatureVotes(t, services, expectedVotes{historical: true, historicalVeto: true, supportedVeto: true})
+				}
+			})
+			withVoteLedger(t, dir, tc.restart, func(services *types.ServiceGraph) {
+				checkFeatureVotes(t, services, tc.want)
+			})
+		})
+	}
+	t.Run("no database", func(t *testing.T) {
+		withVoteLedger(t, "", initial, func(services *types.ServiceGraph) {
+			checkFeatureVotes(t, services, seeded)
+		})
+	})
+}
+
+func TestAmendmentVoteLoadFailure(t *testing.T) {
+	cfg := &config.Config{DatabasePath: t.TempDir()}
+	_, repo, err := setupStorage(t.Context(), cfg, xrpllog.Discard(), nil)
+	require.NoError(t, err)
+	require.NoError(t, repo.Close())
+
+	cfg.Amendments.Upvote = []string{"fixNFTokenDirV1"}
+	table, err := buildTable(t.Context(), cfg.Amendments, repo, xrpllog.Discard())
+	require.Error(t, err)
+	require.Nil(t, table)
+}
+
+type expectedVotes struct {
+	historical, historicalVeto, supportedVeto bool
+}
+
+func checkFeatureVotes(t *testing.T, services *types.ServiceGraph, votes expectedVotes) {
+	t.Helper()
+	supported := amendment.SupportedFeatures()
+	count := len(supported)
+	if votes.historical {
+		count++
+	}
+	method := &handlers.FeatureMethod{}
+	for _, version := range []int{types.ApiVersion1, types.ApiVersion2, types.ApiVersion3} {
+		for _, role := range []types.Role{types.RoleGuest, types.RoleAdmin} {
+			ctx := &types.RpcContext{Context: t.Context(), Services: services, Role: role, ApiVersion: version}
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{}`))
+			require.Nil(t, rpcErr)
+			features := result.(map[string]any)["features"].(map[string]any)
+			require.Equal(t, count, len(features), "version %d role %d", version, role)
+			for _, feature := range supported {
+				require.Contains(t, features, protocol.Hash256Hex(feature.ID))
+			}
+			for _, want := range []struct {
+				id                        [32]byte
+				listed, supported, vetoed bool
+			}{
+				{amendment.FeatureFixNFTokenDirV1, votes.historical, false, votes.historicalVeto},
+				{amendment.FeatureFixBatchV1_2, true, true, votes.supportedVeto},
+			} {
+				name := amendment.FeatureByID(want.id).Name
+				hash := protocol.Hash256Hex(want.id)
+				info, ok := features[hash]
+				require.Equal(t, want.listed, ok)
+				expected := map[string]any{"name": name, "supported": want.supported, "enabled": false}
+				if role == types.RoleAdmin {
+					expected["vetoed"] = want.vetoed
+				}
+				if want.listed {
+					require.Equal(t, expected, info)
+				}
+				for _, selector := range []string{name, hash} {
+					params := json.RawMessage(fmt.Sprintf(`{"feature":%q}`, selector))
+					single, rpcErr := method.Handle(ctx, params)
+					if !want.listed {
+						require.NotNil(t, rpcErr)
+						require.Equal(t, "badFeature", rpcErr.ErrorString)
+						require.Equal(t, 40, rpcErr.Code)
+						continue
+					}
+					require.Nil(t, rpcErr)
+					require.Equal(t, map[string]any{hash: expected}, single)
+				}
+			}
+		}
+	}
+}

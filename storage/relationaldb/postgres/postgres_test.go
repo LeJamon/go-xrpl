@@ -468,9 +468,11 @@ func TestEveryRecordedSchemaVersionUpgrades(t *testing.T) {
 			})
 			dsn := postgresDSNWithSchema(t, os.Getenv(postgresDSNEnv), schema)
 			createHistoricalPostgresDatabase(t, dsn, version)
-			upgraded, err := NewRepositoryManager(
+			initial := relationaldb.AmendmentVoteRecord{Amendment: strings.Repeat("B", 64), Name: "Beta"}
+			upgraded, err := NewRepositoryManagerWithVotes(
 				context.Background(),
 				relationaldb.NewConfig().WithConnectionString(dsn),
+				[]relationaldb.AmendmentVoteRecord{initial},
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -486,6 +488,12 @@ func TestEveryRecordedSchemaVersionUpgrades(t *testing.T) {
 			}
 			if version > 0 {
 				assertHistoricalPostgresData(t, upgraded, version)
+			}
+			if version < 3 {
+				votes, err := upgraded.Amendment().LoadAmendmentVotes(t.Context())
+				if err != nil || len(votes) != 1 || *votes[0] != initial {
+					t.Fatalf("amendment vote not initialized: votes=%v err=%v", votes, err)
+				}
 			}
 		})
 	}

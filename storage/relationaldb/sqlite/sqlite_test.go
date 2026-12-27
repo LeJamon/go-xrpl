@@ -621,12 +621,34 @@ func TestFutureSchemaVersionRejected(t *testing.T) {
 	}
 }
 
+func TestInitialAmendmentVotesRollback(t *testing.T) {
+	dir := t.TempDir()
+	initial := relationaldb.AmendmentVoteRecord{Amendment: strings.Repeat("A", 64), Name: "Alpha"}
+	invalid := relationaldb.AmendmentVoteRecord{Amendment: "invalid"}
+	_, err := NewRepositoryManagerWithVotes(t.Context(), dir, Settings{}, []relationaldb.AmendmentVoteRecord{initial, invalid})
+	if !errors.Is(err, relationaldb.ErrInvalidData) {
+		t.Fatalf("invalid initial vote error = %v, want ErrInvalidData", err)
+	}
+
+	retry := relationaldb.AmendmentVoteRecord{Amendment: strings.Repeat("B", 64), Name: "Beta", Vetoed: true}
+	rm, err := NewRepositoryManagerWithVotes(t.Context(), dir, Settings{}, []relationaldb.AmendmentVoteRecord{retry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rm.Close()
+	votes, err := rm.Amendment().LoadAmendmentVotes(t.Context())
+	if err != nil || len(votes) != 1 || *votes[0] != retry {
+		t.Fatalf("votes after retry = %v, err=%v", votes, err)
+	}
+}
+
 func TestEveryRecordedSchemaVersionUpgrades(t *testing.T) {
 	for version := 0; version <= len(ledgerMigrations); version++ {
 		t.Run(fmt.Sprintf("version-%d", version), func(t *testing.T) {
 			dir := t.TempDir()
 			createHistoricalSQLiteDatabases(t, dir, version)
-			upgraded, err := NewRepositoryManager(context.Background(), dir, Settings{})
+			initial := relationaldb.AmendmentVoteRecord{Amendment: strings.Repeat("B", 64), Name: "Beta"}
+			upgraded, err := NewRepositoryManagerWithVotes(t.Context(), dir, Settings{}, []relationaldb.AmendmentVoteRecord{initial})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -640,10 +662,15 @@ func TestEveryRecordedSchemaVersionUpgrades(t *testing.T) {
 					t.Fatalf("schema version = %d, want %d", got, len(ledgerMigrations))
 				}
 			}
-			if version == 0 {
-				return
+			if version > 0 {
+				assertHistoricalSQLiteData(t, upgraded, version)
 			}
-			assertHistoricalSQLiteData(t, upgraded, version)
+			if version < 3 {
+				votes, err := upgraded.Amendment().LoadAmendmentVotes(t.Context())
+				if err != nil || len(votes) != 1 || *votes[0] != initial {
+					t.Fatalf("amendment vote not initialized: votes=%v err=%v", votes, err)
+				}
+			}
 		})
 	}
 }
