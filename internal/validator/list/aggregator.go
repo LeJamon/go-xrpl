@@ -865,10 +865,11 @@ func (a *Aggregator) handleRevocation(pubKey PublisherKey, asyncDispatch bool) {
 }
 
 // computeValidatorCountsLocked counts, per unrevoked validator master key, how
-// many publishers with a live (available, effective, unexpired) list carry
-// it. Caller must hold a.mu and filters by threshold afterwards. As a
-// side effect the listed-NodeID snapshot is republished, so IsListed
-// tracks every count recompute (ingest, Tick, trusted-set reads).
+// many entries in live (available, effective, unexpired) publisher lists carry
+// it. Each occurrence contributes to the threshold, including repeated entries
+// from one publisher. Caller must hold a.mu and filters by threshold afterwards.
+// As a side effect the listed-NodeID snapshot is republished, so IsListed tracks
+// every count recompute (ingest, Tick, trusted-set reads).
 func (a *Aggregator) computeValidatorCountsLocked(now time.Time) map[[33]byte]int {
 	counts := make(map[[33]byte]int, 64)
 	listedMasters := make(map[[33]byte]struct{}, 64)
@@ -885,14 +886,7 @@ func (a *Aggregator) computeValidatorCountsLocked(now time.Time) map[[33]byte]in
 		if !s.Effective.IsZero() && s.Effective.After(now) {
 			continue
 		}
-		// Use a set per publisher so duplicate entries in one
-		// publisher's list don't double-count toward the threshold.
-		seen := make(map[[33]byte]struct{}, len(s.Validators))
 		for _, k := range s.Validators {
-			if _, dup := seen[k]; dup {
-				continue
-			}
-			seen[k] = struct{}{}
 			if a.validatorManifests != nil && a.validatorManifests.Revoked(k) {
 				continue
 			}
