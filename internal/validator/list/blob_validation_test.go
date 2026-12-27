@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func requireInvalidReplacement(t *testing.T, raw string) {
+func newBlobTestAggregator(t *testing.T) (*publisherFixture, *list.Aggregator) {
 	t.Helper()
 	pub := newPublisher(t, 0x01, 0x02)
 	agg, err := list.New(list.Config{
@@ -22,6 +22,12 @@ func requireInvalidReplacement(t *testing.T, raw string) {
 		Clock:              fixedClock(),
 	})
 	require.NoError(t, err)
+	return pub, agg
+}
+
+func requireInvalidReplacement(t *testing.T, raw string) {
+	t.Helper()
+	pub, agg := newBlobTestAggregator(t)
 	listed := [][33]byte{derivedValidatorKey(0x20)}
 	blob, sig := pub.signList(t, 1, 0, fixedClock()().Add(time.Hour).Unix(), listed)
 	require.Equal(t, list.Accepted, mustApply(t, agg, pub.manifestB64, blob, sig))
@@ -44,6 +50,7 @@ func TestAggregator_ApplyList_InvalidDocument(t *testing.T) {
 		{"duplicate key", `"validators":[{"validation_public_key":null,"validation_public_key":"zz"}]}`},
 		{"escaped duplicate", `"validators":[{"manifest":"a","\u006danifest":"b"}]}`},
 		{"nested duplicate", `"validators":[{"extra":{"x":1,"x":2}}]}`},
+		{"equivalent surrogate pairs", `"validators":[{"\uD83D\u0041":1,"\uD83D\uDC41":2}]}`},
 		{"oversized integer", `"validators":[4294967296]}`},
 		{"undersized integer", `"validators":[{"validation_public_key":-2147483649}]}`},
 		{"real overflow", `"validators":[{"manifest":1e400}]}`},
@@ -70,15 +77,7 @@ func TestAggregator_ApplyList_InvalidIntegerFields(t *testing.T) {
 }
 
 func TestAggregator_ApplyList_ReaderBoundaries(t *testing.T) {
-	pub := newPublisher(t, 0x01, 0x02)
-	agg, err := list.New(list.Config{
-		PublisherKeys:      []list.PublisherKey{list.PublisherKey(pub.masterPub)},
-		Threshold:          1,
-		ValidatorManifests: manifest.NewCache(),
-		PublisherManifests: manifest.NewCache(),
-		Clock:              fixedClock(),
-	})
-	require.NoError(t, err)
+	pub, agg := newBlobTestAggregator(t)
 	nested := strings.Repeat("[", 24) + "0" + strings.Repeat("]", 24)
 	raw := `{/*list*/"sequence":2147483647,"expiration":2147483647,"effective":-0,` +
 		`"validators":[4294967295,-2147483648],"extra":` + nested + `} trailing`
@@ -88,4 +87,16 @@ func TestAggregator_ApplyList_ReaderBoundaries(t *testing.T) {
 	require.Len(t, snapshot, 1)
 	require.Equal(t, uint32(2147483647), snapshot[0].Sequence)
 	require.True(t, snapshot[0].EffectiveSet)
+}
+
+func TestAggregator_ApplyList_SurrogateEscapesInIgnoredEntries(t *testing.T) {
+	pub, agg := newBlobTestAggregator(t)
+	key := derivedValidatorKey(0x20)
+	raw := fmt.Sprintf(`{"sequence":1,"expiration":2000000000,"validators":[
+		"\uD83D\u0041",{"\uDC01":1,"\uDC02":2},{"validation_public_key":"%x"}
+	]}`, key)
+	blob, sig := pub.signBlob([]byte(raw))
+	require.Equal(t, list.Accepted, mustApply(t, agg, pub.manifestB64, blob, sig))
+	_, trusted := agg.TrustedValidators()
+	require.Equal(t, [][33]byte{key}, trusted)
 }

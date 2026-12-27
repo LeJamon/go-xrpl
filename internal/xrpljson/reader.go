@@ -72,10 +72,15 @@ func lineColumn(data []byte, offset int) (line, column int) {
 	return line, column
 }
 
+type Reader struct {
+	// StrictSurrogates requires a low surrogate after a high surrogate in RPC requests.
+	StrictSurrogates bool
+}
+
 // Parse reads the first root value, allowing comments and rejecting duplicate
 // object members at any depth. Bytes following the root are ignored.
-func Parse(data []byte) (Document, error) {
-	p := parser{data: data}
+func (r Reader) Parse(data []byte) (Document, error) {
+	p := parser{Reader: r, data: data}
 	canonical, err := p.parseValue(0)
 	if err != nil {
 		return Document{}, err
@@ -94,6 +99,7 @@ func Parse(data []byte) (Document, error) {
 }
 
 type parser struct {
+	Reader
 	data []byte
 	pos  int
 }
@@ -243,7 +249,7 @@ func (p *parser) parseString() ([]byte, string, int, error) {
 		if p.data[p.pos] == '"' {
 			p.pos++
 			raw := p.data[start:p.pos]
-			value, message, extra := decodeJSONString(raw, start)
+			value, message, extra := p.decodeJSONString(raw, start)
 			if message != "" {
 				return nil, "", start, p.errorWithExtra(message, start, extra)
 			}
@@ -256,7 +262,7 @@ func (p *parser) parseString() ([]byte, string, int, error) {
 	return nil, "", start, p.error("Syntax error: value, object or array expected.", start)
 }
 
-func decodeJSONString(raw []byte, base int) (string, string, int) {
+func (p *parser) decodeJSONString(raw []byte, base int) (string, string, int) {
 	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
 		return "", "Syntax error: value, object or array expected.", -1
 	}
@@ -306,13 +312,24 @@ func decodeJSONString(raw []byte, base int) (string, string, int) {
 				if !ok {
 					return "", message, extra
 				}
+				if !p.StrictSurrogates {
+					// The list reader uses the low ten bits of any second escape.
+					second = 0xDC00 | (second & 0x3FF)
+				}
 				codePoint = utf16.DecodeRune(codePoint, second)
 				if codePoint == utf8.RuneError {
 					return "", "low surrogate expected in second half of unicode surrogate pair", base + i
 				}
 				i += 4
 			}
-			decoded.WriteRune(codePoint)
+			if !p.StrictSurrogates && codePoint >= 0xDC00 && codePoint <= 0xDFFF {
+				// Keep unpaired low surrogates distinct during member name comparisons.
+				decoded.WriteByte(0xED)
+				decoded.WriteByte(0x80 | byte(codePoint>>6)&0x3F)
+				decoded.WriteByte(0x80 | byte(codePoint)&0x3F)
+			} else {
+				decoded.WriteRune(codePoint)
+			}
 		default:
 			return "", "Bad escape sequence in string", base + i
 		}

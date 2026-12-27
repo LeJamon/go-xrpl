@@ -63,7 +63,7 @@ func parseBlob(rawBlob []byte) (*blobJSON, Disposition, error) {
 	if err != nil {
 		return nil, Invalid, fmt.Errorf("blob base64 decode: %w", err)
 	}
-	doc, err := xrpljson.Parse(decoded)
+	doc, err := xrpljson.Reader{}.Parse(decoded)
 	if err != nil {
 		return nil, Invalid, fmt.Errorf("blob JSON parse: %w", err)
 	}

@@ -26,7 +26,7 @@ func rpcJSONDiagnostic(err error) string {
 }
 
 func parseRPCDocument(data []byte) (rpcJSONDocument, error) {
-	doc, err := xrpljson.Parse(data)
+	doc, err := xrpljson.Reader{StrictSurrogates: true}.Parse(data)
 	return rpcJSONDocument{raw: doc.Raw, value: doc.Value}, err
 }
 
