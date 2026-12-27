@@ -3,7 +3,6 @@ package list
 import (
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -41,23 +40,12 @@ const (
 // verification work.
 const maxSupportedBlobs = 5
 
-// blobJSON is the schema published in vl.ripple.com-style envelopes and
-// embedded in ValidatorListCollection messages.
-// Decoded from the base64-encoded blob bytes.
-//
-// Fields beyond these are tolerated and ignored — rippled's JSON parser
-// is lenient and forward-compatibility relies on it.
 type blobJSON struct {
-	Sequence   uint32        `json:"sequence"`
-	Expiration uint32        `json:"expiration"`
-	Effective  uint32        `json:"effective,omitempty"`
-	Validators []blobEntryJS `json:"validators"`
-	// EffectiveSet records whether `effective` was JSON-present in the
-	// blob (distinct from the JSON-default zero). Rippled gates the RPC
-	// `effective` emit on `validFrom != TimeKeeper::time_point{}` at
-	// ValidatorList.cpp:1682; without this sentinel the ripple-epoch
-	// offset turns an absent field into a synthetic 2000-Jan-01 stamp.
-	EffectiveSet bool `json:"-"`
+	Sequence     uint32
+	Expiration   uint32
+	Effective    uint32
+	EffectiveSet bool
+	Validators   []blobEntryJS
 }
 
 // blobEntryJS is a single validator entry inside a publisher blob. The
@@ -70,40 +58,6 @@ type blobEntryJS struct {
 	Manifest            string
 }
 
-// UnmarshalJSON leaves a malformed entry empty so the rest of the list still applies.
-func (e *blobEntryJS) UnmarshalJSON(data []byte) error {
-	*e = blobEntryJS{}
-	var fields map[string]envelopeString
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return nil
-	}
-	key := fields["validation_public_key"]
-	if !key.Valid {
-		return nil
-	}
-	e.ValidationPublicKey = key.Value
-	e.Manifest = fields["manifest"].Value
-	return nil
-}
-
-// parseBlob decodes the base64-encoded blob, JSON-unmarshals the inner
-// payload, and returns the parsed structure. Every parse / structure
-// failure returns Invalid — matching rippled ValidatorList.cpp:1390-1437
-// which folds bad-base64, bad-JSON, missing-required-field, wrong-type,
-// and validity-window violations all into ListDisposition::invalid.
-//
-// Required fields (rippled lines 1394-1397): `sequence` (int),
-// `expiration` (int), `validators` (array). `effective` is optional but
-// must be an integer when present. Absence is a hard reject — the
-// silent-zero-coercion json.Unmarshal default would let a malformed
-// publisher feed produce an empty trusted set without ever surfacing
-// the error.
-//
-// Per-entry validator pubkey validation is intentionally deferred to
-// applyAcceptedLocked: rippled at ValidatorList.cpp:1250-1273 logs and
-// silently skips malformed entries rather than rejecting the surrounding
-// blob, so a publisher mistake on one entry does not poison the whole
-// list.
 func parseBlob(rawBlob []byte) (*blobJSON, Disposition, error) {
 	decoded, err := decodeBase64Tolerant(rawBlob)
 	if err != nil {
@@ -113,37 +67,44 @@ func parseBlob(rawBlob []byte) (*blobJSON, Disposition, error) {
 	if err != nil {
 		return nil, Invalid, fmt.Errorf("blob JSON parse: %w", err)
 	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(doc.Raw, &raw); err != nil {
-		return nil, Invalid, fmt.Errorf("blob JSON unmarshal: %w", err)
+	fields, ok := doc.Value.(map[string]any)
+	if !ok {
+		return nil, Invalid, errors.New("blob must be an object")
 	}
-	seqRaw, hasSeq := raw["sequence"]
-	expRaw, hasExp := raw["expiration"]
-	valsRaw, hasVals := raw["validators"]
-	if !hasSeq || !hasExp || !hasVals {
-		return nil, Invalid, fmt.Errorf("blob missing required field(s); have sequence=%t expiration=%t validators=%t", hasSeq, hasExp, hasVals)
+	sequence, ok := fields["sequence"].(int32)
+	if !ok || sequence < 0 {
+		return nil, Invalid, errors.New("blob sequence must be a nonnegative int32")
 	}
-	b := blobJSON{}
-	if err := json.Unmarshal(seqRaw, &b.Sequence); err != nil {
-		return nil, Invalid, fmt.Errorf("blob sequence not uint32: %w", err)
+	expiration, ok := fields["expiration"].(int32)
+	if !ok || expiration < 0 {
+		return nil, Invalid, errors.New("blob expiration must be a nonnegative int32")
 	}
-	if err := json.Unmarshal(expRaw, &b.Expiration); err != nil {
-		return nil, Invalid, fmt.Errorf("blob expiration not uint32: %w", err)
-	}
-	if effRaw, ok := raw["effective"]; ok {
-		if err := json.Unmarshal(effRaw, &b.Effective); err != nil {
-			return nil, Invalid, fmt.Errorf("blob effective not uint32: %w", err)
+	b := blobJSON{Sequence: uint32(sequence), Expiration: uint32(expiration)}
+	if value, present := fields["effective"]; present {
+		effective, ok := value.(int32)
+		if !ok || effective < 0 {
+			return nil, Invalid, errors.New("blob effective must be a nonnegative int32")
 		}
+		b.Effective = uint32(effective)
 		b.EffectiveSet = true
-	}
-	if err := json.Unmarshal(valsRaw, &b.Validators); err != nil {
-		return nil, Invalid, fmt.Errorf("blob validators not array: %w", err)
-	}
-	if b.Validators == nil {
-		return nil, Invalid, errors.New("blob validators not array: null")
 	}
 	if b.Expiration <= b.Effective {
 		return nil, Invalid, fmt.Errorf("blob expiration %d <= effective %d", b.Expiration, b.Effective)
+	}
+	entries, ok := fields["validators"].([]any)
+	if !ok {
+		return nil, Invalid, errors.New("blob validators must be an array")
+	}
+	b.Validators = make([]blobEntryJS, len(entries))
+	for i, entry := range entries {
+		obj, _ := entry.(map[string]any)
+		key, ok := obj["validation_public_key"].(string)
+		if !ok {
+			continue
+		}
+		// Even an undecodable string key can carry a manifest for a listed validator.
+		b.Validators[i].ValidationPublicKey = key
+		b.Validators[i].Manifest, _ = obj["manifest"].(string)
 	}
 	return &b, Accepted, nil
 }

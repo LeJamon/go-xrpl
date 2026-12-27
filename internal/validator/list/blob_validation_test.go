@@ -1,6 +1,7 @@
 package list_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,19 @@ func TestAggregator_ApplyList_InvalidDocument(t *testing.T) {
 	}
 }
 
+func TestAggregator_ApplyList_InvalidIntegerFields(t *testing.T) {
+	for _, field := range []string{"sequence", "expiration", "effective"} {
+		for _, raw := range []string{"null", "-1", "2147483648", "4294967295", "2.0", "2e0", "true", `"2"`} {
+			t.Run(field+"/"+raw, func(t *testing.T) {
+				values := map[string]string{"sequence": "2", "expiration": "2000000000", "effective": "0"}
+				values[field] = raw
+				requireInvalidReplacement(t, fmt.Sprintf(`{"sequence":%s,"expiration":%s,"effective":%s,"validators":[]}`,
+					values["sequence"], values["expiration"], values["effective"]))
+			})
+		}
+	}
+}
+
 func TestAggregator_ApplyList_ReaderBoundaries(t *testing.T) {
 	pub := newPublisher(t, 0x01, 0x02)
 	agg, err := list.New(list.Config{
@@ -66,7 +80,12 @@ func TestAggregator_ApplyList_ReaderBoundaries(t *testing.T) {
 	})
 	require.NoError(t, err)
 	nested := strings.Repeat("[", 24) + "0" + strings.Repeat("]", 24)
-	raw := `{/*list*/"sequence":1,"expiration":2000000000,"validators":[4294967295,-2147483648],"extra":` + nested + `} trailing`
+	raw := `{/*list*/"sequence":2147483647,"expiration":2147483647,"effective":-0,` +
+		`"validators":[4294967295,-2147483648],"extra":` + nested + `} trailing`
 	blob, sig := pub.signBlob([]byte(raw))
 	require.Equal(t, list.Accepted, mustApply(t, agg, pub.manifestB64, blob, sig))
+	snapshot := agg.PublisherSnapshot()
+	require.Len(t, snapshot, 1)
+	require.Equal(t, uint32(2147483647), snapshot[0].Sequence)
+	require.True(t, snapshot[0].EffectiveSet)
 }
