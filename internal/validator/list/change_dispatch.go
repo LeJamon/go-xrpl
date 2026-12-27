@@ -22,6 +22,7 @@ type changeEvent struct {
 type changeDispatcher struct {
 	mu       sync.Mutex
 	events   []changeEvent
+	settled  []changeEvent
 	draining bool
 }
 
@@ -58,6 +59,12 @@ func (d *changeDispatcher) enqueue(event changeEvent) {
 	d.mu.Unlock()
 }
 
+func (d *changeDispatcher) afterDrain(fn func()) {
+	d.mu.Lock()
+	d.settled = append(d.settled, changeEvent{callback: func([]consensus.NodeID, [][33]byte) { fn() }})
+	d.mu.Unlock()
+}
+
 func (d *changeDispatcher) drain(logger *slog.Logger) {
 	if !d.beginDrain() {
 		return
@@ -79,8 +86,13 @@ func (d *changeDispatcher) drainOwned(logger *slog.Logger) {
 	for {
 		d.mu.Lock()
 		if len(d.events) == 0 {
+			settled := d.settled
+			d.settled = nil
 			d.draining = false
 			d.mu.Unlock()
+			for _, event := range settled {
+				invokeChange(event, logger)
+			}
 			return
 		}
 		event := d.events[0]

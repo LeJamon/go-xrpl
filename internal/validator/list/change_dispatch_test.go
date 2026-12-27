@@ -78,12 +78,13 @@ func TestPublisherListingsFollowQueuedTrustChanges(t *testing.T) {
 	type membership struct{ trusted, listed [][33]byte }
 	var snapshots []membership
 	entered, release := make(chan struct{}), make(chan struct{})
-	agg.OnMembershipChange(func(_ []consensus.NodeID, trusted, listed [][33]byte) {
+	agg.OnMembershipChange(func(_ []consensus.NodeID, trusted, listed [][33]byte) func() {
 		if len(snapshots) == 0 {
 			close(entered)
 			<-release
 		}
 		snapshots = append(snapshots, membership{trusted, listed})
+		return nil
 	})
 	update := func(key [33]byte, others ...[33]byte) {
 		agg.mu.Lock()

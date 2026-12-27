@@ -220,10 +220,12 @@ func (a *Adaptor) GetListedAndTrustedMasterKeys() (listed, trusted [][33]byte) {
 // mismatch is logged at WARN and the longer slice truncated (defensive only).
 // Pass (nil, nil) to clear the set (standalone transition).
 func (a *Adaptor) SetTrustedValidators(validators []consensus.NodeID, masterKeys [][33]byte) {
-	a.setTrustedValidators(validators, masterKeys, nil)
+	if settled := a.setTrustedValidators(validators, masterKeys, nil); settled != nil {
+		settled()
+	}
 }
 
-func (a *Adaptor) setTrustedValidators(validators []consensus.NodeID, masterKeys, publisherListings [][33]byte) {
+func (a *Adaptor) setTrustedValidators(validators []consensus.NodeID, masterKeys, publisherListings [][33]byte) func() {
 	if len(validators) != len(masterKeys) && (len(validators) > 0 || len(masterKeys) > 0) {
 		a.logger.Warn("SetTrustedValidators: validators / masterKeys length mismatch; truncating to shorter",
 			"validators_count", len(validators),
@@ -240,10 +242,10 @@ func (a *Adaptor) setTrustedValidators(validators []consensus.NodeID, masterKeys
 	listedValidators := slices.Clone(validators)
 	listedMasterKeys := slices.Clone(masterKeys)
 	trustedValidators, trustedMasterKeys := withoutRevoked(a.validatorManifests, listedValidators, listedMasterKeys)
-	a.publishTrustLocked(listedValidators, listedMasterKeys, publisherListings, trustedValidators, trustedMasterKeys)
+	return a.publishTrustLocked(listedValidators, listedMasterKeys, publisherListings, trustedValidators, trustedMasterKeys)
 }
 
-func (a *Adaptor) dropRevokedValidators() {
+func (a *Adaptor) dropRevokedValidators() func() {
 	a.trustTransitionMu.Lock()
 	defer a.trustTransitionMu.Unlock()
 
@@ -254,9 +256,10 @@ func (a *Adaptor) dropRevokedValidators() {
 	a.mu.Unlock()
 	filteredValidators, filteredMasterKeys := withoutRevoked(a.validatorManifests, listedValidators, listedMasterKeys)
 	// Revocations are permanent, so an unchanged count means the same set.
-	if len(filteredMasterKeys) != trusted {
-		a.publishTrustLocked(listedValidators, listedMasterKeys, publisherListings, filteredValidators, filteredMasterKeys)
+	if len(filteredMasterKeys) == trusted {
+		return nil
 	}
+	return a.publishTrustLocked(listedValidators, listedMasterKeys, publisherListings, filteredValidators, filteredMasterKeys)
 }
 
 func withoutRevoked(manifests *manifest.Cache, validators []consensus.NodeID, masterKeys [][33]byte) ([]consensus.NodeID, [][33]byte) {
@@ -283,13 +286,14 @@ func nodeSet(nodes []consensus.NodeID) map[consensus.NodeID]struct{} {
 	return set
 }
 
-// publishTrustLocked takes ownership of its inputs. Caller holds trustTransitionMu.
+// publishTrustLocked takes ownership of its inputs. Caller holds trustTransitionMu
+// and runs the returned func after unlocking.
 func (a *Adaptor) publishTrustLocked(
 	listedValidators []consensus.NodeID,
 	listedMasterKeys, publisherListings [][33]byte,
 	validators []consensus.NodeID,
 	masterKeys [][33]byte,
-) {
+) func() {
 	newSet := nodeSet(validators)
 
 	a.trustUpdateMu.Lock()
@@ -340,13 +344,7 @@ func (a *Adaptor) publishTrustLocked(
 	if onTrustChanged != nil {
 		onTrustChanged(validators, quorum)
 	}
-	// The tracker callback is intentionally run while the transition gate is
-	// closed. Recheck once the matching snapshot is installed and the gate is
-	// open so evidence collected during the transition can be promoted.
-	a.trustTransitioning.Store(false)
-	if onTrustSettled != nil {
-		onTrustSettled()
-	}
+	return onTrustSettled
 }
 
 // GetQuorum returns the current quorum requirement, recomputed on
@@ -687,7 +685,9 @@ func (a *Adaptor) RefreshUNLState() func() {
 	if a.refreshUNL != nil {
 		afterUnlock = a.refreshUNL()
 	}
-	a.dropRevokedValidators()
+	if settled := a.dropRevokedValidators(); settled != nil {
+		settled()
+	}
 	return afterUnlock
 }
 
