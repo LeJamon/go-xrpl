@@ -35,6 +35,9 @@ func (m *bookOffersMock) GetLedgerByHash(hash [32]byte) (types.LedgerReader, err
 	if m.getLedgerByHashFn != nil {
 		return m.getLedgerByHashFn(hash)
 	}
+	if hash == m.serverInfo.ClosedLedgerHash {
+		return m.mockLedgerService.GetLedgerByHash(hash)
+	}
 	return nil, errors.New("ledger not found")
 }
 
@@ -1531,6 +1534,7 @@ func TestBookOffersLedgerIndexPassthrough(t *testing.T) {
 		}, nil
 	}
 
+	ledgerHash := handlers.FormatLedgerHash([32]byte{2})
 	tests := []struct {
 		name          string
 		ledgerIndex   any
@@ -1539,22 +1543,22 @@ func TestBookOffersLedgerIndexPassthrough(t *testing.T) {
 		{
 			name:          "validated",
 			ledgerIndex:   "validated",
-			expectedIndex: "2",
+			expectedIndex: ledgerHash,
 		},
 		{
 			name:          "current (default)",
 			ledgerIndex:   nil,
-			expectedIndex: "3",
+			expectedIndex: "current",
 		},
 		{
 			name:          "closed",
 			ledgerIndex:   "closed",
-			expectedIndex: "2",
+			expectedIndex: ledgerHash,
 		},
 		{
 			name:          "numeric sequence",
 			ledgerIndex:   2,
-			expectedIndex: "2",
+			expectedIndex: ledgerHash,
 		},
 	}
 

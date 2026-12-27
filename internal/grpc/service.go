@@ -33,7 +33,7 @@ var errLedgerNotSynced = errors.New("notSynced")
 type LedgerLookup interface {
 	GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error)
 	GetLedgerBySequence(seq uint32) (*ledger.Ledger, error)
-	GetClosedLedger() *ledger.Ledger
+	GetClosedLedgerForRead(context.Context) (*ledger.Ledger, error)
 	GetValidatedLedger() *ledger.Ledger
 	GetValidatedLedgerAge() time.Duration
 	GetOpenLedger() *ledger.Ledger
@@ -127,7 +127,10 @@ func (s *Server) resolveLedgerSelection(ctx context.Context, selection ledgersel
 			if stale, _ := s.validatedLedgerState(); stale {
 				return nil, false, errLedgerNotSynced
 			}
-			l := s.lookup.GetClosedLedger()
+			l, err := s.lookup.GetClosedLedgerForRead(ctx)
+			if err != nil {
+				return nil, false, err
+			}
 			if s.shortcutLedgerLagged(l) {
 				return nil, false, errLedgerNotSynced
 			}
@@ -172,7 +175,7 @@ func (s *Server) validatedLedgerState() (stale bool, sequence uint32) {
 }
 
 func (s *Server) shortcutLedgerLagged(l *ledger.Ledger) bool {
-	if l == nil || s.lookup.IsStandalone() {
+	if l == nil {
 		return false
 	}
 	validated := s.lookup.GetValidatedLedger()

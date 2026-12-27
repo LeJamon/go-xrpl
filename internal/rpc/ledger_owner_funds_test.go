@@ -55,10 +55,17 @@ type ownerFundsLedgerMock struct {
 	*ledgerMock
 	view     types.LedgerStateView
 	hashView types.LedgerStateView
+	openView types.LedgerStateView
 	reader   types.LedgerReader
 }
 
 func (m *ownerFundsLedgerMock) GetLedgerViewBySeq(seq uint32) (types.LedgerStateView, types.LedgerReader, error) {
+	return m.view, m.reader, nil
+}
+func (m *ownerFundsLedgerMock) GetOpenLedgerView() (types.LedgerStateView, types.LedgerReader, error) {
+	if m.openView != nil {
+		return m.openView, m.reader, nil
+	}
 	return m.view, m.reader, nil
 }
 func (m *ownerFundsLedgerMock) GetLedgerViewByHash(hash [32]byte) (types.LedgerStateView, types.LedgerReader, error) {

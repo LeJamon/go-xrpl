@@ -1154,15 +1154,16 @@ func TestAccountObjectsLedgerSpecification(t *testing.T) {
 
 	validAccount := "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
 
+	ledgerHash := handlers.FormatLedgerHash([32]byte{2})
 	tests := []struct {
 		name              string
 		ledgerIndex       any
 		expectLedgerIndex string
 	}{
-		{"validated", "validated", "2"},
-		{"current", "current", "3"},
-		{"closed", "closed", "2"},
-		{"integer", 2, "2"},
+		{"validated", "validated", ledgerHash},
+		{"current", "current", "current"},
+		{"closed", "closed", ledgerHash},
+		{"integer", 2, ledgerHash},
 	}
 
 	for _, tc := range tests {
@@ -1212,8 +1213,8 @@ func TestAccountObjectsLedgerSpecification(t *testing.T) {
 
 		_, rpcErr := method.Handle(ctx, paramsJSON)
 		require.Nil(t, rpcErr)
-		assert.Equal(t, "3", capturedLedgerIndex,
-			"Default ledger_index should pin the current ledger sequence")
+		assert.Equal(t, "current", capturedLedgerIndex,
+			"Default ledger_index should select the current ledger")
 	})
 
 	t.Run("ledger not found returns ledger not found error", func(t *testing.T) {

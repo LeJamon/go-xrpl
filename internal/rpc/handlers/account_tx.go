@@ -246,7 +246,7 @@ func (m *AccountTxMethod) accountTransactionsJSON(ctx *types.RpcContext, result 
 			}
 		}
 		var entry *types.LedgerContext
-		if ledger, err := ledgerService.GetLedgerBySequence(seq); err == nil && ledger != nil {
+		if ledger, err := ledgerService.GetLedgerBySequence(seq); err == nil && ledger != nil && ledger.IsValidated() {
 			entry = &types.LedgerContext{Hash: ledger.Hash(), CloseTime: ledger.CloseTime()}
 		}
 		ledgerCache[seq] = entry

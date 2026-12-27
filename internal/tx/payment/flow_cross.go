@@ -241,22 +241,14 @@ func FlowCross(
 	result := Flow(sandbox, strands, deliver, partialPayment, &takerQuality, &sendMax, ammCtx, true,
 		flowOpts...)
 
-	// Apply the flow sandbox changes to our root sandbox only on success.
-	// Reference: rippled finishFlow (Flow.cpp:42-45) applies the flow sandbox
-	// solely on tesSUCCESS; a tecPATH_PARTIAL (only produced under
-	// partialPayment=false, i.e. a FillOrKill under-fill) discards the partial
-	// crossing — mirroring CreateOffer.cpp where flowCross then reports the offer
-	// as uncrossed. removableOffers is still returned so the caller can erase it.
-	if result.Result == ter.TesSUCCESS && result.Sandbox != nil {
-		if err := result.Sandbox.Apply(sandbox); err != nil {
-			return FlowCrossResult{
-				TakerGot:        ZeroXRPEitherAmount(),
-				TakerPaid:       ZeroXRPEitherAmount(),
-				TakerPaidNet:    ZeroXRPEitherAmount(),
-				Sandbox:         sandbox,
-				RemovableOffers: nil,
-				Result:          ter.TefINTERNAL,
-			}
+	removableOffers, err := result.finish(sandbox)
+	if err != nil {
+		return FlowCrossResult{
+			TakerGot:     ZeroXRPEitherAmount(),
+			TakerPaid:    ZeroXRPEitherAmount(),
+			TakerPaidNet: ZeroXRPEitherAmount(),
+			Sandbox:      sandbox,
+			Result:       ter.TefINTERNAL,
 		}
 	}
 
@@ -286,7 +278,7 @@ func FlowCross(
 		TakerPaid:       takerPaidGross,
 		TakerPaidNet:    takerPaidNet,
 		Sandbox:         sandbox,
-		RemovableOffers: result.RemovableOffers,
+		RemovableOffers: removableOffers,
 		Result:          result.Result,
 	}
 }

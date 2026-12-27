@@ -108,22 +108,40 @@ func (t *Tracker) Find(hash [32]byte) *Ledger {
 // (nil,false). Call GetOrCreateWithSequence when the caller has a sequence
 // learned after a hash-only acquisition may already be active.
 func (t *Tracker) GetOrCreate(hash [32]byte, factory func() *Ledger) (l *Ledger, created bool) {
-	return t.getOrCreate(hash, 0, factory)
+	return t.GetOrCreateWithSequence(hash, 0, factory)
 }
 
 // GetOrCreateWithSequence is GetOrCreate with the sequence supplied by the
 // caller. An existing hash-only acquisition adopts the sequence before its
 // snapshot is returned, matching rippled's InboundLedgers::acquire join path.
 func (t *Tracker) GetOrCreateWithSequence(hash [32]byte, seq uint32, factory func() *Ledger) (l *Ledger, created bool) {
-	return t.getOrCreate(hash, seq, factory)
-}
-
-func (t *Tracker) getOrCreate(hash [32]byte, seq uint32, factory func() *Ledger) (l *Ledger, created bool) {
 	if t == nil {
 		return nil, false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	return t.getOrCreateLocked(hash, seq, factory)
+}
+
+// GetOrCreateForRequest returns the failed snapshot to ledger_request until
+// the retry window opens. Check it under the same lock as creation so a
+// concurrent failure cannot be replaced between lookup and admission.
+func (t *Tracker) GetOrCreateForRequest(hash [32]byte, seq uint32, factory func() *Ledger) (*Ledger, bool, *Snapshot) {
+	if t == nil {
+		return nil, false, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.active[hash] == nil {
+		if rec, ok := t.terminal[hash]; ok && rec.snap.Failed && t.clock.Now().Before(rec.at.Add(terminalRetention)) {
+			return nil, false, &rec.snap
+		}
+	}
+	l, created := t.getOrCreateLocked(hash, seq, factory)
+	return l, created, nil
+}
+
+func (t *Tracker) getOrCreateLocked(hash [32]byte, seq uint32, factory func() *Ledger) (*Ledger, bool) {
 	if t.stopped {
 		return nil, false
 	}
@@ -131,7 +149,7 @@ func (t *Tracker) getOrCreate(hash [32]byte, seq uint32, factory func() *Ledger)
 		existing.updateSequence(seq)
 		return existing, false
 	}
-	l = factory()
+	l := factory()
 	if l == nil {
 		return nil, false
 	}

@@ -92,6 +92,7 @@ type PreparedPreferredLedger struct {
 	openView     *openledger.OpenLedger
 	queue        *txq.TxQ
 	staged       *stagedTransactionResults
+	ancestors    []ancestorHash
 	relay        []preferredRelay
 	relayFn      func(blob []byte)
 	privateBytes uint64
@@ -657,7 +658,7 @@ func (p *PreparedPreferredLedger) publishPreferredLocked() error {
 	s.historyComponent.mu.Lock()
 	p.timings.historyWait = time.Since(historyStarted)
 
-	s.fixMismatchLocked(p.parent)
+	s.fixMismatchLocked(p.parent, p.ancestors)
 	s.purgeConflictingHistoryLocked(p.parent)
 	s.putHistoryLocked(p.parent)
 	s.cachePersistedLedgerLocked(p.parent)
@@ -820,6 +821,11 @@ func (p *PreparedPreferredLedger) run() {
 	stageStarted := time.Now()
 	if !p.options.allowReplayFault && !p.options.replaySpeculation {
 		p.staged, err = stageTransactionResultsContext(p.ctx, p.parent, p.parent.Sequence(), p.parent.Hash())
+	}
+	// Only preferred transitions are published through publishPreferredLocked.
+	if err == nil && p.options.preferred {
+		p.ancestors = p.service.ancestorHashes(p.ctx, p.parent)
+		err = p.ctx.Err()
 	}
 	p.timings.stageResults = time.Since(stageStarted)
 	if err == nil && p.options.deferSpeculation {

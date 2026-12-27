@@ -54,6 +54,13 @@ func (m *ledgerDataMock) GetLedgerBySequence(seq uint32) (types.LedgerReader, er
 	}, nil
 }
 
+func (m *ledgerDataMock) GetLedgerByHash(hash [32]byte) (types.LedgerReader, error) {
+	if hash == m.serverInfo.ClosedLedgerHash {
+		return m.GetLedgerBySequence(m.closedLedgerIndex)
+	}
+	return m.mockLedgerService.GetLedgerByHash(hash)
+}
+
 func (m *ledgerDataMock) GetLedgerData(ctx context.Context, ledgerIndex string, limit uint32, marker string) (*types.LedgerDataResult, error) {
 	if m.getLedgerDataFn != nil {
 		return m.getLedgerDataFn(ledgerIndex, limit, marker)

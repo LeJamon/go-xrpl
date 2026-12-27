@@ -101,6 +101,45 @@ func readOfferCleanupAccount(t *testing.T, view tx.LedgerView, account [20]byte)
 	return root
 }
 
+func TestFailedCrossingResult(t *testing.T) {
+	for _, code := range []ter.Result{ter.TecPATH_DRY, ter.TecPATH_PARTIAL, ter.TefEXCEPTION, ter.TelFAILED_PROCESSING} {
+		t.Run(code.String(), func(t *testing.T) {
+			view := newOfferMPTLedgerView()
+			fixture := putSponsoredOffer(t, view, [20]byte{1}, [20]byte{2})
+			sb := payment.NewPaymentSandbox(view)
+			cancel := payment.NewPaymentSandbox(view)
+			flow := payment.FlowCrossResult{
+				Result:          code,
+				RemovableOffers: map[[32]byte]bool{fixture.offerKey.Key: true},
+			}
+
+			require.Equal(t, ter.TesSUCCESS, failedCrossingResult(sb, cancel, &flow, false))
+			for _, sandbox := range []*payment.PaymentSandbox{sb, cancel} {
+				exists, err := sandbox.Exists(fixture.offerKey)
+				require.NoError(t, err)
+				require.False(t, exists)
+			}
+		})
+	}
+}
+
+func TestFailedCrossingPropagatesErrors(t *testing.T) {
+	view := newOfferMPTLedgerView()
+	sb := payment.NewPaymentSandbox(view)
+	cancel := payment.NewPaymentSandbox(view)
+	flow := payment.FlowCrossResult{Result: ter.TecFAILED_PROCESSING}
+	require.Equal(t, ter.TelFAILED_PROCESSING, failedCrossingResult(sb, cancel, &flow, true))
+	require.Equal(t, ter.TecFAILED_PROCESSING, failedCrossingResult(sb, cancel, &flow, false))
+	flow.Result = ter.TefBAD_LEDGER
+	require.Equal(t, ter.TefBAD_LEDGER, failedCrossingResult(sb, cancel, &flow, false))
+
+	key := [32]byte{1}
+	view.data[key] = []byte{1}
+	flow.Result = ter.TelFAILED_PROCESSING
+	flow.RemovableOffers = map[[32]byte]bool{key: true}
+	require.Equal(t, ter.TefINTERNAL, failedCrossingResult(sb, cancel, &flow, false))
+}
+
 func TestRemoveRemovableOffersPropagatesCleanupFailure(t *testing.T) {
 	view := newOfferMPTLedgerView()
 	offerKey := [32]byte{1}

@@ -89,7 +89,7 @@ func TestGetAggregatePriceProjectionAndXRPLArithmetic(t *testing.T) {
 	request["ledger_index"] = "validated"
 	result = callAggregatePrice(t, service, request)
 	assert.Equal(t, uint32(2), result["ledger_index"])
-	assert.Equal(t, strings.Repeat("0", 64), result["ledger_hash"])
+	assert.Equal(t, "02"+strings.Repeat("0", 62), result["ledger_hash"])
 	assert.Equal(t, true, result["validated"])
 	assert.NotContains(t, result, "ledger_current_index")
 }

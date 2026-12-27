@@ -28,6 +28,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
 )
 
@@ -330,7 +331,7 @@ type adaptorLedgers interface {
 	TransactionRules() *amendment.Rules
 	MaxPersistedLedgerSeq(ctx context.Context) uint32
 
-	AcceptConsensusResultWithPublicationGuard(ctx context.Context, parent *ledger.Ledger, txBlobs, disputedBlobs [][]byte, closeTime time.Time, closeTimeCorrect bool, guard func(*ledger.Ledger) (func(), error)) (uint32, error)
+	AcceptConsensusResultWithPublicationGuard(ctx context.Context, parent *ledger.Ledger, txBlobs, disputedBlobs [][]byte, closeTime time.Time, closeTimeCorrect bool, guard func(*ledger.Ledger) (func(), error)) (*ledger.Ledger, error)
 	PreparePreferredLedger(ctx context.Context, parent *ledger.Ledger) (*service.PreparedPreferredLedger, error)
 	SwitchToPreferredLedger(parent *ledger.Ledger) error
 	SetValidatedLedgerAt(seq uint32, expectedHash [32]byte, signTime time.Time)
@@ -649,6 +650,16 @@ func (a *Adaptor) UpdatePeerLCL(peerID uint64, ledger consensus.LedgerID) {
 	a.peerLCLs[peerID] = ledger
 }
 
+func (a *Adaptor) forgetPeerLCL(ledger consensus.LedgerID) {
+	a.peerLCLsMu.Lock()
+	defer a.peerLCLsMu.Unlock()
+	for peerID, reported := range a.peerLCLs {
+		if reported == ledger {
+			delete(a.peerLCLs, peerID)
+		}
+	}
+}
+
 // PeerReportedLedgers returns a snapshot of all known peer LCL hashes.
 func (a *Adaptor) PeerReportedLedgers() []consensus.LedgerID {
 	a.peerLCLsMu.RLock()
@@ -703,8 +714,16 @@ func (a *Adaptor) BroadcastValidation(validation *consensus.Validation) error {
 			if release != nil {
 				release()
 			}
+			if a.events.validationIssued != nil {
+				a.events.validationIssued(validation)
+			}
 		}
-		return a.sender.BroadcastValidation(validation)
+		err := a.sender.BroadcastValidation(validation)
+		var fanoutErr *peermanagement.FanoutError
+		if errors.As(err, &fanoutErr) {
+			return nil // the overlay already logged the slow peers
+		}
+		return err
 	})
 }
 
@@ -738,6 +757,7 @@ type ledgerEvents struct {
 	ledgerSwitched       func(seq uint32, hash, parentHash [32]byte, historyFloor uint32)
 	ledgerFullyValidated func(seq uint32, hash [32]byte)
 	ledgerBuilt          func(seq uint32, hash [32]byte)
+	validationIssued     func(*consensus.Validation)
 }
 
 // setLedgerEvents is called by newRouter, which needs the adaptor built first;
@@ -855,7 +875,7 @@ func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSe
 	a.mu.Lock()
 	historian := a.validationHistorian
 	a.mu.Unlock()
-	seq, err := a.ledgerService.AcceptConsensusResultWithPublicationGuard(
+	built, err := a.ledgerService.AcceptConsensusResultWithPublicationGuard(
 		ctx,
 		parentLedger,
 		txSet.Txs(),
@@ -870,14 +890,11 @@ func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSe
 		return nil, err
 	}
 
-	l, err := a.ledgerService.GetLedgerBySequence(seq)
-	if err != nil {
-		return nil, err
+	seq, hash := built.Sequence(), built.Hash()
+	if signTime, result := a.recheckFullyValidated(seq, hash); result == validationRecheckAccepted {
+		a.ledgerService.SetValidatedLedgerAt(seq, hash, signTime)
 	}
-	if signTime, result := a.recheckFullyValidated(seq, l.Hash()); result == validationRecheckAccepted {
-		a.ledgerService.SetValidatedLedgerAt(seq, l.Hash(), signTime)
-	}
-	return WrapLedger(l), nil
+	return WrapLedger(built), nil
 }
 
 func (a *Adaptor) ValidateLedger(ledger consensus.Ledger) error {

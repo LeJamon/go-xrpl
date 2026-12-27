@@ -157,7 +157,7 @@ func currentPathFindView(services *types.ServiceGraph) func() (types.LedgerState
 	return func() (types.LedgerStateView, error) {
 		ledger := services.Ledger()
 		if source, ok := ledger.(types.LedgerViewSource); ok {
-			view, _, err := source.GetLedgerViewBySeq(ledger.GetCurrentLedgerIndex())
+			view, _, err := source.GetOpenLedgerView()
 			return view, err
 		}
 		return services.LedgerViews().GetClosedLedgerView()

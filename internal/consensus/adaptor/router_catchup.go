@@ -1792,7 +1792,7 @@ func (r *Router) handleLedgerData(msg *peermanagement.InboundMessage) bool {
 	// liTS_CANDIDATE response — feeds the engine via the tx-set path
 	// (consensus-time only).
 	if ld.InfoType == message.LedgerInfoTsCandidate {
-		r.txSetAcquirer.HandleData(ld, uint64(msg.PeerID))
+		r.txSetAcquirer.HandleData(ld, uint64(msg.PeerID), msg.TxSetRequested)
 		return false
 	}
 
@@ -2190,8 +2190,8 @@ func (c *catchupReplayCoordinator) failInboundAcquisitionWithSnapshot(
 	if reason == inbound.ReasonConsensus && il.TransactionOnly() && c.replay.failEntry(il, class) {
 		return
 	}
+	c.admission.markFailedCatchupAcquisition(hash)
 	if reason == inbound.ReasonConsensus {
-		c.admission.markFailedCatchupAcquisition(hash)
 		c.failConsensusRecoveryStep(hash)
 	}
 	if reason == inbound.ReasonConsensus && c.engine != nil {
@@ -2474,6 +2474,7 @@ func (c *catchupReplayCoordinator) publishInboundLedger(result *acquisitionCompl
 			"seq", h.LedgerIndex,
 			"hash", fmt.Sprintf("%x", h.Hash[:8]),
 		)
+		c.retryLedgerPublication()
 		if recoveryTarget {
 			c.completeStoredConsensusRecovery(h.LedgerIndex, h.Hash, h.ParentHash, false)
 		}

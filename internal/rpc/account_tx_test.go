@@ -82,6 +82,7 @@ func TestAccountTxDeliveredAmountHistoricalContext(t *testing.T) {
 		name              string
 		ledgerSequence    uint32
 		closeTime         int64
+		open              bool
 		serializedAmount  string
 		expectedDelivered string
 	}{
@@ -101,6 +102,13 @@ func TestAccountTxDeliveredAmountHistoricalContext(t *testing.T) {
 			ledgerSequence:    4_594_094,
 			closeTime:         446_000_001,
 			expectedDelivered: "100",
+		},
+		{
+			name:              "open ledger at the historical sequence",
+			ledgerSequence:    4_594_094,
+			closeTime:         446_000_001,
+			open:              true,
+			expectedDelivered: "unavailable",
 		},
 		{
 			name:              "serialized amount before cutoffs",
@@ -146,8 +154,8 @@ func TestAccountTxDeliveredAmountHistoricalContext(t *testing.T) {
 					return &mockLedgerReader{
 						seq:       seq,
 						closeTime: tc.closeTime,
-						closed:    true,
-						validated: true,
+						closed:    !tc.open,
+						validated: !tc.open,
 					}, nil
 				}
 				ctx := &types.RpcContext{
@@ -164,6 +172,9 @@ func TestAccountTxDeliveredAmountHistoricalContext(t *testing.T) {
 				require.Nil(t, rpcErr)
 				response := resultToMapData(t, result)
 				entry := response["transactions"].([]any)[0].(map[string]any)
+				if tc.open {
+					require.NotContains(t, entry, "close_time_iso")
+				}
 				responseMeta := entry["meta"].(map[string]any)
 				require.Equal(t, tc.expectedDelivered, responseMeta["delivered_amount"])
 			})

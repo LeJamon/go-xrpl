@@ -289,60 +289,36 @@ func TestRouter_LedgerData_TsCandidate_FeedsEngine(t *testing.T) {
 			"so the dispute tracker indexes against the right hash")
 }
 
-// TestRequestTxSet_WireFormat pins the outbound wire shape that
-// OverlaySender.RequestTxSet produces. Mirrors rippled's
-// PeerImp::getTxSet contract: a TMGetLedger frame with
-// itype=liTS_CANDIDATE and ledger_hash=<txSetID>. The previous
-// TMHaveTransactionSet{tsNEED} format was a no-op against rippled
-// (PeerImp.cpp:2008-2031 only acts on tsHAVE).
-//
-// This is a frame-level check — we encode the same args RequestTxSet
-// uses and assert the round-trip matches. Combined with the
-// txsetRecordingSender capture in router tests above, this gives full
-// coverage of the call shape and the wire shape without standing up a
-// real overlay.
 func TestRequestTxSet_WireFormat(t *testing.T) {
-	id := consensus.TxSetID{
-		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
-		0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
-		0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
-		0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20,
+	id := consensus.TxSetID{1, 2, 3}
+	root := make([]byte, shamap.NodeIDSize)
+	child := make([]byte, shamap.NodeIDSize)
+	child[shamap.NodeIDSize-1] = 1
+	for _, tc := range []struct {
+		name     string
+		node     []byte
+		indirect bool
+		depth    uint32
+	}{
+		{"initial root", root, false, 3},
+		{"root retry", root, true, 3},
+		{"missing child", child, false, 0},
+		{"child retry", child, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frame, err := encodeTxSetRequest(id, [][]byte{tc.node}, tc.indirect)
+			require.NoError(t, err)
+			kind, decoded := decodeFrame(t, frame)
+			require.Equal(t, message.TypeGetLedger, kind)
+			req := decoded.(*message.GetLedger)
+			assert.Equal(t, message.LedgerInfoTsCandidate, req.InfoType)
+			assert.Equal(t, id[:], req.LedgerHash)
+			assert.Equal(t, [][]byte{tc.node}, req.NodeIDs)
+			assert.Equal(t, tc.depth != 0, req.QueryDepthSet)
+			assert.Equal(t, tc.depth, req.QueryDepth)
+			assert.Equal(t, indirectQueryType(tc.indirect), req.QueryType)
+		})
 	}
-
-	// These lines are exactly what OverlaySender.RequestTxSet does;
-	// keep them in sync if that function changes.
-	rootNodeID := make([]byte, 33)
-	msg := &message.GetLedger{
-		InfoType:   message.LedgerInfoTsCandidate,
-		LedgerHash: id[:],
-		QueryDepth: 3,
-		NodeIDs:    [][]byte{rootNodeID},
-	}
-	frame, err := message.EncodeFrame(msg)
-	require.NoError(t, err)
-
-	msgType, decoded := decodeFrame(t, frame)
-	require.Equal(t, message.TypeGetLedger, msgType,
-		"RequestTxSet must use TMGetLedger, NOT TMHaveTransactionSet "+
-			"(#401 root cause)")
-
-	req, ok := decoded.(*message.GetLedger)
-	require.True(t, ok)
-	assert.Equal(t, message.LedgerInfoTsCandidate, req.InfoType)
-	assert.Equal(t, id[:], req.LedgerHash)
-	assert.Equal(t, uint32(3), req.QueryDepth,
-		"query_depth=3 matches rippled's TransactionAcquire.cpp:131; "+
-			"the response may not include the whole tree, in which "+
-			"case the acquire path needs to retry with the missing "+
-			"node IDs (rippled's TransactionAcquire::trigger second "+
-			"branch at TransactionAcquire.cpp:144-171)")
-	require.Len(t, req.NodeIDs, 1,
-		"node_ids must contain at least the root SHAMap node ID — "+
-			"rippled rejects with 'Invalid ledger node IDs' otherwise "+
-			"(PeerImp.cpp:1435-1438, #401)")
-	assert.Len(t, req.NodeIDs[0], 33,
-		"SHAMap node ID is 32 bytes path + 1 byte depth = 33 bytes "+
-			"(SHAMapNodeID::getRawString)")
 }
 
 // TestGetLedger_IndirectQueryType_Wire pins issue #977's wire contract:
