@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	appconfig "github.com/LeJamon/go-xrpl/config"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/stretchr/testify/require"
 )
@@ -45,7 +46,7 @@ func TestDeepAbandonedHistoryDoesNotServeBySequenceOrTransaction(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, previous.Hash(), held.Hash())
 
-		anchor := canonical[254]
+		anchor := canonical[256-canonical[0].Sequence()]
 		require.Equal(t, uint32(256), anchor.Sequence())
 		storeLedgerForTest(t, svc, anchor)
 		_, err = svc.GetLedgerBySequence(seq)
@@ -66,7 +67,7 @@ func newDeepHistoryService(t *testing.T) *Service {
 	t.Helper()
 	cfg := DefaultConfig()
 	cfg.Standalone = false
-	cfg.LedgerCacheSize = 512
+	cfg.LedgerCacheSize = appconfig.MaxLedgerCacheSize
 	svc, err := New(cfg)
 	require.NoError(t, err)
 	require.NoError(t, svc.Start())

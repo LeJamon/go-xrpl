@@ -286,7 +286,7 @@ func (a *ledgerAdapter) GetLedgerViewBySeq(seq uint32) (types.LedgerStateView, t
 		}
 		return snapshot, &ledgerReaderAdapter{l: snapshot}, nil
 	}
-	return nil, nil, fmt.Errorf("rpcenv: ledger %d not available", seq)
+	return nil, nil, svcerr.ErrLedgerNotFound
 }
 
 func (a *ledgerAdapter) GetLedgerViewByHash(hash [32]byte) (types.LedgerStateView, types.LedgerReader, error) {
@@ -302,7 +302,7 @@ func (a *ledgerAdapter) GetLedgerViewByHash(hash [32]byte) (types.LedgerStateVie
 		}
 		return snapshot, &ledgerReaderAdapter{l: snapshot}, nil
 	}
-	return nil, nil, fmt.Errorf("rpcenv: ledger %x not available", hash)
+	return nil, nil, svcerr.ErrLedgerNotFound
 }
 
 func (a *ledgerAdapter) IsAmendmentBlocked() bool { return false }
