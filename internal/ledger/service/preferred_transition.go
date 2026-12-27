@@ -45,6 +45,10 @@ type successorOptions struct {
 	check              func(*Service) error
 }
 
+func (o successorOptions) timeLeap() bool {
+	return o.preferred || o.allowReplayFault || o.roundTime.Truncate(time.Millisecond) > slowConsensusThreshold
+}
+
 type preferredRelay struct {
 	hash [32]byte
 	blob []byte
@@ -957,11 +961,10 @@ func (p *PreparedPreferredLedger) run() {
 func (p *PreparedPreferredLedger) processClosedLedger() {
 	started := time.Now()
 	baseFee, reserveBase, reserveIncrement := readFeesFromLedger(p.parent)
-	timeLeap := p.options.preferred || p.options.allowReplayFault || p.options.roundTime > slowConsensusThreshold
 	p.queue.ProcessClosedLedger(&closedLedgerCtx{
 		ledger: p.parent, baseFee: baseFee, reserveBase: reserveBase, reserveIncrement: reserveIncrement,
 		feeLevels: p.options.feeLevels,
-	}, timeLeap)
+	}, p.options.timeLeap())
 	p.options.feeLevels = nil
 	p.timings.feeLevels += time.Since(started)
 }
