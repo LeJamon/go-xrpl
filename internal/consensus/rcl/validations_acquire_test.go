@@ -478,8 +478,8 @@ func TestValidationTracker_TrustChangeKeepsPriorHeldTips(t *testing.T) {
 			if got := vt.trustedSupport(side.ID()); got != tt.sideSupport {
 				t.Errorf("side branch support = %d, want %d", got, tt.sideSupport)
 			}
-			if id, seq, ok := vt.GetPreferred(0); !ok || id != held.ID() || seq != held.Seq() {
-				t.Errorf("preferred = %x at %d (%t), want the prior held tip", id[:5], seq, ok)
+			if pref, ok := vt.GetPreferred(0); !ok || pref.ID != held.ID() || pref.Seq != held.Seq() {
+				t.Errorf("preferred = %x at %d (%t), want the prior held tip", pref.ID[:5], pref.Seq, ok)
 			}
 			if got := len(vt.GetTrustedFullValidations(held.ID(), held.Seq())); got != tt.pendingSupport {
 				t.Errorf("trusted votes for held ledger = %d, want %d", got, tt.pendingSupport)
@@ -535,7 +535,7 @@ func TestValidationTracker_ExpiringParkedValidationKeepsPriorTip(t *testing.T) {
 				t.Fatal("expired validation is still current")
 			}
 			provider.add(missing)
-			if id, _, ok := vt.GetPreferred(0); !ok || id != held.ID() {
+			if pref, ok := vt.GetPreferred(0); !ok || pref.ID != held.ID() {
 				t.Fatal("expiring the parked validation changed the prior held tip")
 			}
 		})

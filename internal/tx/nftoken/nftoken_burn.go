@@ -146,18 +146,8 @@ func (n *NFTokenBurn) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 
 	if ownerID != accountID {
-		ownerKey := keylet.Account(ownerID)
-		ownerData, err := ctx.View.Read(ownerKey)
-		if err != nil || ownerData == nil {
-			return ter.TefINTERNAL
-		}
-		ownerAccount, err := state.ParseAccountRoot(ownerData)
-		if err != nil {
-			return ter.TefINTERNAL
-		}
-		ownerAccount.OwnerCount = clampedSub(ownerAccount.OwnerCount, pagesRemoved)
-		if result := ctx.UpdateAccountRoot(ownerID, ownerAccount); result != ter.TesSUCCESS {
-			return result
+		if err := tx.AdjustOwnerCount(ctx.View, ownerID, -pagesRemoved); err != nil {
+			return ctx.Internal("NFTokenBurn.adjustOwnerCount", err)
 		}
 	} else {
 		ctx.Account.OwnerCount = clampedSub(ctx.Account.OwnerCount, pagesRemoved)

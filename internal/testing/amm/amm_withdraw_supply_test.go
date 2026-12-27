@@ -2,6 +2,7 @@ package amm_test
 
 import (
 	"bytes"
+	"fmt"
 	"strconv"
 	"testing"
 
@@ -29,6 +30,10 @@ type withdrawSupplyFixture struct {
 }
 
 func newWithdrawSupplyFixture(t *testing.T, extraLP bool, recordedSupply string) withdrawSupplyFixture {
+	return newWithdrawSupplyFixtureWithFee(t, extraLP, recordedSupply, 0)
+}
+
+func newWithdrawSupplyFixtureWithFee(t *testing.T, extraLP bool, recordedSupply string, tradingFee uint16) withdrawSupplyFixture {
 	t.Helper()
 	env := amm.NewAMMTestEnv(t)
 	env.DisableFeature("SingleAssetVault")
@@ -45,7 +50,7 @@ func newWithdrawSupplyFixture(t *testing.T, extraLP bool, recordedSupply string)
 	result := env.Submit(amm.AMMCreate(env.GW,
 		amm.IOUAmount(env.GW, "ABC", 2_000_000),
 		amm.IOUAmount(env.GW, "USD", 1),
-	).Build())
+	).TradingFee(tradingFee).Build())
 	if !result.Success {
 		t.Fatalf("AMMCreate: %s - %s", result.Code, result.Message)
 	}
@@ -225,6 +230,85 @@ func TestAMMWithdrawSupplyGuardLPTokenAndHoldingsPrecedence(t *testing.T) {
 			LPTokenIn(requested).LPToken().Build())
 		requireClaimedSupplyFailure(t, fixture.env.TestEnv, fixture.env.GW, result, "tecAMM_INVALID_TOKENS", before, sequence, balance)
 	})
+}
+
+func TestAMMWithdrawSupplyGuardOneAssetLPTokenCheckOrder(t *testing.T) {
+	cases := []struct {
+		name      string
+		lpTokenIn string
+		minimum   float64
+		wantCode  string
+	}{
+		{name: "AboveRecordedNoMinimum", wantCode: "tecINTERNAL"},
+		{name: "AboveRecordedMinimumMet", minimum: 1_600_000, wantCode: "tecINTERNAL"},
+		{name: "AboveRecordedMinimumNotMet", minimum: 1_700_000, wantCode: "tecAMM_FAILED"},
+		{name: "AboveOwnHoldings", lpTokenIn: "1414.213562373096", minimum: 1_700_000, wantCode: "tecAMM_INVALID_TOKENS"},
+	}
+	for _, fixAMMv13 := range []bool{false, true} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("fixAMMv1_3=%t/%s", fixAMMv13, tc.name), func(t *testing.T) {
+				fixture := newWithdrawSupplyFixture(t, true, "1000")
+				env := fixture.env
+				if fixAMMv13 {
+					env.EnableFeature("fixAMMv1_3")
+					env.Close()
+				}
+				lpTokenIn := fixture.holding
+				if tc.lpTokenIn != "" {
+					var err error
+					lpTokenIn, err = state.NewIssuedAmountFromDecimalString(tc.lpTokenIn, fixture.lptIssue.Currency, fixture.amm.Address)
+					require.NoError(t, err)
+				}
+				sequence := env.Seq(env.GW)
+				balance := env.Balance(env.GW)
+				before := snapshotLedgerState(t, env.TestEnv, fixture.stateKeys)
+				result := env.Submit(amm.AMMWithdraw(env.GW, fixture.asset1, fixture.asset2).
+					Amount(amm.IOUAmount(env.GW, "ABC", tc.minimum)).
+					LPTokenIn(lpTokenIn).OneAssetLPToken().Build())
+				requireClaimedSupplyFailure(t, env.TestEnv, env.GW, result, tc.wantCode, before, sequence, balance)
+			})
+		}
+	}
+}
+
+func TestAMMWithdrawSupplyGuardOneAssetLPTokenZeroDenominator(t *testing.T) {
+	for _, fixCleanup340 := range []bool{false, true} {
+		for _, fixAMMv13 := range []bool{false, true} {
+			name := fmt.Sprintf("fixCleanup3_4_0=%t/fixAMMv1_3=%t", fixCleanup340, fixAMMv13)
+			t.Run(name, func(t *testing.T) {
+				fixture := newWithdrawSupplyFixtureWithFee(t, true, "1", 1000)
+				env := fixture.env
+				if fixCleanup340 {
+					env.EnableFeature("fixCleanup3_4_0")
+				} else {
+					env.DisableFeature("fixCleanup3_4_0")
+				}
+				if fixAMMv13 {
+					env.EnableFeature("fixAMMv1_3")
+				}
+				env.Close()
+
+				lpTokenIn, err := state.NewIssuedAmountFromDecimalString("1000", fixture.lptIssue.Currency, fixture.amm.Address)
+				require.NoError(t, err)
+				sequence := env.Seq(env.GW)
+				balance := env.Balance(env.GW)
+				before := snapshotLedgerState(t, env.TestEnv, fixture.stateKeys)
+				result := env.Submit(amm.AMMWithdraw(env.GW, fixture.asset1, fixture.asset2).
+					Amount(amm.IOUAmount(env.GW, "ABC", 0)).
+					LPTokenIn(lpTokenIn).OneAssetLPToken().Build())
+				if fixCleanup340 {
+					requireClaimedSupplyFailure(t, env.TestEnv, env.GW, result, "tecAMM_FAILED", before, sequence, balance)
+					return
+				}
+				amm.ExpectTER(t, result, "tefEXCEPTION")
+				require.False(t, result.Applied)
+				require.Zero(t, result.Fee)
+				require.Equal(t, sequence, env.Seq(env.GW))
+				require.Equal(t, balance, env.Balance(env.GW))
+				requireLedgerStateUnchanged(t, env.TestEnv, before)
+			})
+		}
+	}
 }
 
 func TestAMMWithdrawSupplyGuardSingleProviderReconciliation(t *testing.T) {
