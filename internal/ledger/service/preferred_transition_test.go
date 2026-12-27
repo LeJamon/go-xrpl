@@ -25,7 +25,7 @@ func TestPreparedPreferredLedgerFinishCallbackCanStopService(t *testing.T) {
 	require.NoError(t, prepared.Wait(context.Background()))
 	prepared.relay = []preferredRelay{{hash: [32]byte{1}, blob: []byte{1}}}
 	callbackDone := make(chan struct{})
-	prepared.relayFn = func([]byte) {
+	prepared.relayFn = func([32]byte, []byte) {
 		svc.Stop()
 		close(callbackDone)
 	}

@@ -138,9 +138,23 @@ func (o *Overlay) relayTransaction(toSkip map[PeerID]struct{}, hash [32]byte, ha
 	}
 
 	enabledAndRelayed := enabledInSkip
+	var (
+		txRecordChecked   bool
+		txRecordAvailable bool
+	)
+	canAnnounce := func() bool {
+		if !txRecordChecked {
+			txRecordChecked = true
+			if o.txRecordProvider != nil {
+				record, ok := o.txRecordProvider(hash)
+				txRecordAvailable = ok && len(record.RawTransaction) > 0
+			}
+		}
+		return txRecordAvailable
+	}
 	relayTransactionCandidates(candidates, enabledAndRelayed, enabledTarget, sendFull,
 		func(peer *Peer) bool {
-			return hashOK && peer.addTxQueue(hash)
+			return hashOK && canAnnounce() && peer.addTxQueue(hash)
 		})
 }
 

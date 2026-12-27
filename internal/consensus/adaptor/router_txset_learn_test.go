@@ -112,6 +112,31 @@ func TestRouter_TxSetAcquire_LearnsTransaction(t *testing.T) {
 		"acquired relay must consume peers already known to hold the transaction")
 }
 
+func TestRouterLearnTxFromLeafUsesCanonicalIdentity(t *testing.T) {
+	f := newRouterFixture(t, withEngine(&mockEngine{}))
+	overlay := &transactionRelayRecorder{}
+	f.router.overlay = overlay
+	_, id, blob := txSetLearningTestData(t)
+	require.Contains(t, []byte{0x22, 0x24}, blob[3])
+	reordered := append([]byte(nil), blob[3:8]...)
+	reordered = append(reordered, blob[:3]...)
+	reordered = append(reordered, blob[8:]...)
+
+	f.router.txSeen.claim(id, 6)
+	f.router.txSetAcquirer.learnTxFromLeaf(5, txLeafWire(reordered))
+	require.True(t, adaptorHasTx(t, f.adaptor, id))
+	got, included, deferred, ok := f.svc.TransactionForRelay(id)
+	require.True(t, ok)
+	require.True(t, included)
+	require.False(t, deferred)
+	require.Equal(t, blob, got)
+	f.router.RelayRecoveredTransaction(id, blob)
+	require.Len(t, overlay.relays, 1)
+	require.Equal(t, map[peermanagement.PeerID]struct{}{6: {}}, overlay.relays[0].toSkip)
+	_, decoded := decodeFrame(t, overlay.relays[0].frame)
+	require.Equal(t, blob, decoded.(*message.Transaction).RawTransaction)
+}
+
 func TestRouterLearnTxFromLeafStopsOnMembershipError(t *testing.T) {
 	f := newRouterFixture(t, withEngine(&mockEngine{}), withAdaptorConfig(func(cfg *Config) {
 		cfg.LedgerService = failingOpenLedgerTxLookup{

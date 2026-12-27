@@ -210,6 +210,38 @@ func TestTransactionRoundtrip(t *testing.T) {
 	}
 }
 
+func TestTransactionDeferredPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tx   Transaction
+		wire []byte
+	}{
+		{"recovered", Transaction{Status: TxStatusNew}, []byte{0x0a, 1, 0xaa, 0x10, 1}},
+		{"applied", Transaction{Status: TxStatusCurrent, DeferredSet: true}, []byte{0x0a, 1, 0xaa, 0x10, 2, 0x20, 0}},
+		{"queued", Transaction{Status: TxStatusCurrent, Deferred: true}, []byte{0x0a, 1, 0xaa, 0x10, 2, 0x20, 1}},
+		{"fetched", Transaction{Status: TxStatusNew, DeferredSet: true}, []byte{0x0a, 1, 0xaa, 0x10, 1, 0x20, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.tx.RawTransaction = []byte{0xaa}
+			wire, err := Encode(&tc.tx)
+			require.NoError(t, err)
+			require.Equal(t, tc.wire, wire)
+			decoded, err := Decode(TypeTransaction, wire)
+			require.NoError(t, err)
+			got := decoded.(*Transaction)
+			require.Equal(t, tc.tx.HasDeferred(), got.DeferredSet)
+			require.Equal(t, tc.tx.Deferred, got.Deferred)
+
+			batch, err := Encode(&Transactions{Transactions: []Transaction{tc.tx}})
+			require.NoError(t, err)
+			require.Equal(t, protowire.AppendBytes([]byte{0x0a}, tc.wire), batch)
+			decoded, err = Decode(TypeTransactions, batch)
+			require.NoError(t, err)
+			require.Equal(t, []Transaction{*got}, decoded.(*Transactions).Transactions)
+		})
+	}
+}
+
 func TestValidationRoundtrip(t *testing.T) {
 	original := &Validation{
 		Validation: bytes.Repeat([]byte{0x34}, 150),

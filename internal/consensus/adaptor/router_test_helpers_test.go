@@ -49,7 +49,6 @@ func (s *transactionSuppression) claim(hash [32]byte, peerID uint64) (shouldProc
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	s.evictExpiredLocked(now)
 	entry := s.entryLocked(hash, peerID, now)
 	return s.claimContextLocked(entry, now, 0, entry.bad)
 }

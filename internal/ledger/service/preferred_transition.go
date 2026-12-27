@@ -94,7 +94,7 @@ type PreparedPreferredLedger struct {
 	staged       *stagedTransactionResults
 	ancestors    []ancestorHash
 	relay        []preferredRelay
-	relayFn      func(blob []byte)
+	relayFn      func(hash [32]byte, blob []byte)
 	privateBytes uint64
 
 	releaseWork   func()
@@ -742,7 +742,7 @@ func (p *PreparedPreferredLedger) Finish() {
 		p.logTimings()
 		for _, item := range relay {
 			if relayFn != nil {
-				relayFn(item.blob)
+				relayFn(item.hash, item.blob)
 			}
 		}
 		notify.notify()

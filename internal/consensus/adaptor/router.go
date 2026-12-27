@@ -179,8 +179,8 @@ type Router struct {
 	messageSeen *messageSuppression
 	// ownValidations keeps local validation hashes independent from peer
 	// traffic, so a burst of peer messages cannot evict a current own hash.
-	ownValidations     *messageSuppression
-	txSeen             *transactionSuppression
+	ownValidations *messageSuppression
+	TransactionRelay
 	txIngressMemo      *transactionIngressMemo
 	txIngressStats     transactionIngressStats
 	ingressDiagnostics ingressDiagnostics
@@ -207,10 +207,6 @@ type Router struct {
 	manifestShuffle        func([][]byte)
 	manifestWorkerCancel   context.CancelFunc
 	manifestWorkerDone     chan struct{}
-
-	// overlay is held so the router can relay accepted manifests and emit
-	// the local cache to peers. Nil in tests without manifest support.
-	overlay routerOverlay
 
 	// validatorList is the publisher-trust subsystem. Wired by the
 	// Components bootstrap when validator_list_keys is configured. Nil
@@ -374,7 +370,7 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		acqInbox:               deps.acqInbox,
 		manifestInbox:          deps.manifestInbox,
 		manifests:              deps.manifests,
-		overlay:                deps.overlay,
+		TransactionRelay:       newTransactionRelay(deps.overlay, logger),
 		manifestClassify:       deps.manifestClassify,
 		saveListedManifests:    deps.saveListedManifests,
 		peerSessions:           deps.peerSessions,
@@ -385,7 +381,6 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		messageSeen:            newMessageSuppression(messageDedupTTL, messageDedupMaxEntries),
 		ownValidations:         newMessageSuppression(messageDedupTTL, messageDedupMaxEntries),
 		manifestUntrustedLimit: manifest.DefaultMaxUntrustedCount,
-		txSeen:                 newTransactionSuppression(5*time.Minute, 1<<17),
 		txIngressMemo:          newTransactionIngressMemo(transactionIngressMemoTTL, transactionIngressMemoMaxEntries, transactionIngressMemoMaxBytes),
 		lifecycleCtx:           context.Background(),
 	}
@@ -435,6 +430,7 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 			ledgerFullyValidated: r.catchupReplay.onLedgerFullyValidated,
 			ledgerBuilt:          r.catchupReplay.onLedgerBuilt,
 			validationIssued:     r.suppressOwnValidation,
+			disputedTransaction:  r.RelayDisputedTransaction,
 		})
 	}
 	if r.ledgers != nil {

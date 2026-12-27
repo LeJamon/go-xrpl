@@ -60,7 +60,7 @@ func TestTxSetTransactionIsNotLearnedUntilNetworkLedger(t *testing.T) {
 	f := newRouterFixture(t, withEngine(&mockEngine{}), withNetworkStartup())
 	blob := statePaymentBlob(t)
 	id := sha512half.Sum(protocol.HashPrefixTransactionID().Bytes(), blob)
-	job := txSetLearnJob{peer: 7, id: id, blob: blob}
+	job := txSetLearnJob{peer: 7, blob: blob}
 
 	f.router.handleTxSetLearnJob(job)
 	known, err := f.adaptor.HasTx(consensus.TxID(id))

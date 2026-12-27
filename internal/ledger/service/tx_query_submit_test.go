@@ -26,6 +26,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
+	"github.com/stretchr/testify/require"
 )
 
 // signedPaymentWithFee builds a signed Payment blob carrying an explicit
@@ -556,6 +557,35 @@ func TestService_SubmitTransaction_FailHardNotQueued(t *testing.T) {
 	}
 	if blob, included, deferred, ok := svc.TransactionForRelay(hash); ok || len(blob) != 0 || included || deferred {
 		t.Errorf("fail_hard rejected tx must not be retained for relay: (%x, %v, %v, %v)", blob, included, deferred, ok)
+	}
+}
+
+func TestServiceRetainsUnappliedSubmissionForRelayUnlessFull(t *testing.T) {
+	for _, tc := range []struct {
+		serverState string
+		relay       bool
+	}{
+		{serverState: "tracking", relay: true},
+		{serverState: "full"},
+	} {
+		t.Run(tc.serverState, func(t *testing.T) {
+			svc := newServiceForOpenLedgerTest(t)
+			t.Cleanup(svc.Stop)
+			svc.SetServerStateFunc(func() string { return tc.serverState })
+			blob, hash := signedPaymentWithFee(t, jtx.NewTestEnv(t), jtx.MasterAccount(), jtx.NewAccount("alice"), 100_000_000, 10, 5)
+
+			res := submitBlob(t, svc, blob, false)
+			require.Equal(t, ter.TerPRE_SEQ, res.Result)
+			require.Equal(t, tc.relay, res.Relay)
+
+			got, included, deferred, ok := svc.TransactionForRelay(hash)
+			require.Equal(t, tc.relay, ok)
+			require.False(t, included)
+			require.False(t, deferred)
+			if tc.relay {
+				require.Equal(t, blob, got)
+			}
+		})
 	}
 }
 
