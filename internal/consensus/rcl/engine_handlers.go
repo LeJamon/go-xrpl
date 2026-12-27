@@ -295,22 +295,22 @@ func (e *Engine) OnTxSet(id consensus.TxSetID, txs [][]byte) error {
 	e.purgePendingTrustLocked()
 	trusted := e.trustedPredicate()
 
-	// Cache for dispute wiring. A late tx set retroactively populates any
-	// dispute whose tx it contains for some peer.
-	if _, already := e.acquiredTxSets[id]; !already {
-		e.acquiredTxSets[id] = txSet
-		if e.ourTxSet != nil && id != e.ourTxSet.ID() {
-			e.createDisputesAgainst(txSet)
-			for nodeID, p := range e.proposalTracker.all() {
-				if !trusted(nodeID) {
-					continue
-				}
-				if p.TxSet == id {
-					if e.disputeTracker.updateDisputes(nodeID, txSet) {
-						e.peerUnchangedCounter = 0
-					}
-				}
-			}
+	if _, already := e.acquiredTxSets[id]; already {
+		return nil
+	}
+	e.acquiredTxSets[id] = txSet
+	if e.ourTxSet == nil || id == e.ourTxSet.ID() {
+		return nil
+	}
+
+	// A peer may have changed its position while the set was in flight.
+	for nodeID, p := range e.proposalTracker.all() {
+		if p.TxSet != id || !trusted(nodeID) {
+			continue
+		}
+		e.createDisputesAgainst(txSet)
+		if e.disputeTracker.updateDisputes(nodeID, txSet) {
+			e.peerUnchangedCounter = 0
 		}
 	}
 
