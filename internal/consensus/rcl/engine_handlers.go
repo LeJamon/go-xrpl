@@ -498,9 +498,7 @@ func (e *Engine) switchToLedgerLocked(id consensus.LedgerID, l consensus.Ledger)
 	return e.switchToLedgerStateLocked(id, l)
 }
 
-// switchToLedgerStateLocked applies the engine half of a preferred-ledger
-// transition after the adaptor's detached service publication has succeeded.
-// The caller must have already performed all eligibility checks under e.mu.
+// The caller has already checked the target's eligibility under e.mu.
 func (e *Engine) switchToLedgerStateLocked(id consensus.LedgerID, l consensus.Ledger) bool {
 	return e.switchToLedgerStateLockedWithNotification(id, l, false, nil)
 }
@@ -537,8 +535,8 @@ func (e *Engine) switchToLedgerStateLockedWithNotification(
 	}
 
 	lID := l.ID()
-	slog.Info("Acquired missing ledger, restarting round",
-		"seq", l.Seq(), "hash", fmt.Sprintf("%x", lID[:8]))
+	slog.Info("Switching to network ledger",
+		"t", "consensus", "event", "switch-lcl", "seq", l.Seq(), "hash", fmt.Sprintf("%x", lID[:8]))
 	previousLedger := e.prevLedger
 	previousWrongLedgerID := e.wrongLedgerID
 	e.prevLedger = l

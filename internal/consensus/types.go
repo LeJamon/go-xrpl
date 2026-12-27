@@ -268,8 +268,10 @@ type Validation struct {
 	// transaction set that produced the validated ledger. Rippled
 	// includes this in validations so peers can tie-break between
 	// multiple ledgers at the same seq with different tx sets.
-	// Zero-hash means "not included".
 	ConsensusHash [32]byte
+	// consensusHashPresent distinguishes an explicit zero hash from an
+	// omitted sfConsensusHash field.
+	consensusHashPresent bool
 
 	// ServerVersion is sfServerVersion — the validator's build
 	// version, encoded as rippled's 64-bit packed version number.
@@ -350,6 +352,19 @@ func (v *Validation) SetLoadFee(fee uint32) {
 // a legacy non-zero struct literal.
 func (v *Validation) HasLoadFee() bool {
 	return v != nil && (v.loadFeePresent || v.LoadFee != 0)
+}
+
+// SetConsensusHash records sfConsensusHash as present, including an all-zero
+// transaction-set ID.
+func (v *Validation) SetConsensusHash(hash [32]byte) {
+	v.ConsensusHash = hash
+	v.consensusHashPresent = true
+}
+
+// HasConsensusHash reports whether sfConsensusHash was present on the wire or
+// populated by a legacy non-zero struct literal.
+func (v *Validation) HasConsensusHash() bool {
+	return v != nil && (v.consensusHashPresent || v.ConsensusHash != ([32]byte{}))
 }
 
 const (

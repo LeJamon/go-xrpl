@@ -48,6 +48,9 @@ func (r *Router) handleTxSetLearnJob(job txSetLearnJob) {
 	defer r.recoverFrame(&peermanagement.InboundMessage{
 		PeerID: peermanagement.PeerID(job.peer), Type: message.TypeLedgerData,
 	}, "txset-learning")
+	if r.needsNetworkLedger() {
+		return
+	}
 	exists, err := r.adaptor.HasTx(consensus.TxID(job.id))
 	if err != nil || exists {
 		return

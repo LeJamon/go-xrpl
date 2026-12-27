@@ -15,7 +15,7 @@ func (s *Service) CleanerLedger(ctx context.Context, seq uint32) (*ledger.Ledger
 	if err != nil || !ok {
 		return nil, err
 	}
-	canonical, err := s.cleanerLedgerByHash(ctx, hash)
+	canonical, err := s.storedLedgerByHash(ctx, hash)
 	if errors.Is(err, svcerr.ErrLedgerNotFound) {
 		return nil, nil
 	}
@@ -124,7 +124,7 @@ func (s *Service) canonicalLedgerHashFromTipCached(
 	if result, cached := anchors[anchorHash]; cached {
 		anchor, err = result.ledger, result.err
 	} else {
-		anchor, err = s.cleanerLedgerByHash(ctx, anchorHash)
+		anchor, err = s.storedLedgerByHash(ctx, anchorHash)
 		if anchors != nil {
 			anchors[anchorHash] = canonicalAnchorResult{ledger: anchor, err: err}
 		}
@@ -142,7 +142,7 @@ func (s *Service) canonicalLedgerHashFromTipCached(
 	return hash, ok, err
 }
 
-func (s *Service) cleanerLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
+func (s *Service) storedLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
 	s.historyComponent.mu.RLock()
 	cached := s.persistedLedgers[hash]
 	if cached == nil {

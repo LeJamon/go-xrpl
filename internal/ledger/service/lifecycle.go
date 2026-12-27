@@ -781,6 +781,7 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 	s.openLedgerMu.Unlock()
 	gateHeld = false
 	s.syncTable(l)
+	s.publishHeldLedgers(workCtx)
 
 	s.validationWG.Done()
 	updateFinished = true
@@ -889,10 +890,15 @@ func (s *Service) IngestHistoricalLedgerWithState(ctx context.Context, h *header
 	}
 	proof := s.skipListProvesHistory(ctx, h)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.historyComponent.mu.Lock()
-	defer s.historyComponent.mu.Unlock()
-	return s.ingestHistoricalLedgerWithStateLocked(ctx, h, stateMap, txMap, proof)
+	err = s.ingestHistoricalLedgerWithStateLocked(ctx, h, stateMap, txMap, proof)
+	s.historyComponent.mu.Unlock()
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	s.publishHeldLedgers(ctx)
+	return nil
 }
 
 // skipListProvesHistory reports whether the validated ledger's skip list names
@@ -1058,6 +1064,13 @@ func (s *Service) storeLedgerWithStateLocked(ctx context.Context, h *header.Ledg
 		return err
 	}
 
+	// A reacquired copy can repair unreadable nodes without changing the
+	// validated frontier. Preserve validation when replacing its cache entry.
+	if tip := s.validatedLedger; tip != nil && tip.Hash() == stored.Hash() && tip.IsValidated() && !stored.IsValidated() {
+		if err := stored.SetValidated(); err != nil {
+			return err
+		}
+	}
 	s.replayAcquiredHash = stored.Hash()
 	s.cachePersistedLedgerLocked(stored)
 	s.enqueueNodePersist(stored)
