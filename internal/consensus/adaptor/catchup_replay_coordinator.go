@@ -54,6 +54,7 @@ type catchupReplayCoordinator struct {
 	headerDiscovery     *headerDiscovery
 	historyBackfill     *historyBackfill
 	publicationRunning  atomic.Bool
+	storedHistoryTip    uint32
 	lastHandoffSeq      uint32
 	fetchPacks          *fetchPackCache
 	objectRequests      peerObjectRequests
@@ -369,6 +370,7 @@ type catchupLedgers interface {
 	RetryLedgerPublication(ctx context.Context) (uint32, [32]byte)
 	CompleteLedgerBelow(seq uint32) (uint32, bool)
 	NewestMissingLedger(below uint32) (uint32, bool)
+	FillStoredHistory(ctx context.Context, seq uint32) bool
 	CleanerReacquireTarget(ctx context.Context, seq uint32) ([32]byte, uint32, bool, error)
 	ValidatedPersistFailures() (consecutive, lastFailed uint32)
 	IsFastLoadProvisional() bool

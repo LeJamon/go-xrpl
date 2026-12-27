@@ -82,9 +82,6 @@ func (c *catchupReplayCoordinator) armHistoryBackfill() {
 		return
 	}
 	c.pruneHistoryBackfill(tip.Sequence())
-	if !c.historyBackfill.policy.enabled() {
-		return
-	}
 	if c.view.Target().seq > svc.GetClosedLedgerIndex() {
 		return
 	}
@@ -92,6 +89,9 @@ func (c *catchupReplayCoordinator) armHistoryBackfill() {
 		return
 	}
 	if failures, _ := svc.ValidatedPersistFailures(); failures != 0 {
+		return
+	}
+	if c.fillStoredHistory(svc, tip.Sequence()) || !c.historyBackfill.policy.enabled() {
 		return
 	}
 	c.retargetHistoryGap(svc, tip.Sequence())
@@ -213,6 +213,32 @@ func (c *catchupReplayCoordinator) armHistoryBackfill() {
 		return
 	}
 	c.requestHistoryAcquisition(il, peer)
+}
+
+const storedHistoryMaxAge = time.Minute
+
+// fillStoredHistory reports whether a fill from local storage is running.
+func (c *catchupReplayCoordinator) fillStoredHistory(svc catchupLedgers, tip uint32) bool {
+	missing, ok := svc.NewestMissingLedger(tip)
+	if !ok || c.historySequenceAllowed(missing) || tip == c.storedHistoryTip ||
+		svc.HasLedgerPublicationGap() || svc.GetValidatedLedgerAge() >= storedHistoryMaxAge {
+		return false
+	}
+	lookupCtx, cancelLookup := context.WithTimeout(c.lifecycleContext(), 100*time.Millisecond)
+	defer cancelLookup()
+	for ok && !c.historySequenceAllowed(missing) {
+		if svc.FillStoredHistory(lookupCtx, missing) {
+			return true
+		}
+		// The network walk never closes this gap, so look below it.
+		below, found := svc.CompleteLedgerBelow(missing)
+		if !found {
+			break
+		}
+		missing, ok = svc.NewestMissingLedger(below)
+	}
+	c.storedHistoryTip = tip
+	return false
 }
 
 // retargetHistoryGap points the walk at the newest ledger missing from the

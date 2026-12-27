@@ -71,6 +71,8 @@ type historyComponent struct {
 	completeLedgerHashes map[uint32][32]byte
 	completeLedgerFloor  uint32
 	completeLedgerTokens map[uint32]uint64
+	// historyFillSeq is the newest ledger of the running fill, or zero.
+	historyFillSeq uint32
 	// failedValidatedLedgers retains the bounded set of validated trees whose
 	// persistence failed after they left the completion set. History eviction
 	// may remove their normal lookup entry, but a local retry still owns these

@@ -207,7 +207,7 @@ func newSimStore(t *testing.T) *simStore {
 	return &simStore{db: db, rm: rm}
 }
 
-func (n *simNet) newNode(id uint64, identity *ValidatorIdentity, store *simStore) *simNode {
+func (n *simNet) newNode(id uint64, identity *ValidatorIdentity, store *simStore, extra ...fixtureOption) *simNode {
 	node := &simNode{sim: n, id: id, store: store}
 	consensusLane := make(chan *peermanagement.InboundMessage, 256)
 	control := make(chan *peermanagement.InboundMessage, 256)
@@ -250,7 +250,7 @@ func (n *simNet) newNode(id uint64, identity *ValidatorIdentity, store *simStore
 	} else {
 		opts = append(opts, withAdaptorConfig(func(c *Config) { c.Identity = identity }))
 	}
-	node.routerFixture = newRouterFixture(n.t, opts...)
+	node.routerFixture = newRouterFixture(n.t, append(opts, extra...)...)
 
 	logger := slog.New(slog.DiscardHandler)
 	if os.Getenv("SIMNET_LOG") != "" {
@@ -299,8 +299,8 @@ func (n *simNet) shutdown(node *simNode) {
 }
 
 // restart builds a fresh node on the storage a shut-down node left behind.
-func (n *simNet) restart(node *simNode) *simNode {
-	fresh := n.newNode(node.id, nil, node.store)
+func (n *simNet) restart(node *simNode, opts ...fixtureOption) *simNode {
+	fresh := n.newNode(node.id, nil, node.store, opts...)
 	n.start(fresh)
 	n.mu.Lock()
 	n.nodes[node.id-1] = fresh
@@ -808,5 +808,105 @@ func TestSimnetRestartCatchesUp(t *testing.T) {
 			}
 		}
 		require.Len(t, fetches, 1)
+	})
+}
+
+func TestSimnetRestartCompletesStoredHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		history      fixtureOption
+		onlineDelete bool
+		downtime     int
+		gapComplete  bool
+	}{
+		{name: "stored beyond ledger_history", history: withHistory(true, 10, false), gapComplete: true},
+		{name: "online_delete", history: withHistory(true, 10, true), onlineDelete: true, gapComplete: true},
+		{name: "history disabled", history: withHistory(false, 0, false), downtime: 30, gapComplete: true},
+		{name: "outage longer than the publication gap", history: withHistory(true, 10, false), downtime: 110},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				n := newSimNet(t, 3, 0, 1)
+				lag := n.nodes[3]
+				n.connectAll(n.nodes...)
+				n.waitSynced(lag, time.Minute)
+				first := lag.svc.GetValidatedLedgerIndex()
+				n.closeLedgers(40)
+				synctest.Wait()
+				n.shutdown(lag)
+				n.closeLedgers(tc.downtime)
+
+				floor := &settableFloor{}
+				lag = n.restart(lag, tc.history, withFloor(floor))
+				loaded := lag.svc.GetValidatedLedgerIndex()
+				if tc.onlineDelete {
+					first += 5
+					floor.Store(first)
+					lag.svc.AdvanceMinimumOnlineFloor(first)
+				}
+				if tc.downtime != 0 {
+					time.Sleep(time.Second)
+					require.False(t, lag.svc.HasCompleteLedger(first), "filled before the node is in sync")
+				}
+				n.connectAll(n.nodes...)
+				n.waitSynced(lag, time.Minute)
+				require.Eventually(t, func() bool { return lag.svc.HasCompleteLedger(first) }, time.Minute, simLatency)
+				require.False(t, lag.svc.HasLedgerPublicationGap(), "filled before the publication gap closed")
+				n.closeLedgers(20)
+				synctest.Wait()
+
+				complete := lag.svc.GetServerInfo().CompleteLedgers
+				for seq := first; seq <= loaded; seq++ {
+					require.Truef(t, lag.svc.HasCompleteLedger(seq), "ledger %d of %s", seq, complete)
+					want, err := n.nodes[0].svc.GetLedgerBySequence(seq)
+					require.NoError(t, err)
+					got, err := lag.svc.GetLedgerBySequence(seq)
+					require.NoError(t, err)
+					require.Equal(t, want.Hash(), got.Hash())
+				}
+				if tc.onlineDelete {
+					require.False(t, lag.svc.HasCompleteLedger(first-1), complete)
+				}
+				require.Equal(t, tc.gapComplete, lag.svc.HasCompleteLedger(loaded+1), complete)
+				for _, call := range lag.net.calls("RequestLedgerBaseFromPeer") {
+					require.Greater(t, call.seq, loaded)
+				}
+			})
+		})
+	}
+}
+
+func TestSimnetRestartDoesNotFetchGapBelowStoredHistory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newSimNet(t, 3, 0, 1)
+		lag := n.nodes[3]
+		n.connectAll(n.nodes...)
+		n.waitSynced(lag, time.Minute)
+		n.shutdown(lag)
+		n.closeLedgers(110)
+
+		lag = n.restart(lag)
+		gap := lag.svc.GetValidatedLedgerIndex() + 1
+		n.connectAll(n.nodes...)
+		n.waitSynced(lag, time.Minute)
+		resumed, ok := lag.svc.CompleteLedgerBelow(lag.svc.GetValidatedLedgerIndex())
+		require.True(t, ok)
+		n.closeLedgers(30)
+		synctest.Wait()
+		n.shutdown(lag)
+
+		floor := &settableFloor{}
+		floor.Store(1)
+		lag = n.restart(lag, withHistory(true, 10, true), withFloor(floor))
+		n.connectAll(n.nodes...)
+		n.waitSynced(lag, time.Minute)
+		n.closeLedgers(20)
+		synctest.Wait()
+
+		require.True(t, lag.svc.HasCompleteLedger(resumed), lag.svc.GetServerInfo().CompleteLedgers)
+		require.False(t, lag.svc.HasCompleteLedger(gap))
+		for _, call := range lag.net.calls("RequestLedgerBaseFromPeer") {
+			require.Greater(t, call.seq, resumed)
+		}
 	})
 }
