@@ -115,6 +115,7 @@ func TestStandaloneSubmitReportsBroadcast(t *testing.T) {
 	t.Cleanup(r.stopTransactionIngressMetrics)
 
 	env := jtx.NewTestEnv(t)
+	env.SetVerifySignatures(true)
 	master := jtx.MasterAccount()
 	txn := payment.Pay(master, jtx.NewAccount("standalone-relay"), 100_000_000).Sequence(1).Build()
 	env.SignWith(txn, master)
@@ -122,7 +123,7 @@ func TestStandaloneSubmitReportsBroadcast(t *testing.T) {
 	require.NoError(t, err)
 	result, err := r.ledgerAdapter.SubmitTransaction(nil, hex.EncodeToString(blob))
 	require.NoError(t, err)
-	require.True(t, result.Applied)
+	require.True(t, result.Applied, "payment returned %s", result.EngineResult)
 	require.True(t, result.Broadcast)
 }
 
