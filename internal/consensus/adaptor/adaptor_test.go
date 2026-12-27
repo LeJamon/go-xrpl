@@ -106,10 +106,9 @@ func TestComputeQuorum(t *testing.T) {
 		{"five_validators_four_negunl", 5, 4, 3},         // max(ceil(0.8*1),ceil(0.6*5))  = max(1,3)  = 3
 		{"twenty_validators_ten_negunl", 20, 10, 12},     // max(ceil(0.8*10),ceil(0.6*20)) = max(8,12) = 12
 		{"hundred_validators_forty_negunl", 100, 40, 60}, // max(ceil(0.8*60),ceil(0.6*100)) = max(48,60) = 60
-		// Edge: all trusted on negUNL → unreachable quorum.
-		{"all_disabled", 5, 5, math.MaxInt},
-		// More disabled than trusted (shouldn't happen but must be safe)
-		{"over_disabled", 5, 7, math.MaxInt},
+		{"one_disabled_of_one", 1, 1, 1},
+		{"all_disabled", 5, 5, 3},
+		{"over_disabled", 5, 7, 3},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

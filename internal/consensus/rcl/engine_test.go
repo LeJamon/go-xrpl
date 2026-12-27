@@ -193,7 +193,8 @@ type mockAdaptor struct {
 
 	// onRefreshUNL, when set, runs on each RefreshUNLState call so a test
 	// can model the aggregator latching the lock-down flag at round start.
-	onRefreshUNL func()
+	onRefreshUNL    func()
+	afterRefreshUNL func()
 
 	// proposableOverride lets a test pin a specific filtered set
 	// for GetProposableTxs to return, distinct from the raw pending
@@ -562,13 +563,14 @@ func (a *mockAdaptor) IsUNLBlocked() bool {
 	return a.unlBlocked
 }
 
-func (a *mockAdaptor) RefreshUNLState() {
+func (a *mockAdaptor) RefreshUNLState() func() {
 	a.mu.RLock()
-	fn := a.onRefreshUNL
+	fn, afterUnlock := a.onRefreshUNL, a.afterRefreshUNL
 	a.mu.RUnlock()
 	if fn != nil {
 		fn()
 	}
+	return afterUnlock
 }
 
 func (a *mockAdaptor) GetCookie() uint64 {
@@ -1109,13 +1111,25 @@ func TestEngine_StartRound_UNLExpiredStandaloneSkips(t *testing.T) {
 	}
 }
 
-// TestEngine_StartRound_UNLRefreshLatchesBowOut pins the round-start trust
-// refresh wiring: startRoundLocked calls RefreshUNLState before the bow-out
-// gate, so a refresh that latches the lock-down flag makes the node bow out.
-// The mock refreshes synchronously to exercise the gate; the production
-// adaptor dispatches the refresh on a background goroutine (it can't run
-// inline under the engine lock), so a real node reacts a round or two later
-// rather than the same round.
+func TestStartRoundRunsPublisherIOAfterUnlock(t *testing.T) {
+	adaptor := newMockAdaptor()
+	engine := NewEngine(adaptor, DefaultConfig())
+	calls := 0
+	adaptor.afterRefreshUNL = func() {
+		if !engine.mu.TryLock() {
+			t.Fatal("publisher I/O ran with the engine lock held")
+		}
+		engine.mu.Unlock()
+		calls++
+	}
+	if err := engine.StartRound(consensus.RoundID{Seq: 101, ParentHash: consensus.LedgerID{1}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("publisher callback ran %d times, want once", calls)
+	}
+}
+
 func TestEngine_StartRound_UNLRefreshLatchesBowOut(t *testing.T) {
 	adaptor := newMockAdaptor()
 	adaptor.validator = true

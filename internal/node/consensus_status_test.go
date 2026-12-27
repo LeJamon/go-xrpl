@@ -1,15 +1,20 @@
 package node
 
 import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/hex"
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/adaptor"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	validatorlist "github.com/LeJamon/go-xrpl/internal/validator/list"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/stretchr/testify/require"
 )
 
@@ -104,7 +109,7 @@ func TestValidatorStatusFollowsReload(t *testing.T) {
 	bindValidatorStatus(dst, c.Adaptor, c.StaticTrustedMasterKeys, nil, nil)
 	require.Nil(t, dst.Manifests)
 	require.Nil(t, dst.SigningKeysBase58)
-	require.Nil(t, dst.UNLBlocked)
+	require.False(t, dst.UNLBlocked())
 	require.Nil(t, dst.ValidatorPublicKey)
 	require.Nil(t, dst.NegativeUNLBase58())
 	require.Empty(t, dst.TrustedValidatorKeysBase58())
@@ -138,8 +143,53 @@ func TestValidatorStatusWithSigningKey(t *testing.T) {
 
 	require.Same(t, cache, dst.Manifests)
 	require.Nil(t, dst.SigningKeysBase58())
-	require.Equal(t, list.IsUNLBlocked(), dst.UNLBlocked())
+	require.False(t, dst.UNLBlocked())
 	require.Equal(t, identity.SigningKey[:], dst.ValidatorPublicKey)
 	dst.ValidatorPublicKey[1]++
 	require.Equal(t, byte(5), identity.SigningKey[1])
+}
+
+func TestValidatorStatusReportsRevokedStaticKey(t *testing.T) {
+	revocation := revokedValidatorManifest(t)
+	keys := [][33]byte{{0xed, 1}, revocation.MasterKey()}
+	nodes := []consensus.NodeID{consensus.CalcNodeID(keys[0]), consensus.CalcNodeID(keys[1])}
+	cache := manifest.NewCache()
+	c := &adaptor.Components{Adaptor: adaptor.New(adaptor.Config{ValidatorManifests: cache})}
+	dst := types.NewServiceGraphBuilder(nil)
+	bindValidatorStatus(dst, c.Adaptor, c.StaticTrustedMasterKeys, cache, nil)
+
+	require.Equal(t, manifest.Accepted, cache.ApplyManifest(revocation, manifest.Uncapped))
+	c.ReloadStaticValidators(nodes, keys)
+	require.Equal(t, validatorKeysBase58(keys), dst.LocalStaticTrustedKeysBase58())
+	require.Equal(t, validatorKeysBase58(keys[:1]), dst.TrustedValidatorKeysBase58())
+	require.ElementsMatch(t, []types.ListedValidator{
+		{MasterKey: keys[0], Trusted: true},
+		{MasterKey: keys[1]},
+	}, dst.ValidatorList.ListedValidators())
+	require.False(t, dst.UNLBlocked())
+
+	c.ReloadStaticValidators(nodes[1:], keys[1:])
+	require.True(t, dst.UNLBlocked())
+	require.True(t, dst.ValidatorList.IsUNLBlocked())
+}
+
+func revokedValidatorManifest(t *testing.T) *manifest.Manifest {
+	t.Helper()
+	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x43}, ed25519.SeedSize))
+	fields := map[string]any{
+		"PublicKey": "ED" + hex.EncodeToString(private.Public().(ed25519.PublicKey)),
+		"Sequence":  manifest.RevokedSequence,
+	}
+	encode := func() []byte {
+		encoded, err := binarycodec.Encode(fields)
+		require.NoError(t, err)
+		wire, err := hex.DecodeString(encoded)
+		require.NoError(t, err)
+		return wire
+	}
+	prefix := protocol.HashPrefixManifest()
+	fields["MasterSignature"] = hex.EncodeToString(ed25519.Sign(private, append(prefix[:], encode()...)))
+	parsed, err := manifest.Deserialize(encode())
+	require.NoError(t, err)
+	return parsed
 }

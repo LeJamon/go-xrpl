@@ -2,6 +2,7 @@ package adaptor
 
 import (
 	"bytes"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"testing"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/negativeunlvote"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -126,6 +129,61 @@ func TestAdaptor_GenerateNegativeUNLPseudoTx_EmitsNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, prev := tc.setup(t)
 			assert.Nil(t, a.GenerateNegativeUNLPseudoTx(prev))
+		})
+	}
+}
+
+func TestAdaptor_GenerateNegativeUNLPseudoTx_LeavesOutRevokedValidator(t *testing.T) {
+	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
+	require.NoError(t, err)
+	revocation := revokedManifest(t, 0x43)
+	silent := revocation.MasterKey()
+	masters := [][33]byte{identity.MasterKey, make33Byte(0x02), make33Byte(0x03), silent}
+	nodes := make([]consensus.NodeID, len(masters))
+	for i, master := range masters {
+		nodes[i] = consensus.CalcNodeID(master)
+	}
+
+	svc := newTestService(t)
+	prev := svc.GetClosedLedger()
+	historian := &stubHistorian{byLedger: make(map[consensus.LedgerID][]*consensus.Validation)}
+	for range protocol.FlagLedgerInterval {
+		id := consensus.LedgerID(prev.Hash())
+		for _, node := range nodes[:3] {
+			historian.byLedger[id] = append(historian.byLedger[id], &consensus.Validation{
+				NodeID: node, LedgerID: id, LedgerSeq: prev.Sequence(), Full: true,
+			})
+		}
+		next, err := ledger.NewOpen(prev, prev.CloseTime().Add(10*time.Second))
+		require.NoError(t, err)
+		require.NoError(t, next.Close(next.CloseTime(), 0))
+		prev = next
+	}
+
+	for _, revoked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("revoked=%t", revoked), func(t *testing.T) {
+			cache := manifest.NewCache()
+			if revoked {
+				require.Equal(t, manifest.Accepted, cache.ApplyManifest(revocation, manifest.Uncapped))
+			}
+			a := New(Config{
+				LedgerService:       svc,
+				Identity:            identity,
+				ValidatorManifests:  cache,
+				Validators:          nodes,
+				ValidatorMasterKeys: masters,
+			})
+			a.SetValidationHistorian(historian)
+
+			blobs := a.GenerateNegativeUNLPseudoTx(WrapLedger(prev))
+			if revoked {
+				require.Empty(t, blobs)
+				return
+			}
+			require.Len(t, blobs, 1)
+			stx := decodeTx(t, blobs[0])
+			require.Equal(t, hex.EncodeToString(silent[:]), stringFold(stx["UNLModifyValidator"]))
+			require.EqualValues(t, 1, asUint(stx["UNLModifyDisabling"]))
 		})
 	}
 }

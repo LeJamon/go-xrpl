@@ -306,6 +306,58 @@ func TestAggregator_ApplyList_Threshold_TwoOfThree(t *testing.T) {
 	}
 }
 
+func TestAggregator_RevokedValidatorIsListedButNotTrusted(t *testing.T) {
+	now := fixedClock()()
+	revoked, kept := derivedValidatorKey(0x10), derivedValidatorKey(0x11)
+	_, revokedPriv := deterministicKey(0x10)
+	revocation, err := manifest.Deserialize(buildRevocation(t, revoked, revokedPriv))
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name        string
+		revokeFirst bool
+		listed      [][33]byte
+		trusted     [][33]byte
+		blocked     bool
+	}{
+		{name: "revoked after the list", listed: [][33]byte{revoked, kept}, trusted: [][33]byte{kept}},
+		{name: "revoked before the list", revokeFirst: true, listed: [][33]byte{revoked, kept}, trusted: [][33]byte{kept}},
+		{name: "no validator left", listed: [][33]byte{revoked}, trusted: [][33]byte{}, blocked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pub := newPublisher(t, 0x01, 0x02)
+			validators := manifest.NewCache()
+			agg, err := list.New(list.Config{
+				PublisherKeys:      []list.PublisherKey{list.PublisherKey(pub.masterPub)},
+				Threshold:          1,
+				ValidatorManifests: validators,
+				Clock:              fixedClock(),
+			})
+			require.NoError(t, err)
+			var emitted [][33]byte
+			agg.OnChange(func(_ []consensus.NodeID, masters [][33]byte) { emitted = masters })
+
+			if tc.revokeFirst {
+				require.Equal(t, manifest.Accepted, validators.ApplyManifest(revocation, manifest.Uncapped))
+			}
+			blob, sig := pub.signList(t, 1, 0, now.Add(24*time.Hour).Unix(), tc.listed)
+			disposition, _, _ := agg.ApplyList(pub.manifestB64, blob, sig, 1, "test://")
+			require.Equal(t, list.Accepted, disposition)
+			if !tc.revokeFirst {
+				require.ElementsMatch(t, tc.listed, emitted)
+				require.Equal(t, manifest.Accepted, validators.ApplyManifest(revocation, manifest.Uncapped))
+			}
+			agg.Tick()
+
+			_, masters := agg.TrustedValidators()
+			require.Equal(t, tc.trusted, masters)
+			require.ElementsMatch(t, tc.trusted, emitted)
+			require.True(t, agg.IsMasterListed(revoked))
+			require.Equal(t, tc.blocked, agg.IsUNLBlocked())
+		})
+	}
+}
+
 func TestAggregator_ApplyList_Stale(t *testing.T) {
 	pub := newPublisher(t, 0x01, 0x02)
 	v1 := derivedValidatorKey(0x10)

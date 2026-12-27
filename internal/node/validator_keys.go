@@ -9,15 +9,15 @@ import (
 
 type validatorStatus interface {
 	GetTrustedMasterKeys() [][33]byte
+	GetListedAndTrustedMasterKeys() (listed, trusted [][33]byte)
+	IsUNLBlocked() bool
 	GetNegativeUNLMasters() [][33]byte
 	GetValidatorSigningKey() ([33]byte, error)
 }
 
 func bindValidatorStatus(dst *types.ServiceGraphBuilder, validators validatorStatus, staticKeys func() [][33]byte, manifests *manifest.Cache, list *validatorlist.Aggregator) {
-	reader := &validatorListReader{agg: list, trustedMasterKeys: validators.GetTrustedMasterKeys}
 	if manifests != nil {
 		dst.Manifests = manifests
-		reader.revokedMasterKey = manifests.Revoked
 		dst.SigningKeysBase58 = func() map[string]string {
 			keys := manifests.MasterToSigning()
 			if len(keys) == 0 {
@@ -26,10 +26,12 @@ func bindValidatorStatus(dst *types.ServiceGraphBuilder, validators validatorSta
 			return signingKeysBase58(keys, validators.GetTrustedMasterKeys(), list)
 		}
 	}
-	dst.ValidatorList = reader
-	if list != nil {
-		dst.UNLBlocked = list.IsUNLBlocked
+	dst.ValidatorList = &validatorListReader{
+		agg:           list,
+		trustSnapshot: validators.GetListedAndTrustedMasterKeys,
+		unlBlocked:    validators.IsUNLBlocked,
 	}
+	dst.UNLBlocked = validators.IsUNLBlocked
 
 	// Reload replaces the static keys and may change the merged trust set.
 	dst.LocalStaticTrustedKeysBase58 = func() []string {
