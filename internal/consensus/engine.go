@@ -585,8 +585,7 @@ type statusEvents interface {
 	SetOperatingMode(mode OperatingMode)
 
 	// OnConsensusReached fires when a round completes locally — NOT network
-	// agreement (see OnLedgerFullyValidated). roundTime is the round's
-	// wall-clock duration.
+	// agreement (see OnLedgerFullyValidated).
 	OnConsensusReached(ledger Ledger, validations []*Validation, roundTime time.Duration)
 
 	// OnLedgerFullyValidated fires once per ledger, when trusted validations
