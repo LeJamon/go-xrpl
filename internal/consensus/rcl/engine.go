@@ -1526,7 +1526,9 @@ func (e *Engine) shouldCloseLedger() bool {
 		return false
 	}
 	openTime := e.now().Sub(e.state.StartTime)
-	timeSincePrevClose := e.adaptor.Now().Sub(e.lastCloseBaseline())
+	now := protocol.RippleSeconds(e.adaptor.Now())
+	previous := protocol.RippleSeconds(e.lastCloseBaseline())
+	timeSincePrevClose := time.Duration(now-previous) * time.Second
 
 	if e.closeTimesOutOfBounds(timeSincePrevClose) {
 		return true
