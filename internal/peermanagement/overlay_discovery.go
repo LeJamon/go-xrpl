@@ -62,9 +62,6 @@ func (o *Overlay) autoconnect(ctx context.Context) {
 
 	count := o.cfg.MaxOutbound - o.ordinaryOutboundCount()
 	count = max(count, 0)
-	if count == 0 {
-		return
-	}
 
 	count, cold, lease, ok := o.prepareAutoconnect(count)
 	if !ok {
@@ -75,6 +72,9 @@ func (o *Overlay) autoconnect(ctx context.Context) {
 	addrs := o.discovery.selectPeersToConnect(count, cold)
 	if len(addrs) == 0 {
 		lease.release()
+		if count == 0 {
+			return
+		}
 		if cold {
 			status := o.discovery.bootstrapSourceSummary()
 			state := "no-viable-source"

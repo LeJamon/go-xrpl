@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 )
 
 func TestAssociateLoanAssetUsesSFieldMetadata(t *testing.T) {
@@ -23,7 +24,7 @@ func TestAssociateLoanAssetUsesSFieldMetadata(t *testing.T) {
 		ManagementFeeOutstanding: "0.4",
 	}
 
-	associateLoanAsset(loan, true, rules)
+	associateLoanAsset(loan, tx.Asset{Currency: "XRP"}, rules)
 
 	for _, field := range []struct {
 		name string

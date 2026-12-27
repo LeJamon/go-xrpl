@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -129,16 +130,48 @@ type envelopeBlobs struct {
 }
 
 type envelopeNumber struct {
-	Value float64
-	Valid bool
+	interval        time.Duration
+	conversionError string
 }
 
 func (n *envelopeNumber) UnmarshalJSON(data []byte) error {
 	*n = envelopeNumber{}
-	if err := json.Unmarshal(data, &n.Value); err != nil {
+	switch data[0] {
+	case 't', 'f':
+		// JsonCpp treats both booleans as numeric. Both clamp to one minute.
+		n.interval = defaultMinRefresh
+		return nil
+	case 'n', '"', '{', '[':
 		return nil
 	}
-	n.Valid = true
+
+	value, err := strconv.ParseFloat(string(data), 64)
+	if err != nil {
+		return err
+	}
+	// The JSON reader rejects out-of-range integers before list application.
+	// Conversion to unsigned minutes happens only after the list is applied.
+	real := bytes.ContainsAny(data, ".eE")
+	switch {
+	case !real && (value < math.MinInt32 || value > math.MaxUint32):
+		return errors.New("refresh_interval integer out of range")
+	case !real && value < 0:
+		n.conversionError = "Negative integer can not be converted to unsigned integer"
+		return nil
+	case value < 0 || value > math.MaxUint32:
+		n.conversionError = "Real out of unsigned integer range"
+		return nil
+	case real && value == 0:
+		// ParseFloat silently rounds underflow to zero.
+		if i := bytes.IndexAny(data, "eE"); i >= 0 {
+			data = data[:i]
+		}
+		if bytes.ContainsAny(data, "123456789") {
+			return errors.New("refresh_interval real out of range")
+		}
+	}
+	minutes := min(max(value, defaultMinRefresh.Minutes()), defaultMaxRefresh.Minutes())
+	n.interval = time.Duration(minutes) * time.Minute
 	return nil
 }
 
@@ -242,6 +275,8 @@ func (e *httpStatusError) Error() string {
 	return "HTTP " + e.status
 }
 
+type fileReadError struct{ error }
+
 type fetchResult struct {
 	body        []byte
 	responseURI string
@@ -258,7 +293,6 @@ type SitePoller struct {
 	aggregator *Aggregator
 	client     *http.Client
 	logger     *slog.Logger
-	interval   time.Duration
 
 	mu         sync.Mutex
 	sites      []*siteState
@@ -302,7 +336,6 @@ func NewSitePoller(uris []string, agg *Aggregator, logger *slog.Logger) (*SitePo
 	p := &SitePoller{
 		aggregator: agg,
 		logger:     logger,
-		interval:   defaultRefreshInterval,
 		sites:      sites,
 	}
 	p.client = &http.Client{
@@ -437,7 +470,6 @@ func (p *SitePoller) SetInterval(d time.Duration) {
 	if p.generation != nil {
 		return
 	}
-	p.interval = d
 	for _, s := range p.sites {
 		s.interval = d
 	}
@@ -587,6 +619,8 @@ func (p *SitePoller) fetchSite(ctx context.Context, s *siteState) {
 	p.mu.Lock()
 	uri := s.targetURI
 	interval := s.interval
+	nextAt := time.Now().UTC().Add(interval)
+	s.nextRefresh = nextAt
 	p.mu.Unlock()
 	if uri == "" {
 		uri = s.uri
@@ -596,7 +630,7 @@ func (p *SitePoller) fetchSite(ctx context.Context, s *siteState) {
 	// where nextRefresh is set before makeRequest. Without this the
 	// validator_list_sites RPC reports a stale, already-past
 	// next_refresh_time for the duration of an in-flight fetch.
-	p.aggregator.setNextRefreshOccurrence(s.uri, s.occurrence, time.Now().UTC().Add(interval))
+	p.aggregator.setNextRefreshOccurrence(s.uri, s.occurrence, nextAt)
 
 	result, err := p.fetch(ctx, uri, func(target string) {
 		p.mu.Lock()
@@ -654,32 +688,18 @@ func (p *SitePoller) fetchSite(ctx context.Context, s *siteState) {
 		)
 	}
 
-	// Capture time AFTER apply completes — mirrors rippled
-	// ValidatorSite.cpp:430 which writes `Site::Status{clock_type::now(), ...}`
-	// at the apply boundary, not pre-fetch. The RPC `last_refresh_time`
-	// reflects when the list was applied, not when the fetch began.
-	applyTime := time.Now().UTC()
-
-	// Push the canonical accepted form out to peers. Mirrors rippled
-	// applyListsAndBroadcast at ValidatorSite.cpp:418-427.
 	if disp.ShouldRelay() && pubKey != (PublisherKey{}) {
 		p.aggregator.BroadcastLatest(pubKey, 0)
 	}
 
-	// Per-publisher refresh override (clamped). Rippled parses with
-	// `asUInt()` so fractional minutes are truncated
-	// (ValidatorSite.cpp:484-489).
-	chosenInterval := p.interval
-	refreshSec := 0
-	if refreshMin := int(env.RefreshMinutes.Value); env.RefreshMinutes.Valid && refreshMin > 0 {
-		d := time.Duration(refreshMin) * time.Minute
-		if d < defaultMinRefresh {
-			d = defaultMinRefresh
-		} else if d > defaultMaxRefresh {
-			d = defaultMaxRefresh
-		}
-		chosenInterval = d
-		refreshSec = int(d / time.Second)
+	applyTime := time.Now().UTC()
+	if message := env.RefreshMinutes.conversionError; message != "" {
+		p.recordFailureWithDisposition(s, false, message, "invalid refresh interval", Invalid, "uri", responseURI, "error", message)
+		return
+	}
+	if refresh := env.RefreshMinutes.interval; refresh > 0 {
+		interval = refresh
+		nextAt = applyTime.Add(interval)
 	}
 
 	// A successfully parsed response has an empty status message even
@@ -688,11 +708,10 @@ func (p *SitePoller) fetchSite(ctx context.Context, s *siteState) {
 	if disp.ShouldRelay() {
 		lastSuccess = applyTime
 	}
-	nextAt := applyTime.Add(chosenInterval)
-	p.aggregator.updateSiteStateOccurrence(s.uri, s.occurrence, applyTime, lastSuccess, "", disp, refreshSec, nextAt)
+	p.aggregator.updateSiteStateOccurrence(s.uri, s.occurrence, applyTime, lastSuccess, "", disp, int(interval/time.Second), nextAt)
 
 	p.mu.Lock()
-	s.interval = chosenInterval
+	s.interval = interval
 	s.nextRefresh = nextAt
 	p.mu.Unlock()
 }
@@ -710,16 +729,19 @@ func (p *SitePoller) fetchSite(ctx context.Context, s *siteState) {
 // (:354-355) and the parse exception does not shorten it (:615-620) — so
 // a persistently broken site is not re-polled every 30s.
 func (p *SitePoller) recordFailure(s *siteState, retry bool, lastErr, logMsg string, logFields ...any) {
+	p.recordFailureWithDisposition(s, retry, lastErr, logMsg, Malformed, logFields...)
+}
+
+func (p *SitePoller) recordFailureWithDisposition(s *siteState, retry bool, lastErr, logMsg string, disposition Disposition, logFields ...any) {
 	now := time.Now().UTC()
 	p.logger.Warn(logMsg, logFields...)
 	p.mu.Lock()
-	nextAt := now.Add(s.interval)
 	if retry {
-		nextAt = now.Add(errorRetryInterval)
+		s.nextRefresh = now.Add(errorRetryInterval)
 	}
-	s.nextRefresh = nextAt
+	nextAt := s.nextRefresh
 	p.mu.Unlock()
-	p.aggregator.updateSiteStateOccurrence(s.uri, s.occurrence, now, time.Time{}, lastErr, Malformed, 0, nextAt)
+	p.aggregator.updateSiteStateOccurrence(s.uri, s.occurrence, now, time.Time{}, lastErr, disposition, 0, nextAt)
 }
 
 // fetch retrieves the raw envelope body from the given URI. Scheme
@@ -755,7 +777,10 @@ func (p *SitePoller) fetch(ctx context.Context, uri string, onPermanent func(str
 		// Host already rejected at construction (see validateSiteURI);
 		// Path already guaranteed non-empty.
 		body, err := readBoundedFile(parsed.Path)
-		return fetchResult{body: body, responseURI: uri}, err
+		if err != nil {
+			return fetchResult{}, fileReadError{err}
+		}
+		return fetchResult{body: body, responseURI: uri}, nil
 	default:
 		return fetchResult{}, fmt.Errorf("unsupported URI scheme %q", parsed.Scheme)
 	}
@@ -779,7 +804,8 @@ func fetchDiagnostic(err error) (string, bool) {
 	if errors.As(err, &redirectErr) {
 		return redirectErr.Error(), false
 	}
-	return "fetch error", true
+	var fileErr fileReadError
+	return "fetch error", !errors.As(err, &fileErr)
 }
 
 // bestDisposition reduces a collection of dispositions to the single

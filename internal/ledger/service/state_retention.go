@@ -99,18 +99,18 @@ func (s *Service) PrepareStateRetention(
 	return 0, nil, errStateRetentionChanged
 }
 
-// Startup indexes only the validated tip. Rebuild the boundary entry on
-// demand, keeping the generation pinned until the verified hash is published.
-func (s *Service) restoreRetainedLedger(ctx context.Context, seq uint32) (*ledger.Ledger, error) {
+// A canonical hash proves ancestry but not that both trees survived rotation.
+// Pin the generation through verification and publication of the boundary.
+func (s *Service) tryRestoreRetainedLedger(ctx context.Context, tip *ledger.Ledger, seq uint32) (*ledger.Ledger, error) {
+	store := s.nodeStore.capabilities()
+	if store.durableSnapshot == nil || store.generations == nil || s.shamapFamily == nil {
+		return nil, nil
+	}
 	s.completeMu.RLock()
 	floor := s.completeLedgerFloor
 	s.completeMu.RUnlock()
 	if floor <= 1 || seq != floor-1 {
-		return nil, svcerr.ErrLedgerNotFound
-	}
-	store := s.nodeStore.capabilities()
-	if store.durableSnapshot == nil || store.generations == nil {
-		return nil, svcerr.ErrLedgerNotFound
+		return nil, nil
 	}
 	_, release, err := store.durableSnapshot.AcquireDurableSnapshot(ctx)
 	if err != nil {
@@ -118,10 +118,9 @@ func (s *Service) restoreRetainedLedger(ctx context.Context, seq uint32) (*ledge
 	}
 	defer release()
 	if _, minimum := store.generations.GenerationState(); minimum != floor {
-		return nil, svcerr.ErrLedgerNotFound
+		return nil, nil
 	}
 
-	tip := s.GetValidatedLedger()
 	hash, known, err := s.canonicalLedgerHashFromTip(ctx, tip, seq)
 	if err != nil {
 		return nil, err

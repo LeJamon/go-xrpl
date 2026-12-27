@@ -29,6 +29,17 @@ func (a *Aggregator) dispatchChanges() {
 	a.changes.drain(a.logger)
 }
 
+// A queued callback also waits for changes already being delivered by
+// another goroutine. Only round start may wait, never a reentrant callback.
+func (a *Aggregator) dispatchChangesAndWait() {
+	done := make(chan struct{})
+	a.changes.enqueue(changeEvent{callback: func(_ []consensus.NodeID, _ [][33]byte) {
+		close(done)
+	}})
+	a.dispatchChanges()
+	<-done
+}
+
 func (a *Aggregator) dispatchChangesAsync() {
 	if !a.changes.beginDrain() {
 		return

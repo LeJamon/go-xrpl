@@ -139,7 +139,6 @@ func (l *LoanBrokerSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		return ter.TefBAD_LEDGER
 	}
 	asset := vinfo.Asset
-	integral := assetIntegral(asset)
 
 	if l.LoanBrokerID != nil {
 		brokerID, _ := hashBytes(*l.LoanBrokerID)
@@ -161,7 +160,7 @@ func (l *LoanBrokerSet) Apply(ctx *tx.ApplyContext) ter.Result {
 				b.DomainID = strings.ToUpper(*l.DomainID)
 			}
 		}
-		associateBrokerAsset(b, integral, ctx.Rules())
+		associateBrokerAsset(b, asset, ctx.Rules())
 		return updateBroker(ctx, brokerKey, b)
 	}
 
@@ -231,7 +230,7 @@ func (l *LoanBrokerSet) Apply(ctx *tx.ApplyContext) ter.Result {
 			b.DomainID = strings.ToUpper(*l.DomainID)
 		}
 	}
-	associateBrokerAsset(b, integral, ctx.Rules())
+	associateBrokerAsset(b, asset, ctx.Rules())
 
 	data, serr := serializeLoanBrokerForRules(b, ctx.Rules())
 	if serr != nil {
@@ -286,9 +285,8 @@ func (l *LoanBrokerDelete) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engine
 		return ter.TefBAD_LEDGER
 	}
 	if debt := lendNumForRules(b.DebtTotal, rules); debt.Signum() != 0 {
-		integral := assetIntegral(vinfo.Asset)
-		scale := vaultScaleOfForRules(vinfo, integral, rules)
-		if lmath.RoundAssetTowardsZero(lmath.Asset{Integral: integral}, debt, scale).Signum() != 0 {
+		scale := vaultScaleOfForRules(vinfo, assetIntegral(vinfo.Asset), rules)
+		if lmath.RoundAssetTowardsZero(mathAsset(vinfo.Asset), debt, scale).Signum() != 0 {
 			return ter.TecHAS_OBLIGATIONS
 		}
 	}
@@ -531,7 +529,7 @@ func (l *LoanBrokerCoverDeposit) Apply(ctx *tx.ApplyContext) ter.Result {
 		return res
 	}
 	b.CoverAvailable = numStr(lendNumForRules(b.CoverAvailable, ctx.Rules()).Add(amount))
-	associateBrokerAsset(b, integral, ctx.Rules())
+	associateBrokerAsset(b, asset, ctx.Rules())
 	return updateBroker(ctx, brokerKey, b)
 }
 
@@ -666,7 +664,7 @@ func (l *LoanBrokerCoverWithdraw) Preclaim(view tx.ReadOnlyLedgerView, config tx
 	if fix320 {
 		minimumCover = minimumBrokerCoverForVault(debtTotal, b.CoverRateMinimum, vinfo, config.RequireRules())
 	} else {
-		minimumCover = brokerCoverRateAtScale(debtTotal, b.CoverRateMinimum, debtTotal.AssetExponent(integral, state.RoundToNearest), integral)
+		minimumCover = brokerCoverRateAtScale(debtTotal, b.CoverRateMinimum, debtTotal.AssetExponent(integral, state.RoundToNearest), mathAsset(asset))
 	}
 	if coverAvail.Cmp(amount) < 0 {
 		return ter.TecINSUFFICIENT_FUNDS
@@ -717,7 +715,7 @@ func (l *LoanBrokerCoverWithdraw) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 
 	b.CoverAvailable = numStr(lendNumForRules(b.CoverAvailable, ctx.Rules()).Sub(amount))
-	associateBrokerAsset(b, assetIntegral(asset), ctx.Rules())
+	associateBrokerAsset(b, asset, ctx.Rules())
 	if res := updateBroker(ctx, brokerKey, b); res != ter.TesSUCCESS {
 		return res
 	}
@@ -919,7 +917,7 @@ func (l *LoanBrokerCoverClawback) Apply(ctx *tx.ApplyContext) ter.Result {
 		return ter.TecINTERNAL
 	}
 	b.CoverAvailable = numStr(lendNumForRules(b.CoverAvailable, ctx.Rules()).Sub(claw))
-	associateBrokerAsset(b, assetIntegral(asset), ctx.Rules())
+	associateBrokerAsset(b, asset, ctx.Rules())
 	if res := updateBroker(ctx, brokerKey, b); res != ter.TesSUCCESS {
 		return res
 	}

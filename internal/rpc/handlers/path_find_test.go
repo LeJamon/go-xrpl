@@ -96,9 +96,13 @@ type pathFindTestLedger struct {
 	info   types.LedgerServerInfo
 	view   types.LedgerStateView
 	reader types.LedgerReader
+	age    time.Duration
 }
 
 func (s *pathFindTestLedger) GetServerInfo() types.LedgerServerInfo { return s.info }
+func (s *pathFindTestLedger) IsStandalone() bool                    { return s.info.Standalone }
+func (s *pathFindTestLedger) GetValidatedLedgerAge() time.Duration  { return s.age }
+func (s *pathFindTestLedger) GetValidatedLedgerIndex() uint32       { return s.info.ValidatedLedgerSeq }
 func (s *pathFindTestLedger) GetClosedLedgerView() (types.LedgerStateView, error) {
 	return s.view, nil
 }
@@ -107,6 +111,9 @@ func (s *pathFindTestLedger) GetLedgerViewBySeq(seq uint32) (types.LedgerStateVi
 		return nil, nil, errors.New("ledger not found")
 	}
 	return s.view, s.reader, nil
+}
+func (s *pathFindTestLedger) GetOpenLedgerView() (types.LedgerStateView, types.LedgerReader, error) {
+	return nil, nil, errors.New("no open ledger")
 }
 func (s *pathFindTestLedger) GetLedgerViewByHash(hash [32]byte) (types.LedgerStateView, types.LedgerReader, error) {
 	if s.reader == nil || hash != s.reader.Hash() {
@@ -132,7 +139,7 @@ func TestRipplePathFindStaleDefaultUsesApiVersionError(t *testing.T) {
 		{name: "v2", api: types.ApiVersion2, want: "notSynced"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			ledger := &pathFindTestLedger{info: types.LedgerServerInfo{}}
+			ledger := &pathFindTestLedger{info: types.LedgerServerInfo{}, age: types.MaxValidatedLedgerAge + time.Second}
 			ctx := &types.RpcContext{
 				ApiVersion: test.api,
 				Services: types.NewTestServiceGraph(&types.ServiceContainer{

@@ -78,22 +78,22 @@ func (m *NoRippleCheckMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	if ledgerSpecErr != nil {
 		return nil, ledgerSpecErr
 	}
-	ledger, validated, lookupErr := lookupLedger(ctx, parsedLedgerSpec)
+	ledger, validated, queryCtx, lookupErr := lookupLedgerWithContext(ctx, parsedLedgerSpec)
 	if lookupErr != nil {
 		return nil, lookupErr
 	}
-	ledgerIndex := strconv.FormatUint(uint64(ledger.Sequence()), 10)
+	ledgerIndex := resolvedLedgerSelector(ledger)
 	response := ledgerEntryResponseFields(ledger, validated)
 
 	var result *types.NoRippleCheckResult
 	var err error
 	if pager, ok := ctx.Services.Ledger().(types.NoRippleCheckPager); ok {
-		result, err = pager.GetNoRippleCheckPage(ctx.Context, account, role, ledgerIndex, limit, marker, transactions)
+		result, err = pager.GetNoRippleCheckPage(queryCtx, account, role, ledgerIndex, limit, marker, transactions)
 	} else {
 		if marker != "" {
 			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 		}
-		result, err = ctx.Services.Ledger().GetNoRippleCheck(ctx.Context, account, role, ledgerIndex, limit, transactions)
+		result, err = ctx.Services.Ledger().GetNoRippleCheck(queryCtx, account, role, ledgerIndex, limit, transactions)
 	}
 	if err != nil {
 		if errors.Is(err, svcerr.ErrAccountMalformed) {

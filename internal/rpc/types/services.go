@@ -463,9 +463,10 @@ type ServiceContainer struct {
 	// the cleaner, so the wiring in cmd/server translates between the two.
 	LedgerCleanerConfigure func(LedgerCleanerParams) LedgerCleanerStatus
 
-	// UNLBlocked reports whether the node's UNL is blocked (the configured
-	// validator list has expired), driving the rpcEXPIRED_VALIDATOR_LIST
-	// branch of conditionMet (mirrors rippled NetworkOPs::isUNLBlocked).
+	// UNLBlocked reports whether the node's UNL is blocked (the validator
+	// list expired or lost every trusted key), driving the
+	// rpcEXPIRED_VALIDATOR_LIST branch of conditionMet (mirrors rippled
+	// NetworkOPs::isUNLBlocked).
 	// Nil in standalone / RPC-only configurations (no validator list) — the
 	// gate then treats the node as not blocked.
 	UNLBlocked func() bool
@@ -895,6 +896,12 @@ type ClosedLedgerViewSource interface {
 	GetClosedLedgerView() (LedgerStateView, error)
 }
 
+// LedgerShortcutSource resolves closed and validated directly, even when
+// the sequence index points to a different fork.
+type LedgerShortcutSource interface {
+	GetLedgerViewByShortcut(ctx context.Context, shortcut string) (LedgerStateView, LedgerReader, error)
+}
+
 // LedgerAccessor is the construction compatibility aggregate.
 type LedgerAccessor interface {
 	LedgerDataReader
@@ -1103,13 +1110,8 @@ type LedgerService interface {
 type LedgerViewSource interface {
 	GetLedgerViewBySeq(seq uint32) (LedgerStateView, LedgerReader, error)
 	GetLedgerViewByHash(hash [32]byte) (LedgerStateView, LedgerReader, error)
-}
-
-// OpenLedgerViewSource provides an immutable snapshot of the current
-// open-ledger state for operations such as transaction path construction.
-// It is optional so lightweight RPC mocks can continue to omit the view.
-type OpenLedgerViewSource interface {
-	GetOpenLedgerView() (LedgerStateView, error)
+	// GetOpenLedgerView returns an immutable snapshot of the current open ledger.
+	GetOpenLedgerView() (LedgerStateView, LedgerReader, error)
 }
 
 // LedgerStateReader provides low-level read access to ledger state.
@@ -1788,9 +1790,16 @@ func (b *ServiceGraphBuilder) buildProfile(profile serviceGraphProfile) (*Servic
 	}
 
 	snapshot := cloneServiceContainer(b.ServiceContainer)
-	// These dependencies belong to the transport/request layer, not the
-	// application graph. They are deliberately absent from ServiceContainer.
-	return &ServiceGraph{snapshot: snapshot}, nil
+	graph := &ServiceGraph{snapshot: snapshot}
+	// The signing-to-master mapping disappears on rotation or revocation.
+	// Server status retains the local identity resolved at startup.
+	if len(snapshot.ValidatorPublicKey) == 33 {
+		graph.validatorMasterKey = [33]byte(snapshot.ValidatorPublicKey)
+		if snapshot.Manifests != nil {
+			graph.validatorMasterKey = snapshot.Manifests.GetMasterKey(graph.validatorMasterKey)
+		}
+	}
+	return graph, nil
 }
 
 func serviceCapabilityNil(capability any) bool {
@@ -1838,7 +1847,8 @@ func NewTestServiceGraphFrom(graph *ServiceGraph, configure func(*ServiceContain
 // expose their own synchronized operations, but the graph topology cannot be
 // changed after Build returns.
 type ServiceGraph struct {
-	snapshot ServiceContainer
+	snapshot           ServiceContainer
+	validatorMasterKey [33]byte
 }
 
 func (g *ServiceGraph) services() *ServiceContainer {
@@ -1938,6 +1948,13 @@ func (g *ServiceGraph) ValidatorPublicKey() []byte {
 		return append([]byte(nil), s.ValidatorPublicKey...)
 	}
 	return nil
+}
+
+func (g *ServiceGraph) ValidatorMasterKey() ([33]byte, bool) {
+	if g == nil || len(g.snapshot.ValidatorPublicKey) != 33 {
+		return [33]byte{}, false
+	}
+	return g.validatorMasterKey, true
 }
 
 func (g *ServiceGraph) ValidationQuorum() func() int {

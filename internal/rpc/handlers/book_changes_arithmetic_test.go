@@ -176,6 +176,63 @@ func TestComputeBookChangesSkipsOverflowingRate(t *testing.T) {
 	}}, result["changes"])
 }
 
+func TestComputeBookChangesCancelFilterMatchesOfferOwner(t *testing.T) {
+	const (
+		submitter = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+		other     = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe"
+		sequence  = uint32(7)
+	)
+	usd := func(value string) map[string]any {
+		return map[string]any{"currency": "USD", "issuer": submitter, "value": value}
+	}
+	deletedOffer := func(account string, sequence uint32, gets, pays string) map[string]any {
+		return map[string]any{"DeletedNode": map[string]any{
+			"LedgerEntryType": "Offer",
+			"PreviousFields":  map[string]any{"TakerGets": gets, "TakerPays": usd(pays)},
+			"FinalFields": map[string]any{
+				"Account": account, "Sequence": sequence, "TakerGets": "0", "TakerPays": usd("0"),
+			},
+		}}
+	}
+
+	for _, txType := range []string{"OfferCreate", "OfferCancel"} {
+		t.Run(txType, func(t *testing.T) {
+			transaction := validBookChangesTxJSON()
+			transaction["TransactionType"] = txType
+			transaction["OfferSequence"] = sequence
+			if txType == "OfferCreate" {
+				transaction["TakerGets"] = usd("5")
+				transaction["TakerPays"] = "10"
+			}
+			metadata := map[string]any{"AffectedNodes": []any{
+				deletedOffer(submitter, sequence, "100", "1"),
+				deletedOffer(other, sequence, "10", "5"),
+				deletedOffer(submitter, sequence+1, "4", "1"),
+			}}
+			blob, err := json.Marshal(StoredTransaction{TxJSON: transaction, Meta: metadata})
+			require.NoError(t, err)
+
+			ledger := mptBookChangesLedger{blob: blob}
+			result := ComputeBookChanges(ledger)
+			require.Equal(t, []map[string]any{{
+				"currency_a": "XRP_drops",
+				"currency_b": submitter + "/USD",
+				"volume_a":   "14",
+				"volume_b":   "6",
+				"open":       "2",
+				"high":       "4",
+				"low":        "2",
+				"close":      "4",
+			}}, result["changes"])
+			stream, err := ComputeBookChangesFromTransactionsStrict(ledger, []BookChangesTransaction{{
+				Transaction: transaction, Metadata: metadata,
+			}})
+			require.NoError(t, err)
+			require.Equal(t, result, stream)
+		})
+	}
+}
+
 func modifiedBookOffer(gets, pays, finalGets, finalPays map[string]any) map[string]any {
 	return map[string]any{"ModifiedNode": map[string]any{
 		"LedgerEntryType": "Offer",

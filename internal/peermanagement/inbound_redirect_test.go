@@ -61,13 +61,13 @@ func TestCollectRedirectEndpoints(t *testing.T) {
 	dialer := net.ParseIP("192.0.2.50")
 
 	// The dialer's own address — must never be handed back to it.
-	o.discovery.AddPeer("192.0.2.50:51235", 1, 0)
+	o.discovery.addAnnounced("192.0.2.50:51235", 1, 0)
 	// Two entries sharing an IP — only one survives the IP dedup.
-	o.discovery.AddPeer("203.0.113.7:51235", 1, 0)
-	o.discovery.AddPeer("203.0.113.7:3000", 1, 0)
+	o.discovery.addAnnounced("203.0.113.7:51235", 1, 0)
+	o.discovery.addAnnounced("203.0.113.7:3000", 1, 0)
 	// A non-IP entry is not redirectable.
 	o.discovery.AddPeer("example.com:51235", 1, 0)
-	o.discovery.AddPeer("198.51.100.1:51235", 1, 0)
+	o.discovery.addAnnounced("198.51.100.1:51235", 1, 0)
 
 	got := o.collectRedirectEndpoints(dialer)
 
@@ -90,7 +90,7 @@ func TestCollectRedirectEndpoints(t *testing.T) {
 func TestCollectRedirectEndpoints_Cap(t *testing.T) {
 	o := &Overlay{discovery: &Discovery{peers: make(map[string]*DiscoveredPeer)}}
 	for i := 0; i < redirectEndpointCount+5; i++ {
-		o.discovery.AddPeer(net.JoinHostPort(
+		o.discovery.addAnnounced(net.JoinHostPort(
 			net.IPv4(203, 0, 113, byte(i+1)).String(), "51235"), 1, 0)
 	}
 	assert.Len(t, o.collectRedirectEndpoints(nil), redirectEndpointCount)

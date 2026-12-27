@@ -129,6 +129,9 @@ func (m *mockLedgerServiceTE) GetLedgerByHash(hash [32]byte) (types.LedgerReader
 func (m *mockLedgerServiceTE) addLedger(lr *mockLedgerReaderTE) {
 	m.ledgers[lr.seq] = lr
 	m.ledgersByHash[lr.hash] = lr
+	if lr.seq == m.closedLedgerIndex {
+		m.serverInfo.ClosedLedgerHash = lr.hash
+	}
 }
 
 func newTransactionEntryTestServices(mock *mockLedgerServiceTE) *types.ServiceGraph {

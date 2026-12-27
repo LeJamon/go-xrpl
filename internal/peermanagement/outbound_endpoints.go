@@ -9,8 +9,11 @@
 package peermanagement
 
 import (
+	"container/list"
 	"log/slog"
+	"math/rand/v2"
 	"net"
+	"net/netip"
 	"strconv"
 	"time"
 
@@ -25,155 +28,120 @@ import (
 // gossip.
 const endpointsBroadcastInterval = 151 * time.Second
 
-// endpointsBroadcastMaxEntries caps a single outbound frame's
-// endpoints_v2 length. Matches the inbound bound rippled enforces at
-// PeerImp.cpp:1206 (1024) but with a tighter ceiling — we don't need
-// to push that many in a single message and a smaller cap protects
-// recipients from doing 1024 IP parses on a single packet.
-const endpointsBroadcastMaxEntries = 32
+const endpointsBroadcastMaxEntries = 2 * maxGossipHops
 
-// sendEndpoints emits a TMEndpoints frame to every connected peer.
-// Each peer receives a fresh per-peer endpoint set so the recipient
-// list never includes the recipient itself (rippled's
-// PeerImp::sendEndpoints does the same — the iterator at
-// OverlayImpl.cpp:1362 walks the per-slot handout from
-// buildEndpointsForPeers, which excludes the slot's own address).
-//
-// We synthesize the handout from two sources:
-//   - hops=0 self-entry: our (PublicIP, ListenAddr-port) when both are
-//     configured. rippled emits this from PeerFinder's wantIncoming
-//     branch (Logic.h:654-669) using an unspecified address that the
-//     receiver overwrites with the socket remote — that fallback
-//     works because the peer wire records the source address on
-//     receive. We emit the explicit value when we have it, matching
-//     the post-PublicIP-known path the same comment block describes
-//     as "the correct solution";
-//   - hops≥1 peers: known discovered endpoints with their last-seen
-//     hop count, drawn from Discovery.
-//
-// Per-peer caps + recipient exclusion are applied before encoding so
-// each Send carries only the bytes that peer can actually use.
+type endpointCandidate struct {
+	host  netip.Addr
+	entry message.Endpointv2
+}
+
+type endpointHandout struct {
+	hosts   map[netip.Addr]struct{}
+	recent  *livecache
+	entries []message.Endpointv2
+}
+
+func newEndpointHandout(recipient netip.Addr, recent *livecache) endpointHandout {
+	return endpointHandout{
+		hosts:  map[netip.Addr]struct{}{recipient.Unmap(): {}},
+		recent: recent,
+	}
+}
+
+func (h *endpointHandout) takeOne(bucket *list.List, now time.Time) bool {
+	for item := bucket.Front(); item != nil; item = item.Next() {
+		candidate := item.Value.(endpointCandidate)
+		if _, seen := h.hosts[candidate.host]; seen {
+			continue
+		}
+		e := candidate.entry
+		if h.recent != nil && !h.recent.markSent(e.Endpoint, e.Hops, now) {
+			continue
+		}
+		h.hosts[candidate.host] = struct{}{}
+		h.entries = append(h.entries, e)
+		bucket.MoveToBack(item)
+		return true
+	}
+	return false
+}
+
+// Each recipient gets one eligible address per hop count per round.
+// Rotating only successful handouts leaves skipped addresses first for the next peer.
+func (d *Discovery) distributeEndpoints(targets []endpointHandout, limit int) {
+	entries := d.liveEndpoints()
+	// #nosec G404 -- Randomize addresses within each hop count.
+	rand.Shuffle(len(entries), func(i, j int) { entries[i], entries[j] = entries[j], entries[i] })
+	var buckets [maxGossipHops + 1]list.List
+	for _, e := range entries {
+		addr, err := netip.ParseAddrPort(e.Endpoint)
+		if err != nil || e.Hops == 0 || e.Hops > maxGossipHops {
+			continue
+		}
+		buckets[e.Hops].PushBack(endpointCandidate{host: addr.Addr().Unmap(), entry: e})
+	}
+
+	now := d.now()
+	for i := range targets {
+		if recent := targets[i].recent; recent != nil {
+			recent.expire(now)
+		}
+	}
+	for {
+		progress := false
+		for i := range buckets {
+			for j := range targets {
+				target := &targets[j]
+				if len(target.entries) < limit && target.takeOne(&buckets[i], now) {
+					progress = true
+				}
+			}
+		}
+		if !progress {
+			return
+		}
+	}
+}
+
 func (o *Overlay) sendEndpoints() {
-	// Build the candidate hops≥1 pool once. Discovery is read-locked
-	// internally and the snapshot is small (capped at MaxCachedEndpoints
-	// entries — see discovery.go), so re-doing the walk per peer would
-	// re-acquire a lock for no benefit.
-	hopsGreaterEntries := o.collectDiscoveredEndpoints()
-
-	selfEntry, hasSelf := o.localEndpointForGossip()
-
-	o.peersMu.RLock()
-	defer o.peersMu.RUnlock()
-
-	for id, peer := range o.peers {
-		if peer.State() != PeerStateConnected {
-			continue
-		}
-
-		// Recipient address — used to filter the recipient out of
-		// its own handout. Peer.Endpoint() is the connected remote.
-		recipient := peer.Endpoint().String()
-
-		eps := make([]message.Endpointv2, 0, 1+len(hopsGreaterEntries))
+	peers := o.connectedPeers()
+	if len(peers) == 0 {
+		return
+	}
+	// #nosec G404 -- Vary which peer receives the first address.
+	rand.Shuffle(len(peers), func(i, j int) { peers[i], peers[j] = peers[j], peers[i] })
+	self, hasSelf := o.localEndpointForGossip()
+	targets := make([]endpointHandout, len(peers))
+	for i, p := range peers {
+		host, _ := netip.ParseAddr(p.peer.Endpoint().Host)
+		targets[i] = newEndpointHandout(host, &p.peer.recentEndpoints)
 		if hasSelf {
-			eps = append(eps, selfEntry)
+			targets[i].entries = append(targets[i].entries, self)
 		}
-		for _, e := range hopsGreaterEntries {
-			if e.Endpoint == recipient {
-				continue
-			}
-			eps = append(eps, e)
-			if len(eps) >= endpointsBroadcastMaxEntries {
-				break
-			}
-		}
+	}
+	o.discovery.distributeEndpoints(targets, endpointsBroadcastMaxEntries)
 
-		if len(eps) == 0 {
-			continue
-		}
-
-		frame, err := buildEndpointsFrame(eps)
+	for i, p := range peers {
+		frame, err := buildEndpointsFrame(targets[i].entries)
 		if err != nil {
 			slog.Debug("sendEndpoints frame build failed",
-				"t", "Overlay", "peer", id, "err", err)
+				"t", "Overlay", "peer", p.id, "err", err)
 			continue
 		}
-		if err := peer.Send(frame); err != nil {
+		if err := p.peer.Send(frame); err != nil {
 			slog.Debug("sendEndpoints send failed",
-				"t", "Overlay", "peer", id, "err", err)
+				"t", "Overlay", "peer", p.id, "err", err)
 		}
 	}
 }
 
-// Connected endpoints remain eligible because the recipient filters its own connections.
-func (o *Overlay) collectDiscoveredEndpoints() []message.Endpointv2 {
-	var out []message.Endpointv2
-	o.discovery.ForEachDiscovered(func(address string, hops uint32) {
-		// Only literal IP:port entries are gossipable: a hostname fails the
-		// recipient's IP-endpoint parse (rippled PeerImp.cpp:1213) and gets
-		// the sender charged "malformed endpoints" every gossip round.
-		if !gossipableEndpoint(address) {
-			return
-		}
-		if hops > maxGossipHops {
-			return
-		}
-		if hops == 0 {
-			// Our discovered entry has no explicit hop count — assume
-			// a single hop. The wire format treats hops==0 as a
-			// self-claim, so we must not propagate it from a third
-			// party (rippled's PeerImp.cpp:1234 overwrites hops==0
-			// with the socket remote — sending hops==0 here would
-			// trick the recipient into believing the address is ours).
-			hops = 1
-		}
-		out = append(out, message.Endpointv2{
-			Endpoint: address,
-			Hops:     hops,
-		})
-	})
-	return out
-}
-
-// gossipableEndpoint reports whether address is a literal IP:port pair — the
-// only shape the TMEndpoints wire format admits. The port must be numeric;
-// SplitHostPort alone accepts service names, which the wire parser rejects.
-func gossipableEndpoint(address string) bool {
-	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		return false
-	}
-	if _, convErr := strconv.Atoi(port); convErr != nil {
-		return false
-	}
-	return net.ParseIP(host) != nil
-}
-
-// localEndpointForGossip returns the (host, port) string we should
-// advertise as ourselves at hops=0, when we have both. Returns ok=false
-// when either piece is missing — rippled relies on PeerFinder's
-// wantIncoming flag to emit a placeholder, but we'd rather not gossip
-// a stale or empty self-address than have peers cache an unreachable
-// one. The recipient correctly interprets an absent hops=0 entry as
-// "fall back to the socket remote" (PeerImp.cpp:1234-1235).
+// localEndpointForGossip leaves the address unspecified: recipients take the IP from the socket.
 func (o *Overlay) localEndpointForGossip() (message.Endpointv2, bool) {
-	// peer_private: suppress sharing our own address with peers. rippled's
-	// PEER_PRIVATE node does not advertise itself in PeerFinder gossip.
-	if o.cfg.PrivateMode {
-		return message.Endpointv2{}, false
-	}
-	if o.cfg.PublicIP == nil {
-		return message.Endpointv2{}, false
-	}
 	port := listenPortFromAddr(o.cfg.ListenAddr)
-	if port == "" {
+	if o.cfg.PrivateMode || o.cfg.MaxInbound == 0 || port == "" || port == "0" {
 		return message.Endpointv2{}, false
 	}
-	host := o.cfg.PublicIP.String()
-	return message.Endpointv2{
-		Endpoint: net.JoinHostPort(host, port),
-		Hops:     0,
-	}, true
+	return message.Endpointv2{Endpoint: net.JoinHostPort("::", port)}, true
 }
 
 // listenPortFromAddr extracts the port number from a ListenAddr like

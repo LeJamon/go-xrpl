@@ -1296,7 +1296,7 @@ func (p *Peer) IsUNLBlocked() bool {
 	return false
 }
 
-func (p *Peer) RefreshUNLState() {}
+func (p *Peer) RefreshUNLState() func() { return nil }
 
 func (p *Peer) GetCookie() uint64 {
 	return wirePeerID(p.ID)

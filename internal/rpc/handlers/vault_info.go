@@ -20,7 +20,7 @@ func (m *VaultInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	if ledgerSpecErr != nil {
 		return nil, ledgerSpecErr
 	}
-	targetLedger, validated, lookupErr := lookupLedger(ctx, parsedLedgerSpec)
+	targetLedger, validated, queryCtx, lookupErr := lookupLedgerWithContext(ctx, parsedLedgerSpec)
 	if lookupErr != nil {
 		return nil, lookupErr
 	}
@@ -42,7 +42,7 @@ func (m *VaultInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		return nil, rpcerrors.RpcErrorEntryNotFound("").WithExtra(response)
 	}
 
-	vaultEntry, err := ctx.Services.Ledger().GetLedgerEntry(ctx.Context, vaultKey, ledgerIndex)
+	vaultEntry, err := ctx.Services.Ledger().GetLedgerEntry(queryCtx, vaultKey, ledgerIndex)
 	if err != nil || vaultEntry == nil {
 		if rerr := mapLedgerLookupErr(err); rerr != nil {
 			return nil, rerr.WithExtra(response)
@@ -67,7 +67,7 @@ func (m *VaultInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	}
 	mptIssuanceKey := keylet.MPTIssuance(shareMPTID).Key
 
-	mptIssuanceEntry, mptErr := ctx.Services.Ledger().GetLedgerEntry(ctx.Context, mptIssuanceKey, ledgerIndex)
+	mptIssuanceEntry, mptErr := ctx.Services.Ledger().GetLedgerEntry(queryCtx, mptIssuanceKey, ledgerIndex)
 	if mptErr != nil || mptIssuanceEntry == nil {
 		if rerr := mapLedgerLookupErr(mptErr); rerr != nil {
 			return nil, rerr.WithExtra(response)

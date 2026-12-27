@@ -210,6 +210,8 @@ func TestOnlineDeleteKeepsLastRotatedLedgerReadable(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, boundaryHash, restored.Hash())
 			require.True(t, restored.IsValidated())
+			require.Equal(t, fmt.Sprintf("%d,%d", boundarySeq, lastRotated.Sequence()),
+				restarted.ledger.GetServerInfo().CompleteLedgers)
 			require.True(t, restarted.ledger.HasCompleteLedgerHash(boundarySeq, boundaryHash))
 			require.Equal(t, boundaryContents, read(restored))
 			_, err = restarted.ledger.GetLedgerBySequence(boundarySeq - 1)

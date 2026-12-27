@@ -66,6 +66,7 @@ func TestSQLiteStoreErrorsAreVisible(t *testing.T) {
 	_, err = store.Load(ctx)
 	require.ErrorContains(t, err, "closed")
 	require.ErrorContains(t, store.Replace(ctx, StoredManifests{}), "closed")
+	require.ErrorContains(t, store.Add(ctx, StoredManifests{}), "closed")
 	require.NoError(t, store.Close())
 }
 

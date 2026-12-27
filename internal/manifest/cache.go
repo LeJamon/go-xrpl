@@ -804,6 +804,19 @@ func (c *Cache) GetSequence(masterKey [33]byte) (uint32, bool) {
 	return m.sequence, true
 }
 
+// WithMasterKey runs fn while the master key is still its own signing key.
+// Any manifest delegates signing or revokes the key. As with WithCurrent,
+// fn runs under the cache read lock.
+func (c *Cache) WithMasterKey(masterKey [33]byte, fn func()) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if _, ok := c.byMaster[masterKey]; ok {
+		return false
+	}
+	fn()
+	return true
+}
+
 // WithCurrent runs fn while the identified non-revoked manifest remains
 // current. The callback must be brief and must not call methods on this Cache
 // or acquire locks ordered before this cache's mutex.
