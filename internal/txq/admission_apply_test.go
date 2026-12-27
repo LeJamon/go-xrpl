@@ -750,24 +750,38 @@ func TestApplyAfterExpiredFirstSequence(t *testing.T) {
 		{name: "past the account sequence", seq: 6, want: ter.TerPRE_SEQ},
 		{name: "replace the first entry", seq: 7, want: ter.TerQUEUED},
 		{name: "replace the second entry", seq: 8, want: ter.TerQUEUED},
+		{name: "append past the gap", seq: 9, want: ter.TelCAN_NOT_QUEUE},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := mustNew(makeAdmissionConfig())
 			acct := [20]byte{9}
-			aq := NewAccountQueue(acct)
-			q.byAccount[acct] = aq
-			addQueued(q, aq, 7, 8)
-			addQueued(q, aq, 8, 9)
+			ctx := &stubApplyCtx{seq: 5, balance: 1_000_000_000, exists: true, baseFee: 10, txInLedger: 100, ledgerSeq: 10}
+			expiry := ctx.ledgerSeq + 2
+			for seq := uint32(5); seq <= 8; seq++ {
+				txn := &seqTx{seq: seq, fee: "10"}
+				if seq < 7 {
+					txn.lastLedger = &expiry
+				}
+				require.Equal(t, ter.TerQUEUED, q.Apply(ctx, txn, [32]byte{byte(seq)}, acct).Result)
+			}
+			q.ProcessClosedLedger(&forkClosedLedgerContext{sequence: expiry}, false)
+			ctx.ledgerSeq = expiry + 1
+			require.Equal(t, 2, q.Size())
 
-			ctx := &stubApplyCtx{seq: 5, balance: 1_000_000_000, exists: true, baseFee: 10, txInLedger: 100}
 			txID := [32]byte{0xAA}
 			res := q.Apply(ctx, &seqTx{seq: tc.seq, fee: "1000"}, txID, acct)
 
 			require.Equal(t, tc.want, res.Result)
+			require.Equal(t, tc.want == ter.TerQUEUED, res.Queued)
+			aq := q.byAccount[acct]
+			require.Len(t, q.byFee, aq.Count())
+			require.Len(t, q.byID, aq.Count())
 			candidate, exists := aq.Transactions[NewSeqProxySequence(tc.seq)]
-			require.Equal(t, tc.want == ter.TerQUEUED, exists)
+			require.Equal(t, res.Queued, exists)
 			if exists {
 				require.Equal(t, txID, candidate.TxID)
+				require.Same(t, candidate, q.byID[txID])
+				require.Same(t, candidate, q.byFee[0])
 			}
 		})
 	}
