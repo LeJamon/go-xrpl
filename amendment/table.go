@@ -30,8 +30,7 @@ type Table struct {
 	// upVoted tracks amendments explicitly voted for by the operator
 	upVoted map[[32]byte]bool
 
-	// entries holds amendments beyond the supported ones that a vote named,
-	// with the name it carried, so `feature` reports them.
+	// entries retains amendments learned through votes or validated majorities.
 	entries map[[32]byte]string
 
 	// unsupportedEnabled is set once an amendment this build does not support
@@ -190,7 +189,7 @@ func (t *Table) AddEntry(featureID [32]byte, name string) {
 	t.entries[featureID] = name
 }
 
-// EntryName returns the name recorded for an amendment added by AddEntry.
+// EntryName reports a retained entry and its name, which may be empty.
 func (t *Table) EntryName(featureID [32]byte) (string, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -198,7 +197,7 @@ func (t *Table) EntryName(featureID [32]byte) (string, bool) {
 	return name, ok
 }
 
-// EntryIDs returns the amendments added by AddEntry or upvoted.
+// EntryIDs returns retained and explicitly upvoted amendment IDs.
 func (t *Table) EntryIDs() [][32]byte {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -356,10 +355,13 @@ func (t *Table) DoValidatedLedger(seq uint32, enabled map[[32]byte]bool, majorit
 	var earliest uint32
 	haveEarliest := false
 	for hash, closeTime := range majorities {
-		if t.enabled[hash] {
+		if isSupported(hash) {
 			continue
 		}
-		if isSupported(hash) {
+		if _, known := t.entries[hash]; !known {
+			t.entries[hash] = ""
+		}
+		if t.enabled[hash] {
 			continue
 		}
 		if !haveEarliest || closeTime < earliest {
