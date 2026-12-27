@@ -9,6 +9,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/crypto"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
+	"github.com/LeJamon/go-xrpl/internal/xrpljson"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
@@ -108,8 +109,12 @@ func parseBlob(rawBlob []byte) (*blobJSON, Disposition, error) {
 	if err != nil {
 		return nil, Invalid, fmt.Errorf("blob base64 decode: %w", err)
 	}
+	doc, err := xrpljson.Parse(decoded)
+	if err != nil {
+		return nil, Invalid, fmt.Errorf("blob JSON parse: %w", err)
+	}
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(decoded, &raw); err != nil {
+	if err := json.Unmarshal(doc.Raw, &raw); err != nil {
 		return nil, Invalid, fmt.Errorf("blob JSON unmarshal: %w", err)
 	}
 	seqRaw, hasSeq := raw["sequence"]

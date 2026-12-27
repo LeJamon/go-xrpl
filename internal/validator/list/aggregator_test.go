@@ -550,6 +550,10 @@ func (p *publisherFixture) signJSON(t *testing.T, body map[string]any) (blobB64,
 	t.Helper()
 	jsonBytes, err := json.Marshal(body)
 	require.NoError(t, err)
+	return p.signBlob(jsonBytes)
+}
+
+func (p *publisherFixture) signBlob(jsonBytes []byte) (blobB64, signatureHex []byte) {
 	blobB64 = []byte(base64.StdEncoding.EncodeToString(jsonBytes))
 	signatureHex = []byte(hex.EncodeToString(ed25519.Sign(p.ephPriv, jsonBytes)))
 	return blobB64, signatureHex
