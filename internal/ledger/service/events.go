@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
@@ -333,6 +335,141 @@ func (p *eventPublisher) ledgerEventsReadyToQueueLocked(event *LedgerAcceptedEve
 		p.ledgerEventFrontierHash = next.Ledger.Hash()
 	}
 	return ready
+}
+
+func (p *eventPublisher) nextLedgerEventSeq() (uint32, bool) {
+	p.ledgerEventMu.Lock()
+	defer p.ledgerEventMu.Unlock()
+	return p.ledgerEventFrontierSeq + 1, p.ledgerEventHaveFrontier
+}
+
+func (s *Service) HasLedgerPublicationGap() bool {
+	s.ledgerEventMu.Lock()
+	defer s.ledgerEventMu.Unlock()
+	return !s.ledgerEventStopping && !s.publicationFailed && len(s.ledgerEventCandidates) != 0
+}
+
+// RetryLedgerPublication resumes a walk interrupted after the history write
+// committed. It returns the ledger needed to resume, or a zero sequence.
+func (s *Service) RetryLedgerPublication(ctx context.Context) (uint32, [32]byte) {
+	workCtx, cancel := s.ledgerWorkContext(ctx)
+	defer cancel()
+	release, err := s.acquireLedgerWork(workCtx)
+	if err != nil {
+		return 0, [32]byte{}
+	}
+	defer release()
+	return s.publishHeldLedgers(workCtx)
+}
+
+func (s *Service) publishHeldLedgers(ctx context.Context) (uint32, [32]byte) {
+	tip := s.GetValidatedLedger()
+	var previous uint32
+	for tip != nil && ctx.Err() == nil && !s.ReplayBlocked() {
+		seq, ok := s.nextLedgerEventSeq()
+		if !ok || seq <= previous || seq >= tip.Sequence() {
+			break
+		}
+		previous = seq
+		// The publication window fits in the tip's rolling skip list. If
+		// its backing nodes are missing, repair the proof before the gap.
+		hash, found, err := tip.HashOfSeqContext(ctx, seq)
+		if canonicalProofUnavailable(err) {
+			s.historyComponent.mu.RLock()
+			repaired := s.persistedLedgers[tip.Hash()]
+			s.historyComponent.mu.RUnlock()
+			if repaired != nil && repaired != tip {
+				hash, found, err = repaired.HashOfSeqContext(ctx, seq)
+			}
+		}
+		if canonicalProofUnavailable(err) && s.GetValidatedLedger() == tip {
+			return tip.Sequence(), tip.Hash()
+		}
+		if err == nil && found && hash != ([32]byte{}) {
+			err = s.publishHeldLedger(ctx, tip, seq, hash)
+			if errors.Is(err, svcerr.ErrLedgerNotFound) || isUnavailableSHAMapNode(err) {
+				if next, ok := s.nextLedgerEventSeq(); ok && next == seq && s.GetValidatedLedger() == tip {
+					return seq, hash
+				}
+				break
+			}
+		}
+		if err != nil && ctx.Err() == nil {
+			s.logger.Error("failed to publish held ledger", "seq", seq, "error", err)
+		}
+	}
+	return 0, [32]byte{}
+}
+
+func (s *Service) publishHeldLedger(ctx context.Context, tip *ledger.Ledger, seq uint32, hash [32]byte) error {
+	s.mu.RLock()
+	s.historyComponent.mu.RLock()
+	held := s.ledgerHistory[seq]
+	if held == nil || held.Hash() != hash {
+		held = s.validationCandidates[seq]
+	}
+	pending := s.pendingValidation[hash]
+	s.historyComponent.mu.RUnlock()
+	s.mu.RUnlock()
+
+	// Generic acquisitions and evicted ledgers may only be indexed by hash.
+	stored := held == nil || held.Hash() != hash
+	var err error
+	if stored {
+		held, err = s.storedLedgerByHash(ctx, hash)
+		if err != nil {
+			return err
+		}
+		if held.Sequence() != seq || held.Hash() != hash {
+			return fmt.Errorf("stored ledger does not match canonical ledger %d", seq)
+		}
+		if err := s.VerifyDetachedLedger(ctx, held); err != nil {
+			return err
+		}
+	}
+	var staged *stagedTransactionResults
+	if stored || pending == nil {
+		staged, err = stageTransactionResultsContext(ctx, held, seq, hash)
+		if err != nil {
+			return err
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.historyComponent.mu.Lock()
+	defer s.historyComponent.mu.Unlock()
+	next, ok := s.nextLedgerEventSeq()
+	if s.validatedLedger != tip || !ok || next != seq || s.ReplayBlocked() {
+		return nil
+	}
+	if !held.IsValidated() {
+		if err := held.SetValidated(); err != nil {
+			return err
+		}
+	}
+	if stored {
+		if old := s.ledgerHistory[seq]; old != nil && old.Hash() != hash {
+			s.unindexLedgerTxsLocked(seq)
+			s.invalidateCompleteLedgerHash(seq, old.Hash())
+		}
+		s.putHistoryLocked(held)
+		s.commitTransactionResultsLocked(staged)
+	}
+	event := s.validatedLedgerEventLocked(held)
+	if staged != nil || event != pending {
+		if staged != nil {
+			event.TransactionResults = staged.results
+		} else {
+			event.TransactionResults = pending.TransactionResults
+		}
+		for i := range event.TransactionResults {
+			event.TransactionResults[i].Validated = true
+		}
+	}
+	s.enqueueValidatedHistoryPersist(held)
+	s.dispatchLedgerEvent(event)
+	return nil
 }
 
 func (p *eventPublisher) pruneLedgerEventCandidatesLocked(frontier uint32) {

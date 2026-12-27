@@ -132,11 +132,68 @@ func TestDivideByIntPreservesRawMPTAmount(t *testing.T) {
 		NewMPTAmountDirect(60_000_000_000_000_003, "token", "rIssuer"),
 		NewMPTAmountWithIssuanceID(60_000_000_000_000_003, "rIssuer", arithmeticMPTID),
 	} {
-		result := ctx.DivideByInt(amount, 6)
+		result := ctx.DivideByInt(amount, 6, RoundToNearest)
 		require.Equal(t, int64(10_000_000_000_000_001), mustMPTRaw(t, result))
 		require.Equal(t, amount.Issuer, result.Issuer)
 		require.Equal(t, amount.Currency, result.Currency)
 		require.Equal(t, amount.MPTIssuanceID(), result.MPTIssuanceID())
+	}
+}
+
+func TestDivideByIntMPTokensV2UsesNearestNumberRounding(t *testing.T) {
+	legacy := NewNumberContext(MantissaScaleLarge, false)
+	v2 := legacy.WithMPTokensV2(true)
+	for _, test := range []struct {
+		name       string
+		value      int64
+		divisor    int64
+		mode       RoundingMode
+		legacyWant int64
+		v2Want     int64
+	}{
+		{name: "downward half", value: 3, divisor: 2, mode: RoundDownward, legacyWant: 1, v2Want: 2},
+		{name: "nearest half below one", value: 1, divisor: 2, mode: RoundToNearest, legacyWant: 1, v2Want: 0},
+		{name: "nearest half above two", value: 5, divisor: 2, mode: RoundToNearest, legacyWant: 3, v2Want: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, input := range []Amount{
+				NewMPTAmountDirect(test.value, "token", "rIssuer"),
+				NewMPTAmountWithIssuanceID(test.value, "rIssuer", arithmeticMPTID),
+			} {
+				legacyResult := legacy.DivideByInt(input, test.divisor, test.mode)
+				v2Result := v2.DivideByInt(input, test.divisor, test.mode)
+				require.Equal(t, test.legacyWant, mustMPTRaw(t, legacyResult))
+				require.Equal(t, test.v2Want, mustMPTRaw(t, v2Result))
+				require.Equal(t, input.Currency, v2Result.Currency)
+				require.Equal(t, input.Issuer, v2Result.Issuer)
+				require.Equal(t, input.MPTIssuanceID(), v2Result.MPTIssuanceID())
+			}
+		})
+	}
+}
+
+func TestDivideByIntMPTokensV2HandlesLargeMPT(t *testing.T) {
+	legacy := NewNumberContext(MantissaScaleLarge, false)
+	v2 := legacy.WithMPTokensV2(true)
+	for _, test := range []struct {
+		name   string
+		amount Amount
+	}{
+		{name: "direct", amount: NewMPTAmountDirect(5_000_000_000_000_000_000, "token", "rIssuer")},
+		{name: "issuance ID", amount: NewMPTAmountWithIssuanceID(5_000_000_000_000_000_000, "rIssuer", arithmeticMPTID)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			amount := test.amount
+			result := v2.DivideByInt(amount, 1, RoundDownward)
+			require.Equal(t, int64(5_000_000_000_000_000_000), mustMPTRaw(t, result))
+			require.Equal(t, amount.Currency, result.Currency)
+			require.Equal(t, amount.Issuer, result.Issuer)
+			require.Equal(t, amount.MPTIssuanceID(), result.MPTIssuanceID())
+
+			require.PanicsWithValue(t, "overflow in muldiv", func() {
+				_ = legacy.DivideByInt(amount, 1, RoundToNearest)
+			})
+		})
 	}
 }
 

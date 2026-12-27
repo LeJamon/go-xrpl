@@ -131,6 +131,9 @@ func (a *Adaptor) StateAccounting() StateAccountingSnapshot {
 // Does NOT mark the ledger validated — that only happens at trusted-validation
 // quorum (OnLedgerFullyValidated). Local consensus != network agreement.
 func (a *Adaptor) OnConsensusReached(ledger consensus.Ledger, validations []*consensus.Validation, roundTime time.Duration) {
+	// A peer that has yet to close still reports our parent.
+	a.forgetPeerLCL(ledger.ParentID())
+
 	a.logger.Info("Consensus reached",
 		"ledger_seq", ledger.Seq(),
 		"validations", len(validations),
@@ -206,9 +209,10 @@ func (a *Adaptor) maybePromoteAfterConsensus(ledger consensus.Ledger) {
 
 // networkLedgerDiffers reports whether the network-preferred LCL differs from
 // the one we just closed (the promotion gate's signal). False when the
-// preferred LCL is our own.
+// preferred LCL is our own or its parent, which we never switch back to.
 func (a *Adaptor) networkLedgerDiffers(ledger consensus.Ledger, mode consensus.OperatingMode) bool {
-	return a.preferredLCL(ledger, mode) != ledger.ID()
+	preferred := a.preferredLCL(ledger, mode)
+	return preferred != ledger.ID() && preferred != ledger.ParentID()
 }
 
 // preferredLCL picks the network-preferred last closed ledger, mirroring
@@ -235,8 +239,8 @@ func (a *Adaptor) preferredLCL(ledger consensus.Ledger, mode consensus.Operating
 				}
 			}
 		}
-		if id, seq, ok := h.GetPreferred(a.lastIssuedValidationSeq.Load()); ok {
-			id, seq = a.resolvePreferredVsCurrent(id, seq, ledger)
+		if pref, ok := h.GetPreferred(a.lastIssuedValidationSeq.Load()); ok {
+			id, seq := a.resolvePreferredVsCurrent(pref, ledger)
 			if seq >= minSeq {
 				return id
 			}
@@ -275,13 +279,12 @@ func (a *Adaptor) preferredLCL(ledger consensus.Ledger, mode consensus.Operating
 // on our chain is not a switch (we may be about to build it), a tip ahead of
 // us always wins, and a tip at or below our seq wins only when our chain's
 // ledger at that seq differs (a fork).
-func (a *Adaptor) resolvePreferredVsCurrent(prefID consensus.LedgerID, prefSeq uint32, ledger consensus.Ledger) (consensus.LedgerID, uint32) {
+func (a *Adaptor) resolvePreferredVsCurrent(pref consensus.PreferredLedger, ledger consensus.Ledger) (consensus.LedgerID, uint32) {
+	prefID, prefSeq := pref.ID, pref.Seq
 	ourLCL := ledger.ID()
 	ourSeq := ledger.Seq()
-	if prefSeq == ourSeq+1 {
-		if l, err := a.GetLedger(prefID); err == nil && l != nil && l.ParentID() == ourLCL {
-			return ourLCL, ourSeq
-		}
+	if pref.IsChildOf(ledger, a.GetLedger) {
+		return ourLCL, ourSeq
 	}
 	if prefSeq > ourSeq {
 		return prefID, prefSeq

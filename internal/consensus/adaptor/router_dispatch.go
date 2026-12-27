@@ -476,11 +476,25 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 
 func (r *Router) observeValidation(hash [32]byte, peer uint64) (firstSeen, bad bool) {
 	r.gossip.RecordMessageSource(hash, peer)
+	if r.ownValidations != nil && r.ownValidations.touchIfPresent(hash) {
+		return false, false
+	}
 	first, bad, signer, hasSigner := r.messageSeen.observeValidation(hash)
 	if !first && !bad && hasSigner && r.gossip.MessageRelayedRecently(hash) {
 		r.gossip.UpdateRelaySlot(signer[:], peer, nil)
 	}
 	return first, bad
+}
+
+func (r *Router) suppressOwnValidation(validation *consensus.Validation) {
+	if r.ownValidations == nil {
+		return
+	}
+	msg, err := validationToMessageChecked(validation)
+	if err != nil {
+		return
+	}
+	r.ownValidations.observe(hashValidationSuppression(msg.Validation))
 }
 
 type validationWorkAdmissionOutcome uint8
@@ -771,6 +785,8 @@ type transactionDispatchResult struct {
 	relayed       bool
 }
 
+const maxTransactionLedgerAge = 4 * time.Minute
+
 func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch transactionDispatchResult) {
 	jobPhase := false
 	var jobHash [32]byte
@@ -804,6 +820,10 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 			msg.SelectPeerCharge(dispatch.charge, dispatch.chargeContext)
 			return dispatch
 		}
+	}
+
+	if msg.PeerDiverged || r.needsNetworkLedger() {
+		return dispatch
 	}
 
 	blob := transactionFromMessage(txMsg)
@@ -861,6 +881,9 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 			return dispatch
 		}
 		admittedBad = bad
+	}
+	if r.ledgers != nil && r.ledgers.GetValidatedLedgerAge() > maxTransactionLedgerAge {
+		return dispatch
 	}
 	if admission.hasLastLedgerSequence && r.ledgers != nil &&
 		admission.lastLedgerSequence < r.ledgers.GetValidatedLedgerIndex() {
@@ -981,6 +1004,10 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 		)
 	}
 	return dispatch
+}
+
+func (r *Router) needsNetworkLedger() bool {
+	return r.ledgers != nil && r.ledgers.NeedsInitialSync()
 }
 
 func transactionHasRoleSignature(transaction tx.Transaction) bool {
