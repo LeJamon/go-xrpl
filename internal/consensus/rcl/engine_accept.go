@@ -504,6 +504,15 @@ func (e *Engine) notifyConsensusReachedUnlocked(
 	e.adaptor.OnConsensusReached(ledger, validations, roundTime)
 }
 
+// The wire epoch and a local vote for disagreement share one bin.
+func closeTimeVote(t time.Time, resolution time.Duration) time.Time {
+	rounded := ledgertime.RoundCloseTime(t, resolution)
+	if protocol.ToRippleTime(rounded) == 0 {
+		return time.Time{}
+	}
+	return rounded
+}
+
 // updateCloseTimePosition tallies close-time votes, applies avalanche
 // thresholds, and bumps our proposal's close time to consensus.
 func (e *Engine) updateCloseTimePosition() {
@@ -516,18 +525,21 @@ func (e *Engine) updateCloseTimePosition() {
 	participants := 0
 	for nodeID, proposal := range e.proposalTracker.all() {
 		if trusted(nodeID) {
-			rounded := ledgertime.RoundCloseTime(proposal.CloseTime, resolution)
+			rounded := closeTimeVote(proposal.CloseTime, resolution)
 			closeTimeVotes[rounded]++
 			participants++
 		}
 	}
 
 	if participants == 0 {
-		e.closeTime.haveConsensus = true // trivially
+		e.closeTime.haveConsensus = true
+		if e.mode != consensus.ModeProposing && e.closeTime.consensusCloseTimeSet {
+			return
+		}
 		if e.state.OurPosition != nil {
-			e.closeTime.consensusCloseTime = ledgertime.RoundCloseTime(e.state.OurPosition.CloseTime, resolution)
+			e.closeTime.consensusCloseTime = closeTimeVote(e.state.OurPosition.CloseTime, resolution)
 		} else {
-			e.closeTime.consensusCloseTime = ledgertime.RoundCloseTime(e.state.CloseTimes.Self, resolution)
+			e.closeTime.consensusCloseTime = closeTimeVote(e.state.CloseTimes.Self, resolution)
 		}
 		e.closeTime.consensusCloseTimeSet = true
 		return
@@ -535,7 +547,7 @@ func (e *Engine) updateCloseTimePosition() {
 
 	// Add our own vote if proposing
 	if e.mode == consensus.ModeProposing && e.state.OurPosition != nil {
-		ourRounded := ledgertime.RoundCloseTime(e.state.OurPosition.CloseTime, resolution)
+		ourRounded := closeTimeVote(e.state.OurPosition.CloseTime, resolution)
 		closeTimeVotes[ourRounded]++
 		participants++
 	}
@@ -544,7 +556,7 @@ func (e *Engine) updateCloseTimePosition() {
 	threshVote := participantsNeeded(participants, neededWeight)
 	threshConsensus := participantsNeeded(participants, 75) // avCT_CONSENSUS_PCT
 
-	consensusCloseTime, winningVotes, haveWinner := mostVotedAscending(closeTimeVotes, threshVote)
+	consensusCloseTime, winningVotes, haveWinner := mostVotedCloseTime(closeTimeVotes, threshVote)
 	e.closeTime.consensusCloseTime = consensusCloseTime
 	e.closeTime.consensusCloseTimeSet = haveWinner
 	e.closeTime.haveConsensus = haveWinner && winningVotes >= threshConsensus
@@ -580,7 +592,7 @@ func (e *Engine) updateCloseTimePosition() {
 
 	// Update our proposal if close time changed
 	if e.mode == consensus.ModeProposing && e.state.OurPosition != nil {
-		ourRounded := ledgertime.RoundCloseTime(e.state.OurPosition.CloseTime, resolution)
+		ourRounded := closeTimeVote(e.state.OurPosition.CloseTime, resolution)
 		if consensusCloseTime != ourRounded {
 			oldCT := e.state.OurPosition.CloseTime.Unix() - protocol.RippleEpochUnix
 			e.state.OurPosition.CloseTime = consensusCloseTime
@@ -625,19 +637,16 @@ func (e *Engine) determineCloseTime() time.Time {
 	if len(e.state.CloseTimes.Peers) > 0 {
 		roundedVotes := make(map[time.Time]int)
 		for t, count := range e.state.CloseTimes.Peers {
-			rounded := ledgertime.RoundCloseTime(t, resolution)
+			rounded := closeTimeVote(t, resolution)
 			roundedVotes[rounded] += count
 		}
 
-		// Largest time on a tie, matching the proposing path — a different
-		// pick would fork.
-		bestTime, bestCount, _ := mostVotedAscending(roundedVotes, 0)
-		if bestCount > 0 {
+		if bestTime, _, ok := mostVotedCloseTime(roundedVotes, 1); ok {
 			return bestTime
 		}
 	}
 
-	return ledgertime.RoundCloseTime(e.state.CloseTimes.Self, resolution)
+	return closeTimeVote(e.state.CloseTimes.Self, resolution)
 }
 
 // peekCanValidateSeqLocked is the non-mutating SeqEnforcer predicate.

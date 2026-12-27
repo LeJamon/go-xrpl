@@ -42,14 +42,12 @@ func RoundCloseTime(closeTime time.Time, resolution time.Duration) time.Time {
 	if closeTime.IsZero() {
 		return closeTime
 	}
-	resSec := int64(resolution.Seconds())
-	if resSec <= 0 {
+	resSec := uint32(resolution / time.Second)
+	if resolution <= 0 || resSec == 0 {
 		return closeTime
 	}
-	xrplSec := closeTime.Unix() - protocol.RippleEpochUnix
-	xrplSec += resSec / 2
-	xrplSec -= xrplSec % resSec
-	return time.Unix(xrplSec+protocol.RippleEpochUnix, 0).UTC()
+	xrplSec := protocol.ToRippleTime(closeTime) + resSec/2
+	return protocol.FromRippleTime(xrplSec - xrplSec%resSec)
 }
 
 // EffectiveCloseTime rounds to resolution, then floors at priorCloseTime + 1s.

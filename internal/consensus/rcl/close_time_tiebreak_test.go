@@ -1,124 +1,137 @@
 package rcl
 
 import (
-	"sort"
+	"context"
+	"crypto/sha512"
+	"encoding/binary"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
-	"github.com/stretchr/testify/assert"
+	"github.com/LeJamon/go-xrpl/protocol"
+	"github.com/stretchr/testify/require"
 )
 
-// TestCloseTimeTieBreak_DeterministicAcrossValidators pins the
-// close-time tie-break rule that the all-5 UNL bootstrap depends on.
-//
-// Bug history: updateCloseTimePosition iterated `closeTimeVotes`
-// (a Go map) in random order. On a tied vote count, the for-loop's
-// "raise bar to pick the MOST popular" pattern selects the LAST
-// candidate visited that meets threshold — but with random map
-// iteration each goxrpl validator picks a DIFFERENT tied candidate,
-// so the network never converges on close-time consensus and stalls
-// at the first 3-3 tie. The 5-validator no-tx soak hit this at
-// seq=18 with {831802190:3, 831802200:3} → goxrpl-0 picks one,
-// goxrpl-1 picks the other, neither matches rippled's pick; the 3
-// rippled validators tie 3-3 with the 2 goxrpls → no candidate
-// reaches quorum=4 ever.
-//
-// Fix: sort closeTimeVotes by time ascending before the for-loop
-// (matches std::map<NetClock,int> iteration in rippled). The "raise
-// bar" pattern then deterministically picks the LARGER tied close-
-// time across all validators.
-//
-// This test pins the deterministic sort-then-pick behavior directly.
-// It does NOT exercise the full Engine — that requires too much
-// setup for the property under test, which is purely about
-// iteration order.
-func TestCloseTimeTieBreak_DeterministicAcrossValidators(t *testing.T) {
-	// Reproduce the seq=18 stall: two close-times tied at 3 votes.
-	smaller := time.Unix(831802190, 0).UTC()
-	larger := time.Unix(831802200, 0).UTC()
-	votes := map[time.Time]int{
-		smaller: 3,
-		larger:  3,
-	}
-
-	// Run the same selection algorithm 50 times. With Go's randomized
-	// map iteration, the buggy version would pick smaller ~25 times
-	// and larger ~25 times. The fixed (sort-first) version picks
-	// `larger` every single time.
-	const iterations = 50
-	threshVoteInitial := 3 // 50% of 6 participants → 3
-	picks := make(map[time.Time]int)
-	for range iterations {
-		threshVote := threshVoteInitial
-		var picked time.Time
-
-		// Sort votes by time ascending — the fix.
-		sortedTimes := make([]time.Time, 0, len(votes))
-		for tt := range votes {
-			sortedTimes = append(sortedTimes, tt)
-		}
-		sort.Slice(sortedTimes, func(i, j int) bool {
-			return sortedTimes[i].Before(sortedTimes[j])
-		})
-
-		for _, tt := range sortedTimes {
-			count := votes[tt]
-			if count >= threshVote {
-				picked = tt
-				threshVote = count
+func TestCloseTimeTieBreak(t *testing.T) {
+	early := time.Unix(1_750_000_000, 0).UTC()
+	late := early.Add(10 * time.Second)
+	for _, tc := range []struct {
+		name     string
+		self     time.Time
+		peers    []time.Time
+		position uint32
+		accept   bool
+	}{
+		{"earlier self", early, []time.Time{late}, 0, true},
+		{"later self", late, []time.Time{early}, 1, true},
+		{"unanimous", early, []time.Time{early}, 0, true},
+		{"split earlier self", early, []time.Time{early, early, late, late, late}, 0, false},
+		{"split later self", late, []time.Time{early, early, early, late, late}, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newMockAdaptor()
+			a.lastLCL = &resolutionLedger{
+				mockLedger: &mockLedger{id: consensus.LedgerID{1}, seq: 100, closeTime: early.Add(-10 * time.Second)},
+				resolution: 10 * time.Second, closeAgree: true,
 			}
-		}
-		picks[picked]++
-	}
+			eng := startCloseTimeRound(t, a, a, tc.self, tc.peers, true)
+			a.now = a.now.Add(2 * time.Second)
+			eng.TimerEntry()
+			require.Len(t, a.proposalsBroadcast, 1+int(tc.position))
+			last := a.proposalsBroadcast[tc.position]
+			require.Equal(t, tc.position, last.Position)
+			require.Equal(t, early, last.CloseTime)
+			if !tc.accept {
+				require.Equal(t, consensus.PhaseEstablish, eng.Phase())
+				require.EqualValues(t, 100, a.lastLCL.Seq())
+				require.Empty(t, a.validationsBroadcast)
+				return
+			}
+			require.Len(t, a.validationsBroadcast, 1)
+			require.EqualValues(t, 101, a.lastLCL.Seq())
+			require.Equal(t, early, a.lastLCL.CloseTime())
 
-	assert.Equal(t, iterations, picks[larger],
-		"deterministic tie-break must pick the LARGER close-time on every iteration "+
-			"(matches rippled's std::map ascending iteration → last-meeting-threshold wins) "+
-			"— if this varies across runs, goxrpl validators won't converge on tied votes")
-	assert.Zero(t, picks[smaller],
-		"smaller tied close-time must NEVER be picked under the deterministic rule")
+			// Fixed roots isolate the timestamp in the prefixed ledger header.
+			raw := make([]byte, 4+118)
+			copy(raw, "LWR\x00")
+			body := raw[4:]
+			binary.BigEndian.PutUint32(body, a.lastLCL.Seq())
+			binary.BigEndian.PutUint64(body[4:], 1_000_000_000)
+			body[12], body[44], body[76] = 1, 2, 3
+			binary.BigEndian.PutUint32(body[108:], protocol.ToRippleTime(early.Add(-10*time.Second)))
+			binary.BigEndian.PutUint32(body[112:], protocol.ToRippleTime(a.lastLCL.CloseTime()))
+			body[116] = 10
+			require.Equal(t, []byte{0x2F, 0xE1, 0x9E, 0x00}, body[112:116])
+			hash := sha512.Sum512(raw)
+			require.Equal(t, "0ED0805A29507AF3B5A133D98F09A6172737C5C63A747E5853518A685F6A5AB6", fmt.Sprintf("%X", hash[:32]))
+		})
+	}
 }
 
-// TestDetermineCloseTime_ObserverTieBreakDeterministic pins the
-// observer-path close-time tie-break (issue #678). determineCloseTime is
-// the fallback used when this node has no OurPosition this round — during
-// catch-up or as a non-proposing trusted validator. On a tied close-time
-// vote it must pick the SAME time as every other node, or honest
-// observers embed different close times in the ledger header → different
-// ledger_hash → a fork.
-//
-// Bug: the observer loop iterated roundedVotes (a Go map) with a strict
-// `count > bestCount`, so on a tie two observers picked different times
-// depending on randomized map order. Fix mirrors updateCloseTimePosition:
-// sort ascending and keep the LARGEST time on a tie.
-func TestDetermineCloseTime_ObserverTieBreakDeterministic(t *testing.T) {
-	adaptor := newMockAdaptor() // CloseTimeResolution() == 1s
-
-	// Two close-times tied at 3 votes, both already on a 1s boundary so
-	// roundCloseTime maps each to itself.
-	smaller := time.Unix(831802190, 0).UTC()
-	larger := time.Unix(831802200, 0).UTC()
-
-	eng := &Engine{
-		adaptor: adaptor,
-		state: &roundState{
-			OurPosition: nil, // observer: forces the fallback path
-			CloseTimes: consensus.CloseTimes{
-				Peers: map[time.Time]int{smaller: 3, larger: 3},
-			},
-		},
+func TestCloseTimeTieWithDisagreement(t *testing.T) {
+	early := time.Unix(1_750_000_000, 0).UTC()
+	for _, peer := range []uint32{0, 1, ^uint32(0)} {
+		t.Run(fmt.Sprint(peer), func(t *testing.T) {
+			a := newMockAdaptor()
+			a.lastLCL = &resolutionLedger{
+				mockLedger: &mockLedger{id: consensus.LedgerID{1}, seq: 100, closeTime: early.Add(-10 * time.Second)},
+				resolution: 10 * time.Second, closeAgree: true,
+			}
+			adaptor := &cancelingBuildAdaptor{mockAdaptor: a}
+			var flags []bool
+			adaptor.build = func(ctx context.Context, parent consensus.Ledger, txs consensus.TxSet, closeTime time.Time,
+				correct bool, disputed [][]byte, duration time.Duration) (consensus.Ledger, error) {
+				flags = append(flags, correct)
+				return a.BuildLedger(ctx, parent, txs, closeTime, correct, disputed, duration)
+			}
+			eng := startCloseTimeRound(t, adaptor, a, early, []time.Time{protocol.FromRippleTime(peer)}, true)
+			a.now = a.now.Add(2 * time.Second)
+			eng.TimerEntry()
+			require.Equal(t, []bool{false}, flags)
+			require.Len(t, a.proposalsBroadcast, 2)
+			require.True(t, a.proposalsBroadcast[1].CloseTime.IsZero())
+			require.Equal(t, early.Add(-9*time.Second), a.lastLCL.CloseTime())
+		})
 	}
+}
 
-	// Go randomizes map iteration on every range, so the buggy strict-'>'
-	// loop would return `smaller` on roughly half of these calls.
-	const iterations = 100
-	for i := range iterations {
-		got := eng.determineCloseTime()
-		assert.True(t, got.Equal(larger),
-			"observer must deterministically pick the LARGER tied close-time "+
-				"(matches updateCloseTimePosition / rippled's ascending std::map); "+
-				"got %v on iteration %d", got, i)
+func TestObserverRetainsTiedCloseTime(t *testing.T) {
+	early := time.Unix(1_750_000_000, 0).UTC()
+	late := early.Add(10 * time.Second)
+	a := newMockAdaptor()
+	a.lastLCL = &resolutionLedger{
+		mockLedger: &mockLedger{id: consensus.LedgerID{1}, seq: 100, closeTime: early.Add(-10 * time.Second)},
+		resolution: 10 * time.Second, closeAgree: true,
+	}
+	eng := startCloseTimeRound(t, a, a, late, []time.Time{early, early, early, late, late, late}, false)
+	a.now = a.now.Add(2 * time.Second)
+	eng.TimerEntry()
+	require.Equal(t, consensus.PhaseEstablish, eng.Phase())
+	require.Equal(t, early, eng.determineCloseTime())
+	a.now = a.now.Add(21 * time.Second)
+	eng.TimerEntry()
+	require.Empty(t, a.proposalsBroadcast)
+	require.EqualValues(t, 101, a.lastLCL.Seq())
+	require.Equal(t, early, a.lastLCL.CloseTime())
+}
+
+func TestDetermineCloseTimeObserver(t *testing.T) {
+	early := time.Unix(1_750_000_000, 0).UTC()
+	late := early.Add(10 * time.Second)
+	for _, tc := range []struct {
+		name  string
+		votes map[time.Time]int
+		want  time.Time
+	}{
+		{"tie", map[time.Time]int{early: 3, late: 3}, early},
+		{"unique winner", map[time.Time]int{early: 3, late: 4}, late},
+		{"disagreement wins tie", map[time.Time]int{{}: 3, early: 3}, time.Time{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := &Engine{adaptor: newMockAdaptor(), state: &roundState{CloseTimes: consensus.CloseTimes{Self: late, Peers: tc.votes}}}
+			require.Equal(t, tc.want, eng.determineCloseTime())
+		})
 	}
 }
 
