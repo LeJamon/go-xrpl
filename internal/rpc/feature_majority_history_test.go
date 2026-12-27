@@ -19,8 +19,7 @@ type majorityHistoryLedger struct {
 	table *amendment.Table
 }
 
-func (l *majorityHistoryLedger) Table() *amendment.Table                       { return l.table }
-func (l *majorityHistoryLedger) GetValidatedLedgerView() types.LedgerStateView { return l.view }
+func (l *majorityHistoryLedger) Table() *amendment.Table { return l.table }
 func (*majorityHistoryLedger) SetAmendmentVote(context.Context, [32]byte, bool) error {
 	panic("public feature lookup attempted to vote")
 }
