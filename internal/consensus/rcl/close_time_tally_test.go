@@ -112,3 +112,51 @@ func TestCloseTimeTally(t *testing.T) {
 		})
 	}
 }
+
+func TestCloseTimeTallyWithoutTxAgreement(t *testing.T) {
+	early := time.Unix(1_750_000_000, 0).UTC()
+	for _, tc := range []struct {
+		name    string
+		elapsed time.Duration
+		state   consensusState
+	}{
+		{"peers moved on", 2 * time.Second, consensusStateMovedOn},
+		{"expired proposer bows out", 121 * time.Second, consensusStateExpired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newMockAdaptor()
+			a.lastLCL = &resolutionLedger{
+				mockLedger: &mockLedger{id: consensus.LedgerID{1}, seq: 100, closeTime: early.Add(-10 * time.Second)},
+				resolution: 10 * time.Second, closeAgree: true,
+			}
+			builds := 0
+			a.buildLedgerHook = func() { builds++ }
+			peers := []time.Time{early, early, early.Add(10 * time.Second)}
+			eng := startCloseTimeRound(t, a, a, early.Add(20*time.Second), peers, true)
+			eng.mu.Lock()
+			defer eng.mu.Unlock()
+			eng.roundStartTime = a.now.Add(-tc.elapsed)
+			eng.prevRoundTime = 5 * time.Minute
+			eng.establishCounter = eng.parms.AvalancheCutoffCount() * eng.parms.MinRounds
+			eng.validationTracker = NewValidationTracker(len(peers))
+			for id, p := range eng.proposalTracker.proposals {
+				p.TxSet[0] ^= 1
+				if tc.state == consensusStateMovedOn {
+					eng.validationTracker.trusted[id] = true
+					eng.validationTracker.byNode[id] = &consensus.Validation{
+						NodeID: id, LedgerSeq: eng.prevLedger.Seq() + 1, Full: true,
+					}
+				}
+			}
+			agree, disagree := eng.countAgreement()
+			require.Equal(t, tc.state, eng.checkConsensusState(tc.elapsed, agree, agree+disagree))
+			eng.phaseEstablish(nil)
+			require.Equal(t, early, eng.state.OurPosition.CloseTime)
+			require.Equal(t, tc.state == consensusStateExpired, eng.mode == consensus.ModeObserving)
+			require.False(t, eng.closeTime.haveConsensus)
+			require.Equal(t, consensus.PhaseEstablish, eng.phase)
+			require.Zero(t, builds)
+			require.Empty(t, a.validationsBroadcast)
+		})
+	}
+}
