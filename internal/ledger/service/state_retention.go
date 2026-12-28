@@ -535,7 +535,7 @@ func (s *Service) preserveStateDifference(ctx context.Context, root retainedStat
 		if limit > 0 && visited > limit {
 			return errStateRetentionChanged
 		}
-		node, stored, err := s.loadStoredSHAMapNodeWithFetch(ctx, storedSHAMapNode{hash, depth}, root.kind, fetch)
+		node, stored, err := s.loadStoredSHAMapNodeWithFetch(ctx, storedSHAMapNode{hash: hash, depth: depth}, root.kind, fetch)
 		if err != nil {
 			return err
 		}
@@ -558,7 +558,7 @@ func (s *Service) preserveStateDifference(ctx context.Context, root retainedStat
 		}
 		var prior shamap.InnerNodeReader
 		if old != ([32]byte{}) {
-			oldNode, _, err := s.loadStoredSHAMapNode(ctx, storedSHAMapNode{old, depth}, root.kind)
+			oldNode, _, err := s.loadStoredSHAMapNode(ctx, storedSHAMapNode{hash: old, depth: depth}, root.kind)
 			if err != nil {
 				return err
 			}

@@ -48,6 +48,21 @@ func TestReplaceMinimalAmendments(t *testing.T) {
 	token := sm.PrepareCleanResidencyRelease()
 	require.NotNil(t, token)
 	require.NoError(t, sm.StoreDirty(store))
+	resident, source := sm.ResidentStateRoot()
+	require.Same(t, family, source)
+	parent := resident
+	for depth := 0; depth < 3; depth++ {
+		parent = parent.Child(getBranchAtDepth(key, depth))
+	}
+	path := parent.Child(getBranchAtDepth(key, 3))
+	prefix := append(protocol.HashPrefixLeafNode().Bytes(), minimal...)
+	prefix = append(prefix, key[:]...)
+	leaf := path.MatchLeaf(prefix)
+	require.NotNil(t, leaf)
+	require.Equal(t, key, leaf.Item().Key())
+	require.Nil(t, parent.Child(getBranchAtDepth(sibling, 3)).MatchLeaf(prefix))
+	prefix[4] ^= 1
+	require.Nil(t, path.MatchLeaf(prefix))
 	replacements := []Family{nil, newMemoryFamily()}
 	snapshots := make([]*SHAMap, 0, len(replacements))
 	for _, replacement := range replacements {

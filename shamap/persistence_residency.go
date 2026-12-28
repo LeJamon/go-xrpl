@@ -1,7 +1,7 @@
 package shamap
 
 import (
-	"context"
+	"bytes"
 	"sync"
 )
 
@@ -16,32 +16,56 @@ func (sm *SHAMap) HasResidentOnlyLeaves() bool {
 	return sm.tree.root != nil && needsResidency(sm.tree.root)
 }
 
-// VerifyResidentState checks the stored tree against a live snapshot without
-// sharing completeness hints with readers that must decode it from disk.
-func (sm *SHAMap) VerifyResidentState(ctx context.Context, family Family) (BackedWalkStats, error) {
+// ResidentNode follows only paths to live leaves that cannot be decoded cold.
+type ResidentNode struct {
+	node mapNode
+}
+
+// ResidentStateRoot captures the live paths and their backing for a stored walk.
+func (sm *SHAMap) ResidentStateRoot() (*ResidentNode, Family) {
 	sm.tree.mu.RLock()
-	root := sm.tree.root
-	sm.tree.mu.RUnlock()
-	if root == nil || !needsResidency(root) || sm.Type() != TypeState {
-		return BackedWalkStats{}, errInvalidState
+	defer sm.tree.mu.RUnlock()
+	if sm.tree.mapType != TypeState || sm.tree.root == nil || !needsResidency(sm.tree.root) {
+		return nil, nil
 	}
-	walk, err := NewFromRootHashContext(ctx, TypeState, root.Hash(), family)
-	if err != nil {
-		return BackedWalkStats{}, err
+	sm.backing.mu.RLock()
+	defer sm.backing.mu.RUnlock()
+	if !sm.backing.access.available() {
+		return nil, nil
 	}
-	walk.acquisition.residentRoot = root
-	walk.backing.fullBelow = NewFullBelowCache()
-	if err := walk.StartSync(); err != nil {
-		return BackedWalkStats{}, err
+	return &ResidentNode{node: sm.tree.root}, sm.backing.access.Family
+}
+
+// Child returns nil once the walk leaves a resident path.
+func (r *ResidentNode) Child(branch int) *ResidentNode {
+	if r == nil {
+		return nil
 	}
-	missing, err := walk.GetMissingNodesContext(ctx, 1, nil)
-	if err == nil && len(missing) != 0 {
-		err = &MissingNodeError{Hash: missing[0].Hash}
+	inner, ok := r.node.(*innerNode)
+	if !ok {
+		return nil
 	}
-	if err == nil {
-		err = walk.FinishSyncContext(ctx)
+	child, err := inner.Child(branch)
+	if err != nil || !needsResidency(child) {
+		return nil
 	}
-	return walk.BackedWalkStats(), err
+	return &ResidentNode{node: child}
+}
+
+// MatchLeaf returns the live leaf only for its exact stored encoding.
+func (r *ResidentNode) MatchLeaf(data []byte) LeafReader {
+	if r == nil {
+		return nil
+	}
+	leaf, ok := r.node.(*leafNode)
+	if !ok {
+		return nil
+	}
+	prefix, err := leaf.SerializeWithPrefix()
+	if err != nil || !bytes.Equal(data, prefix) {
+		return nil
+	}
+	return leaf
 }
 
 // CleanResidencyRelease is a one-shot proof that a particular backed-map root

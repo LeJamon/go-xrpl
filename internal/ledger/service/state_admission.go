@@ -199,7 +199,7 @@ func (s *Service) verifyDetachedLedgerState(ctx context.Context, h header.Ledger
 		return stats, true, nil
 	}
 	if h.AccountHash != ([32]byte{}) {
-		stats, err = s.walkStoredReplaySnapshot(ctx, "state", h.AccountHash, source.Type(), startedAt)
+		stats, err = s.walkStoredReplaySnapshot(ctx, "state", h.AccountHash, source, startedAt)
 	} else {
 		snapshot, snapshotErr := source.SnapshotImmutableContext(ctx)
 		if snapshotErr != nil {
@@ -274,13 +274,6 @@ func (s *Service) verifyDetachedSnapshotStats(ctx context.Context, name string, 
 		stats.Elapsed = time.Since(startedAt)
 		stats.TraversalElapsed = stats.Elapsed
 	}()
-	if snapshot.IsBacked() && snapshot.HasResidentOnlyLeaves() && s.hasDurableFamily() {
-		walk, err := snapshot.VerifyResidentState(ctx, s.durableAdmissionFamily())
-		stats.NodesLoaded = walk.TraversalDiscoveries
-		stats.DurableReads = walk.DurableReads
-		stats.Workers = 1
-		return stats, err
-	}
 	mapToVerify, err := s.coldDetachedMap(ctx, snapshot)
 	if err != nil {
 		return stats, fmt.Errorf("state admission: load %s root: %w", name, err)

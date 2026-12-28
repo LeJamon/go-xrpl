@@ -456,8 +456,9 @@ func (p *storedSHAMapProofs) publish() {
 }
 
 type storedSHAMapNode struct {
-	hash  [32]byte
-	depth int
+	hash     [32]byte
+	depth    int
+	resident *shamap.ResidentNode
 }
 
 type storedSHAMapTask struct {
@@ -483,6 +484,7 @@ const (
 )
 
 type storedSHAMapWalkControl struct {
+	resident        *shamap.ResidentNode
 	progress        *storedSHAMapVerificationProgress
 	progressTicks   <-chan time.Time
 	checkpoint      func(context.Context, time.Duration) error
@@ -642,34 +644,19 @@ func (s *Service) walkStoredSHAMapConcurrentWithFetch(
 		}
 	}
 
-	rootNode, _, err := s.loadStoredSHAMapNodeWithFetch(
-		walkCtx,
-		storedSHAMapNode{hash: root},
-		mapType,
-		controlledFetch,
-	)
+	pendingRoot := storedSHAMapNode{hash: root, resident: control.resident}
+	rootNode, _, err := s.loadStoredSHAMapNodeWithFetch(walkCtx, pendingRoot, mapType, controlledFetch)
 	if err != nil {
 		if cause := context.Cause(walkCtx); cause != nil {
 			return cause
 		}
 		return err
 	}
-	onNode(storedSHAMapNode{hash: root})
-	inner, ok := rootNode.(shamap.InnerNodeReader)
-	if !ok {
-		return fmt.Errorf("root node %x is not an inner node", root[:8])
-	}
-
-	branches := make([][32]byte, 0, shamap.BranchFactor)
-	for branch := range shamap.BranchFactor {
-		if inner.IsEmptyBranch(branch) {
-			continue
-		}
-		child, childErr := inner.ChildHash(branch)
-		if childErr != nil {
-			return childErr
-		}
-		branches = append(branches, child)
+	onNode(pendingRoot)
+	var rootChildren [shamap.BranchFactor]storedSHAMapNode
+	branches, err := appendStoredSHAMapChildren(rootChildren[:0], pendingRoot, rootNode)
+	if err != nil {
+		return err
 	}
 	control.progress.branchesTotal = uint32(len(branches))
 	control.progress.configureWorkers(workers, 0, len(branches))
@@ -853,7 +840,7 @@ func (s *Service) storedSHAMapVerificationBatchFetch() storedSHAMapBatchFetch {
 
 func (s *Service) buildStoredSHAMapFrontier(
 	ctx context.Context,
-	branches [][32]byte,
+	branches []storedSHAMapNode,
 	target int,
 	mapType shamap.Type,
 	fetch storedSHAMapFetch,
@@ -867,10 +854,10 @@ func (s *Service) buildStoredSHAMapFrontier(
 		target+len(branches)*(shamap.BranchFactor-1),
 	)
 	outstanding := make([]uint32, len(branches))
-	for branch, hash := range branches {
+	for branch, node := range branches {
 		outstanding[branch] = 1
 		frontier = append(frontier, storedSHAMapTask{
-			node:   storedSHAMapNode{hash: hash, depth: 1},
+			node:   node,
 			branch: branch,
 		})
 	}
@@ -1054,8 +1041,9 @@ func appendStoredSHAMapChildren(
 			return nil, err
 		}
 		children = append(children, storedSHAMapNode{
-			hash:  child,
-			depth: pending.depth + 1,
+			hash:     child,
+			depth:    pending.depth + 1,
+			resident: pending.resident.Child(branch),
 		})
 	}
 	return children, nil
@@ -1096,7 +1084,10 @@ func validateStoredSHAMapNode(
 	}
 	node, err := shamap.DeserializeFromPrefix(stored.Data)
 	if err != nil {
-		return nil, err
+		node = pending.resident.MatchLeaf(stored.Data)
+		if node == nil {
+			return nil, err
+		}
 	}
 	if node.Hash() != pending.hash {
 		return nil, fmt.Errorf("node %x has invalid content hash", pending.hash[:8])

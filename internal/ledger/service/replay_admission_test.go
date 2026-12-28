@@ -255,6 +255,103 @@ func replayAdmissionPathDescendantHash(
 	return current
 }
 
+func replayMajorityEntries(t *testing.T) ([]byte, []byte) {
+	t.Helper()
+	majority, err := pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{
+		Majorities: []pseudo.MajorityEntry{{Amendment: [32]byte{1}, CloseTime: 123}},
+	})
+	require.NoError(t, err)
+	empty, err := pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{})
+	require.NoError(t, err)
+	require.Len(t, empty, 8)
+	return majority, empty
+}
+
+func TestReplayAdmissionResidentStateRejectsTransactionSibling(t *testing.T) {
+	family := newReplayAdmissionFamily(t)
+	svc, err := New(Config{SHAMapFamily: family})
+	require.NoError(t, err)
+	state, err := shamap.NewBacked(shamap.TypeState, family)
+	require.NoError(t, err)
+	key := keylet.Amendments().Key
+	sibling := key
+	sibling[0] ^= 0x80
+	require.NoError(t, state.PutWithNodeType(sibling, []byte("transaction payload"), shamap.NodeTypeTransactionWithMeta))
+	majority, empty := replayMajorityEntries(t)
+	for i, entry := range [][]byte{majority, empty} {
+		require.NoError(t, state.Put(key, entry))
+		l := replayAdmissionLedger(t, 512+uint32(i), [32]byte{byte(i + 1)}, [32]byte{}, state, shamap.New(shamap.TypeTransaction))
+		const want = "state tree contains transaction+meta leaf"
+		_, err = svc.PrepareReplayParent(t.Context(), l)
+		require.ErrorContains(t, err, want)
+		require.ErrorContains(t, svc.VerifyDetachedLedger(t.Context(), l), want)
+		_, err = svc.PrepareReplayLedger(t.Context(), l, nil)
+		require.ErrorContains(t, err, want)
+		state, err = l.StateMapSnapshotContext(t.Context())
+		require.NoError(t, err)
+	}
+}
+
+func TestReplayAdmissionResidentStatePlainFamily(t *testing.T) {
+	family := &plainPersistFamily{Family: newReplayAdmissionFamily(t)}
+	svc, err := New(Config{SHAMapFamily: family, FastLoadWorkers: 1})
+	require.NoError(t, err)
+	state, err := shamap.NewBacked(shamap.TypeState, family)
+	require.NoError(t, err)
+	key := keylet.Amendments().Key
+	majority, empty := replayMajorityEntries(t)
+	require.NoError(t, state.Put(key, majority))
+	// Keep the resident leaf below the frontier so a worker verifies it.
+	for _, mask := range []byte{0x10, 0x20, 0x40, 0x01} {
+		sibling := key
+		sibling[0] ^= mask
+		require.NoError(t, state.Put(sibling, []byte("another state entry")))
+	}
+	require.NoError(t, state.Put(key, empty))
+	parent := replayAdmissionLedger(t, 513, [32]byte{1}, [32]byte{}, state, shamap.New(shamap.TypeTransaction))
+	proof, err := svc.PrepareReplayParent(t.Context(), parent)
+	require.NoError(t, err)
+	defer proof.Release()
+	require.False(t, proof.reusable)
+	require.EqualValues(t, 7, proof.Stats().State.NodesLoaded)
+	state, err = parent.StateMapSnapshotContext(t.Context())
+	require.NoError(t, err)
+	child := replayAdmissionLedger(t, 514, [32]byte{2}, parent.Hash(), state, shamap.New(shamap.TypeTransaction))
+	prepared, err := svc.PrepareReplayLedger(t.Context(), child, proof)
+	require.NoError(t, err)
+	defer prepared.Release()
+	require.False(t, prepared.Stats().ParentProofUsed)
+	require.NoError(t, svc.VerifyDetachedLedger(t.Context(), child))
+	require.Nil(t, svc.replayPersistenceProof(child.Header()))
+}
+
+func TestReplayAdmissionResidentStateWorkspace(t *testing.T) {
+	family := newReplayAdmissionFamily(t)
+	budget := &relayTestMemory{limit: replayAdmissionColdWorkspaceBytes - 1}
+	svc, err := New(Config{SHAMapFamily: family, ReplayVerificationMemory: budget})
+	require.NoError(t, err)
+	state, err := shamap.NewBacked(shamap.TypeState, family)
+	require.NoError(t, err)
+	key := keylet.Amendments().Key
+	majority, empty := replayMajorityEntries(t)
+	require.NoError(t, state.Put(key, majority))
+	require.NoError(t, state.Put(key, empty))
+	parent := replayAdmissionLedger(t, 513, [32]byte{1}, [32]byte{}, state, shamap.New(shamap.TypeTransaction))
+	_, err = svc.PrepareReplayParent(t.Context(), parent)
+	require.ErrorIs(t, err, ErrReplayAdmissionWorkspace)
+	require.Zero(t, family.readCount())
+	budget.limit = replayAdmissionColdWorkspaceBytes
+	proof, err := svc.PrepareReplayParent(t.Context(), parent)
+	require.NoError(t, err)
+	proof.Release()
+	require.EqualValues(t, replayAdmissionColdWorkspaceBytes, proof.Stats().State.WorkspaceBytes)
+	require.Zero(t, budget.used)
+	family.hideWithoutGeneration(replayAdmissionFirstChildHash(t, family, parent.Header().AccountHash))
+	_, err = svc.PrepareReplayParent(t.Context(), parent)
+	require.ErrorIs(t, err, shamap.ErrNodeNotInStore)
+	require.Zero(t, budget.used)
+}
+
 func TestReplayAdmissionLastMajorityLoss(t *testing.T) {
 	ctx := t.Context()
 	family := newReplayAdmissionFamily(t)
@@ -266,13 +363,7 @@ func TestReplayAdmissionLastMajorityLoss(t *testing.T) {
 	sibling := key
 	sibling[0] ^= 0x80
 	require.NoError(t, state.Put(sibling, []byte("another state entry")))
-	majority, err := pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{
-		Majorities: []pseudo.MajorityEntry{{Amendment: [32]byte{1}, CloseTime: 123}},
-	})
-	require.NoError(t, err)
-	empty, err := pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{})
-	require.NoError(t, err)
-	require.Len(t, empty, 8)
+	majority, empty := replayMajorityEntries(t)
 	makeLedger := func(seq uint32, parent [32]byte, entry []byte) *ledger.Ledger {
 		t.Helper()
 		if entry != nil {

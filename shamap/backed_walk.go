@@ -1,7 +1,6 @@
 package shamap
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha512"
 	"errors"
@@ -219,17 +218,6 @@ func (sm *SHAMap) loadTraversalNode(ctx context.Context, access *familyAccess, r
 		sm.backing.loads.Add(1)
 		view, err := decodeTraversalNode(data, item.hash)
 		if err != nil {
-			// Only a byte-identical live replacement at this path can attest
-			// to a leaf that the cold decoder cannot reconstruct.
-			if live := sm.acquisition.residentRoot; live != nil {
-				leaf, ok := attachedNode(live, item.nodeID).(*leafNode)
-				if ok && needsResidency(leaf) && leaf.Hash() == item.hash {
-					prefix, encodeErr := leaf.SerializeWithPrefix()
-					if encodeErr == nil && bytes.Equal(data, prefix) {
-						return traversalNodeFromNode(leaf), true, stored, nil
-					}
-				}
-			}
 			return traversalNode{}, false, false, err
 		}
 		return view, true, stored, nil

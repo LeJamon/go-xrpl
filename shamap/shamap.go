@@ -50,7 +50,6 @@ type acquisitionState struct {
 	walkMu       sync.Mutex
 	attachmentMu sync.Mutex
 	scan         *backedScanCursor
-	residentRoot *innerNode
 	base         *verifiedWalkBase
 	budget       *AcquisitionBudget
 	stats        backedWalkStats
