@@ -18,8 +18,8 @@ import (
 func TestEngineRegainsQuorumThroughNegativeUNL(t *testing.T) {
 	const (
 		validators  = 6
-		lastHealthy = 300
-		disabledAt  = 3 * protocol.FlagLedgerInterval
+		lastHealthy = 556
+		disabledAt  = 4 * protocol.FlagLedgerInterval
 		lastLedger  = disabledAt + 10
 	)
 	all.RegisterAll()
