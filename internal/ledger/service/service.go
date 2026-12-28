@@ -895,6 +895,7 @@ func (s *Service) Start() (err error) {
 		if selection.ledger.IsValidated() {
 			s.validatedLedger = selection.ledger
 			s.validatedSignTime = selection.ledger.CloseTime()
+			s.syncTable(selection.ledger)
 		}
 	}
 	s.networkLedgerState = selection.networkState
