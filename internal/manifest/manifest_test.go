@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	rootcrypto "github.com/LeJamon/go-xrpl/crypto"
@@ -377,53 +376,13 @@ func deterministicEd25519Keypair(seed byte) (pub33, priv64 []byte) {
 	return
 }
 
-func TestManifest_OnAccepted_FiresOnce(t *testing.T) {
-	serialized, _, _ := buildManifest(t, 1, false, 0x10, 0x11)
-	m, err := manifest.Deserialize(serialized)
-	if err != nil {
-		t.Fatalf("Deserialize: %v", err)
-	}
-
-	c := manifest.NewCache()
-	var fired []*manifest.Manifest
-	unsubscribe := c.SubscribeAccepted(func(got *manifest.Manifest) {
-		fired = append(fired, got)
-	})
-	defer unsubscribe()
-
-	if d := c.ApplyManifest(m, manifest.Uncapped); d != manifest.Accepted {
-		t.Fatalf("ApplyManifest: got %s want accepted", d)
-	}
-	if len(fired) != 1 {
-		t.Fatalf("OnAccepted fired %d times, want 1", len(fired))
-	}
-	if fired[0].MasterKey() != m.MasterKey() {
-		t.Fatalf("OnAccepted manifest mismatch: got master %x want %x", fired[0].MasterKey(), m.MasterKey())
-	}
-
-	// Re-applying the same manifest is Stale; the callback must not fire again.
-	if d := c.ApplyManifest(m, manifest.Uncapped); d != manifest.Stale {
-		t.Fatalf("ApplyManifest (re-apply): got %s want stale", d)
-	}
-	if len(fired) != 1 {
-		t.Fatalf("OnAccepted fired %d times after stale re-apply, want 1", len(fired))
-	}
-}
-
 func TestManifest_CacheOwnsAcceptedState(t *testing.T) {
 	serialized, master, signing := buildManifest(t, 1, false, 0x12, 0x13)
 	m, err := manifest.Deserialize(serialized)
 	require.NoError(t, err)
 
 	c := manifest.NewCache()
-	var callback *manifest.Manifest
-	c.SubscribeAccepted(func(got *manifest.Manifest) {
-		callback = got
-		wire := got.Serialized()
-		wire[0] ^= 0xff
-	})
 	require.Equal(t, manifest.Accepted, c.ApplyManifest(m, manifest.Uncapped))
-	require.NotNil(t, callback)
 
 	inputWire := m.Serialized()
 	inputWire[0] ^= 0xff
@@ -451,94 +410,6 @@ func TestManifest_CacheOwnsAcceptedState(t *testing.T) {
 	require.Equal(t, uint32(1), mustSequence(t, c, master))
 }
 
-func TestManifest_SubscribersReceiveIndependentCopies(t *testing.T) {
-	serialized, master, _ := buildManifest(t, 1, false, 0x14, 0x15)
-	m, err := manifest.Deserialize(serialized)
-	require.NoError(t, err)
-
-	c := manifest.NewCache()
-	var first *manifest.Manifest
-	c.SubscribeAccepted(func(got *manifest.Manifest) {
-		first = got
-		wire := got.Serialized()
-		wire[0] ^= 0xff
-	})
-	var second *manifest.Manifest
-	c.SubscribeAccepted(func(got *manifest.Manifest) {
-		second = got
-	})
-	require.Equal(t, manifest.Accepted, c.ApplyManifest(m, manifest.Uncapped))
-	require.NotNil(t, first)
-	require.NotNil(t, second)
-	require.NotSame(t, first, second)
-	require.Equal(t, master, second.MasterKey())
-	require.Equal(t, serialized, second.Serialized())
-}
-
-func TestManifest_CallbackReentryPreservesOrder(t *testing.T) {
-	firstWire, _, _ := buildManifest(t, 1, false, 0x16, 0x17)
-	secondWire, _, _ := buildManifest(t, 2, false, 0x16, 0x18)
-	first, err := manifest.Deserialize(firstWire)
-	require.NoError(t, err)
-	second, err := manifest.Deserialize(secondWire)
-	require.NoError(t, err)
-
-	c := manifest.NewCache()
-	var delivered []uint32
-	c.SubscribeAccepted(func(got *manifest.Manifest) {
-		delivered = append(delivered, got.Sequence())
-		if got.Sequence() == 1 {
-			require.Equal(t, manifest.Accepted, c.ApplyManifest(second, manifest.Uncapped))
-		}
-	})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		require.Equal(t, manifest.Accepted, c.ApplyManifest(first, manifest.Uncapped))
-	}()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("ApplyManifest deadlocked during callback re-entry")
-	}
-	require.Equal(t, []uint32{1, 2}, delivered)
-}
-
-func TestManifest_SlowSubscriberDoesNotBlockConcurrentApply(t *testing.T) {
-	firstWire, _, _ := buildManifest(t, 1, false, 0x19, 0x1a)
-	secondWire, _, _ := buildManifest(t, 2, false, 0x19, 0x1b)
-	first, err := manifest.Deserialize(firstWire)
-	require.NoError(t, err)
-	second, err := manifest.Deserialize(secondWire)
-	require.NoError(t, err)
-
-	c := manifest.NewCache()
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	c.SubscribeAccepted(func(got *manifest.Manifest) {
-		if got.Sequence() == 1 {
-			close(entered)
-			<-release
-		}
-	})
-	firstDone := make(chan struct{})
-	go func() {
-		defer close(firstDone)
-		require.Equal(t, manifest.Accepted, c.ApplyManifest(first, manifest.Uncapped))
-	}()
-	<-entered
-	secondDone := make(chan manifest.Disposition, 1)
-	go func() { secondDone <- c.ApplyManifest(second, manifest.Uncapped) }()
-	select {
-	case got := <-secondDone:
-		require.Equal(t, manifest.Accepted, got)
-	case <-time.After(time.Second):
-		t.Fatal("concurrent ApplyManifest blocked on slow subscriber")
-	}
-	close(release)
-	<-firstDone
-}
-
 func TestManifest_ConcurrentApply(t *testing.T) {
 	const count = 32
 	manifests := make([]*manifest.Manifest, 0, count)
@@ -550,8 +421,6 @@ func TestManifest_ConcurrentApply(t *testing.T) {
 	}
 
 	cache := manifest.NewCache()
-	accepted := make(chan struct{}, count)
-	cache.SubscribeAccepted(func(*manifest.Manifest) { accepted <- struct{}{} })
 	results := make(chan manifest.Disposition, count)
 	for _, parsed := range manifests {
 		go func() { results <- cache.ApplyManifest(parsed, manifest.Uncapped) }()
@@ -559,30 +428,8 @@ func TestManifest_ConcurrentApply(t *testing.T) {
 	for range count {
 		require.Equal(t, manifest.Accepted, <-results)
 	}
-	require.Len(t, accepted, count)
 	require.Equal(t, uint64(count), cache.Sequence())
 	require.Len(t, cache.SerializedAll(), count)
-}
-
-func TestManifest_SubscriberPanicAndRemovalAreIsolated(t *testing.T) {
-	c := manifest.NewCache()
-	c.SubscribeAccepted(func(*manifest.Manifest) { panic("subscriber failure") })
-	count := 0
-	unsubscribe := c.SubscribeAccepted(func(*manifest.Manifest) { count++ })
-
-	firstWire, _, _ := buildManifest(t, 1, false, 0x1c, 0x1d)
-	first, err := manifest.Deserialize(firstWire)
-	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, c.ApplyManifest(first, manifest.Uncapped))
-	require.Equal(t, 1, count)
-
-	unsubscribe()
-	unsubscribe()
-	secondWire, _, _ := buildManifest(t, 2, false, 0x1c, 0x1e)
-	second, err := manifest.Deserialize(secondWire)
-	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, c.ApplyManifest(second, manifest.Uncapped))
-	require.Equal(t, 1, count)
 }
 
 func TestManifest_KeyCollisionDispositions(t *testing.T) {

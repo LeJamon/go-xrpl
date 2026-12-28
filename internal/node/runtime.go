@@ -740,12 +740,9 @@ func (r *nodeRuntime) bindStreams() error {
 			})
 		})
 
-		// pubManifest → manifests (NetworkOPs.cpp:2234-2261). One sink
-		// installed on the cache, fed by every accepted manifest
-		// regardless of source (overlay relay, startup, validator-list
-		// aggregator, local-manifest emit).
-		if r.consensus.ValidatorManifests != nil {
-			r.consensus.ValidatorManifests.SubscribeAccepted(func(m *manifest.Manifest) {
+		// pubManifest → manifests: only the manifests a peer sent.
+		if r.consensus.Router != nil {
+			r.consensus.Router.SetManifestPublisher(func(m *manifest.Manifest) {
 				publishManifestIfSubscribed(r.publisher, m)
 			})
 		}

@@ -154,6 +154,7 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 		switch d := r.manifests.ApplyManifest(parsed, policy); d {
 		case manifest.Accepted:
 			valid = true
+			r.publishManifest(parsed)
 			if policy == manifest.Uncapped {
 				listed = append(listed, wire)
 			}
@@ -165,6 +166,7 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 			}
 		case manifest.AcceptedProbation, manifest.UntrustedThrottled:
 			valid = true
+			r.publishManifest(parsed)
 			if r.messageSeen != nil {
 				r.messageSeen.observe(hash)
 			}

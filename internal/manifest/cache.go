@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -160,12 +159,6 @@ type Cache struct {
 	// manifest. Downstream emitters use it to invalidate encoded frames.
 	seq   uint64
 	clock func() time.Time
-
-	eventMu        sync.Mutex
-	subscribers    map[uint64]func(*Manifest)
-	nextSubscriber uint64
-	events         []acceptedEvent
-	dispatching    bool
 }
 
 type untrustedState struct {
@@ -174,11 +167,6 @@ type untrustedState struct {
 	lastUse      time.Time
 	lastPlaced   time.Time
 	relayPending bool
-}
-
-type acceptedEvent struct {
-	manifest    *Manifest
-	subscribers []uint64
 }
 
 // NewCache returns an empty Cache. The optional argument is retained for
@@ -199,7 +187,6 @@ func NewCache(maxUntrusted ...int) *Cache {
 		maxUntrustedCount: capacity,
 		signingToMaster:   make(map[[33]byte][33]byte),
 		recentValidators:  make(map[[33]byte]time.Time),
-		subscribers:       make(map[uint64]func(*Manifest)),
 		clock:             time.Now,
 	}
 }
@@ -259,14 +246,7 @@ func (c *Cache) ApplyManifest(m *Manifest, policies ...ManifestRateLimitCapPolic
 	}
 
 	disp := c.applyLocked(owned, capped, now)
-	drain := false
-	if disp == Accepted || disp == AcceptedProbation || disp == UntrustedThrottled {
-		drain = c.enqueueAccepted(owned)
-	}
 	c.applyMu.Unlock()
-	if drain {
-		c.drainAccepted()
-	}
 	return disp
 }
 
@@ -670,81 +650,6 @@ func (c *Cache) NoteKeyUse(signingKey [33]byte) []byte {
 	wire := append([]byte(nil), cached.serialized...)
 	c.mu.Unlock()
 	return wire
-}
-
-// SubscribeAccepted registers a subscriber for newly accepted manifests and
-// returns an idempotent unsubscribe function. Delivery preserves acceptance
-// order, runs after cache locks are released, and isolates subscriber panics.
-func (c *Cache) SubscribeAccepted(fn func(*Manifest)) func() {
-	if fn == nil {
-		return func() {}
-	}
-	c.eventMu.Lock()
-	c.nextSubscriber++
-	id := c.nextSubscriber
-	c.subscribers[id] = fn
-	c.eventMu.Unlock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			c.eventMu.Lock()
-			delete(c.subscribers, id)
-			c.eventMu.Unlock()
-		})
-	}
-}
-
-func (c *Cache) enqueueAccepted(m *Manifest) bool {
-	c.eventMu.Lock()
-	defer c.eventMu.Unlock()
-	if len(c.subscribers) == 0 {
-		return false
-	}
-	ids := make([]uint64, 0, len(c.subscribers))
-	for id := range c.subscribers {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	c.events = append(c.events, acceptedEvent{manifest: cloneManifest(m), subscribers: ids})
-	if c.dispatching {
-		return false
-	}
-	c.dispatching = true
-	return true
-}
-
-func (c *Cache) drainAccepted() {
-	for {
-		c.eventMu.Lock()
-		if len(c.events) == 0 {
-			c.dispatching = false
-			c.eventMu.Unlock()
-			return
-		}
-		event := c.events[0]
-		c.events[0] = acceptedEvent{}
-		c.events = c.events[1:]
-		c.eventMu.Unlock()
-
-		for _, id := range event.subscribers {
-			c.eventMu.Lock()
-			fn := c.subscribers[id]
-			c.eventMu.Unlock()
-			if fn != nil {
-				invokeAccepted(fn, cloneManifest(event.manifest))
-			}
-		}
-	}
-}
-
-func invokeAccepted(fn func(*Manifest), m *Manifest) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			slog.Error("manifest subscriber panicked", "panic", recovered)
-		}
-	}()
-	fn(m)
 }
 
 // Sequence returns the cache's "something has changed" counter.

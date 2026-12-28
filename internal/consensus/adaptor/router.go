@@ -203,6 +203,7 @@ type Router struct {
 	// others as Capped before applying a manifest.
 	manifestClassify       func([33]byte) manifest.ManifestRateLimitCapPolicy
 	saveListedManifests    func(wires [][]byte) error
+	publishManifest        func(*manifest.Manifest)
 	manifestUntrustedLimit int
 	manifestShuffle        func([][]byte)
 	manifestWorkerCancel   context.CancelFunc
@@ -373,6 +374,7 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		TransactionRelay:       newTransactionRelay(deps.overlay, logger),
 		manifestClassify:       deps.manifestClassify,
 		saveListedManifests:    deps.saveListedManifests,
+		publishManifest:        func(*manifest.Manifest) {},
 		peerSessions:           deps.peerSessions,
 		validatorList:          deps.validatorList,
 		logger:                 logger,
@@ -807,6 +809,11 @@ func (r *Router) DroppedTxJobs() uint64 {
 // requests shed because the serve pool was saturated.
 func (r *Router) DroppedServeJobs() uint64 {
 	return r.droppedServeJobs.Load()
+}
+
+// SetManifestPublisher has to be called before Run.
+func (r *Router) SetManifestPublisher(publish func(*manifest.Manifest)) {
+	r.publishManifest = publish
 }
 
 func (r *Router) startManifestWorker(ctx context.Context) {

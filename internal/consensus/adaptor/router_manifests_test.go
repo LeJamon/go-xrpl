@@ -424,7 +424,7 @@ func TestRouter_ManifestWorkerDoesNotBlockDispatch(t *testing.T) {
 	var blockOnce sync.Once
 	releaseWorker := func() { releaseOnce.Do(func() { close(release) }) }
 	defer releaseWorker()
-	cache.SubscribeAccepted(func(*manifest.Manifest) {
+	router.SetManifestPublisher(func(*manifest.Manifest) {
 		blockOnce.Do(func() {
 			close(entered)
 			<-release
@@ -491,7 +491,7 @@ func TestRouter_ManifestWorkerJoinsOnShutdown(t *testing.T) {
 	var blockOnce sync.Once
 	releaseWorker := func() { releaseOnce.Do(func() { close(release) }) }
 	defer releaseWorker()
-	cache.SubscribeAccepted(func(*manifest.Manifest) {
+	router.SetManifestPublisher(func(*manifest.Manifest) {
 		blockOnce.Do(func() {
 			close(entered)
 			<-release
@@ -555,4 +555,41 @@ func TestRouter_ManifestWorkerJoinsOnShutdown(t *testing.T) {
 	broadcasts := len(sender.bcasts)
 	sender.mu.Unlock()
 	require.Equal(t, 2, broadcasts, "shutdown must relay active and queued accepted manifests")
+}
+
+func TestRouter_PublishesManifestsKeptFromPeers(t *testing.T) {
+	cache := manifest.NewCache()
+	router := newRouterFixture(t, withManifestCache(cache)).router
+	router.SetManifestClassifier(func(master [33]byte) manifest.ManifestRateLimitCapPolicy {
+		if master == manifestMasterKey(t, 0x50) {
+			return manifest.Uncapped
+		}
+		return manifest.Capped
+	})
+	var published []*manifest.Manifest
+	router.SetManifestPublisher(func(m *manifest.Manifest) { published = append(published, m) })
+
+	listed := buildWireManifest(t, 1, 0x50, 0x51)
+	unlisted := buildWireManifest(t, 1, 0x52, 0x53)
+	throttled := buildWireManifest(t, 2, 0x52, 0x54)
+	router.handleManifests(&peermanagement.InboundMessage{
+		PeerID: 7,
+		Type:   message.TypeManifests,
+		Payload: encodePayload(t, &message.Manifests{List: []message.Manifest{
+			{STObject: listed}, {STObject: listed}, {STObject: unlisted}, {STObject: throttled},
+		}}),
+	})
+
+	got := make([][]byte, len(published))
+	for i, m := range published {
+		got[i] = m.Serialized()
+	}
+	require.Equal(t, [][]byte{listed, unlisted, throttled}, got)
+}
+
+func manifestMasterKey(t *testing.T, masterSeed byte) [33]byte {
+	t.Helper()
+	parsed, err := manifest.Deserialize(buildWireManifest(t, 1, masterSeed, masterSeed+1))
+	require.NoError(t, err)
+	return parsed.MasterKey()
 }
