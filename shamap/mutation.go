@@ -133,6 +133,13 @@ func (sm *SHAMap) putItemWithNodeTypeUnsafe(item *Item, nodeType NodeType) error
 	if err := deepestInner.SetChild(newBranch, newLeaf); err != nil {
 		return err
 	}
+	// Splitting constructs both children with the incoming leaf kind.
+	if leaf.Type() != nodeType {
+		leaf, err = sm.createTypedLeaf(nodeType, existingItem)
+		if err != nil {
+			return err
+		}
+	}
 	if err := deepestInner.SetChild(existingBranch, leaf); err != nil {
 		return err
 	}

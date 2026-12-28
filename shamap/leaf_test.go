@@ -86,22 +86,46 @@ func TestReplaceMinimalAmendments(t *testing.T) {
 }
 
 func TestTransactionLeafPromotion(t *testing.T) {
-	key, sibling := [32]byte{0x12}, [32]byte{0x13}
+	key, sibling, third := [32]byte{0x12}, [32]byte{0x13}, [32]byte{0x14}
 	data := []byte("transaction payload")
-	for _, removed := range []NodeType{NodeTypeTransactionWithMeta, NodeTypeTransactionNoMeta} {
-		sm := New(TypeTransaction)
-		require.NoError(t, sm.PutWithNodeType(key, data, NodeTypeTransactionWithMeta))
-		require.NoError(t, sm.PutWithNodeType(sibling, data, removed))
-		require.NoError(t, sm.Delete(sibling))
+	check := func(sm *SHAMap, survivor [32]byte, kind NodeType) {
+		t.Helper()
 		actual, err := sm.Hash()
 		require.NoError(t, err)
-
 		single := New(TypeTransaction)
-		require.NoError(t, single.PutWithNodeType(key, data, removed))
+		require.NoError(t, single.PutWithNodeType(survivor, data, kind))
 		expected, err := single.Hash()
 		require.NoError(t, err)
 		require.Equal(t, expected, actual)
 	}
+	for _, kinds := range [][2]NodeType{
+		{NodeTypeTransactionWithMeta, NodeTypeTransactionWithMeta},
+		{NodeTypeTransactionWithMeta, NodeTypeTransactionNoMeta},
+		{NodeTypeTransactionNoMeta, NodeTypeTransactionWithMeta},
+	} {
+		original, incoming := kinds[0], kinds[1]
+		sm := New(TypeTransaction)
+		require.NoError(t, sm.PutWithNodeType(key, data, original))
+		require.NoError(t, sm.PutWithNodeType(sibling, data, incoming))
+		fork, err := sm.SnapshotMutable()
+		require.NoError(t, err)
+		require.NoError(t, sm.Delete(sibling))
+		check(sm, key, incoming)
+		if original != incoming {
+			require.ErrorIs(t, fork.PutWithNodeType(key, data, original), errInvalidType)
+		}
+		require.NoError(t, fork.PutWithNodeType(key, data, incoming))
+		require.NoError(t, fork.Delete(key))
+		check(fork, sibling, incoming)
+	}
+
+	sm := New(TypeTransaction)
+	require.NoError(t, sm.PutWithNodeType(key, data, NodeTypeTransactionWithMeta))
+	require.NoError(t, sm.PutWithNodeType(sibling, data, NodeTypeTransactionWithMeta))
+	require.NoError(t, sm.PutWithNodeType(third, data, NodeTypeTransactionNoMeta))
+	require.NoError(t, sm.Delete(sibling))
+	require.NoError(t, sm.Delete(third))
+	check(sm, key, NodeTypeTransactionNoMeta)
 }
 
 // TestNewLeafNode_RejectsShortPayload pins rippled's minSHAMapItemBytes
