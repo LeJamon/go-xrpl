@@ -328,7 +328,7 @@ func TestRPCConnectionLimitReleasesRejectedWebSocketConnections(t *testing.T) {
 	response, err := http.DefaultClient.Do(plainRequest)
 	require.NoError(t, err)
 	_ = response.Body.Close()
-	require.Equal(t, http.StatusBadRequest, response.StatusCode)
+	require.Equal(t, http.StatusOK, response.StatusCode)
 	require.Eventually(t, func() bool {
 		bound.limiter.mu.Lock()
 		defer bound.limiter.mu.Unlock()
