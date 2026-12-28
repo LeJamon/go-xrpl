@@ -25,9 +25,9 @@ func (a *pauseLedgerAdaptor) GetTxSet(id consensus.TxSetID) (consensus.TxSet, er
 }
 
 func TestValidatedIndexWithoutCachedLedger(t *testing.T) {
-	a := &pauseLedgerAdaptor{mockAdaptor: newMockAdaptor(), validated: 101}
+	a := &pauseLedgerAdaptor{mockAdaptor: newMockAdaptor(), validated: 102}
 	a.now = time.Unix(1_800_000_000, 0).UTC()
-	a.validatedLedgerHashOverride = consensus.LedgerID{101}
+	a.validatedLedgerHashOverride = consensus.LedgerID{102}
 	require.NotContains(t, a.ledgers, a.GetValidatedLedgerHash())
 	e := NewEngine(a, DefaultConfig())
 	current := a.lastLCL
@@ -42,16 +42,79 @@ func TestValidatedIndexWithoutCachedLedger(t *testing.T) {
 	e.validationTracker.setLedgerAncestryProvider(newTestProvider(chain))
 	fork := consensus.LedgerID(tip.hash)
 	require.True(t, e.validationTracker.Add(makeTrustedValidation(peer, fork, 100, a.now)))
-	preferred, ok := e.validationPreferredForLedgerLocked(current)
-	require.True(t, ok)
-	require.Equal(t, current.ID(), preferred)
+	for _, tc := range []struct {
+		minSeq uint32
+		want   consensus.LedgerID
+	}{
+		{101, current.ID()},
+		{100, fork},
+		{99, fork},
+	} {
+		a.validated = tc.minSeq
+		a.validatedLedgerHashOverride = consensus.LedgerID{byte(tc.minSeq)}
+		require.NotContains(t, a.ledgers, a.GetValidatedLedgerHash())
+		preferred, ok := e.validationPreferredForLedgerLocked(current)
+		require.True(t, ok)
+		require.Equal(t, tc.want, preferred, "minimum sequence %d", tc.minSeq)
+	}
+}
 
-	a.validated = 99
-	a.validatedLedgerHashOverride = consensus.LedgerID{99}
-	require.NotContains(t, a.ledgers, a.GetValidatedLedgerHash())
-	preferred, ok = e.validationPreferredForLedgerLocked(current)
-	require.True(t, ok)
-	require.Equal(t, fork, preferred)
+func TestStartRoundWithValidatedTipOneAhead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cached bool
+		fork   bool
+	}{
+		{name: "cached child", cached: true},
+		{name: "uncached child"},
+		{name: "competing tip", fork: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &pauseLedgerAdaptor{mockAdaptor: newMockAdaptor(), validated: 101}
+			a.now = time.Unix(1_800_000_000, 0).UTC()
+			peer := consensus.NodeID{2}
+			a.setTrusted([]consensus.NodeID{a.nodeID, peer})
+			a.maxDisallowedSeq = 100
+			parent := &mockLedger{id: consensus.LedgerID{100}, seq: 100, closeTime: a.now.Add(-5 * time.Second)}
+			a.lastLCL, a.ledgers[parent.ID()] = parent, parent
+			var branch byte
+			if tc.fork {
+				branch = 'b'
+			}
+			tip, chain := buildChain(101, branch)
+			id := consensus.LedgerID(tip.hash)
+			a.validatedLedgerHashOverride = id
+
+			cfg := DefaultConfig()
+			cfg.ManualTick, cfg.Clock = true, a.Now
+			e := NewEngine(a, cfg)
+			if tc.cached {
+				a.ledgers[id] = &mockLedger{id: id, seq: tip.seq, parentID: consensus.LedgerID(tip.parent)}
+			} else {
+				e.SetLedgerAncestryProvider(newTestProvider(chain))
+			}
+			require.NoError(t, e.Start(t.Context()))
+			t.Cleanup(func() { require.NoError(t, e.Stop()) })
+			require.True(t, e.validationTracker.Add(makeTrustedValidation(peer, id, tip.seq, a.now)))
+			round := consensus.RoundID{Seq: 101, ParentHash: parent.ID()}
+			require.NoError(t, e.StartRound(round, true))
+			e.mu.Lock()
+			e.closeLedger()
+			e.mu.Unlock()
+
+			if tc.fork {
+				require.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
+				require.Equal(t, consensus.ModeObserving, e.Mode())
+				require.Empty(t, a.proposalsBroadcast)
+				return
+			}
+			require.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
+			require.Equal(t, consensus.ModeProposing, e.Mode())
+			require.Len(t, a.proposalsBroadcast, 1)
+			require.Equal(t, round, a.proposalsBroadcast[0].Round)
+			require.Equal(t, parent.ID(), a.proposalsBroadcast[0].PreviousLedger)
+		})
+	}
 }
 
 func TestPauseWithValidatedLedger(t *testing.T) {

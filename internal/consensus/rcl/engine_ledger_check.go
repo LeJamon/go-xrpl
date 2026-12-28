@@ -566,15 +566,14 @@ func (e *Engine) validationPreferredForLedgerLocked(ledger consensus.Ledger) (co
 	return ourID, true
 }
 
-// isCurrentPreferredLCLLocked reports whether ledger remains the correct LCL
-// under the trusted-validation preference rules. No validation signal means
-// there is nothing to switch to. A directly preferred child also keeps its
-// parent current, matching the stay-on-parent rule used by getNetworkLedger.
+// A validated child may be the ledger we're about to build. Larger gaps
+// require recovery even if trusted validations no longer indicate a tip.
 func (e *Engine) isCurrentPreferredLCLLocked(ledger consensus.Ledger) bool {
 	if ledger == nil {
 		return true
 	}
-	if e.validatedSeqLocked() > ledger.Seq() {
+	validated, seq := e.validatedSeqLocked(), ledger.Seq()
+	if validated > seq && validated-seq > 1 {
 		return false
 	}
 	id, ok := e.validationPreferredForLedgerLocked(ledger)
