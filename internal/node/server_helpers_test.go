@@ -580,10 +580,9 @@ func TestBuildValidationEvent_CookieDecimal(t *testing.T) {
 		t.Errorf("cookie = %q, want decimal \"171\"", ev.Cookie)
 	}
 
-	// Cookie 0 is the absent proxy → field omitted.
 	v0 := &consensus.Validation{}
-	if ev0 := mustBuildValidationEvent(t, v0, 0); ev0.Cookie != "" {
-		t.Errorf("cookie = %q, want empty when absent", ev0.Cookie)
+	if ev0 := mustBuildValidationEvent(t, v0, 0); ev0.Cookie != "0" {
+		t.Errorf("cookie = %q, want \"0\" when absent", ev0.Cookie)
 	}
 }
 
@@ -596,10 +595,44 @@ func TestBuildValidationEvent_ServerVersionDecimal(t *testing.T) {
 		t.Errorf("server_version = %q, want decimal \"4611689334154723328\"", ev.ServerVersion)
 	}
 
-	// ServerVersion 0 is the absent proxy → field omitted.
 	v0 := &consensus.Validation{}
 	if ev0 := mustBuildValidationEvent(t, v0, 0); ev0.ServerVersion != "" {
 		t.Errorf("server_version = %q, want empty when absent", ev0.ServerVersion)
+	}
+}
+
+func TestBuildValidationEvent_ZeroOptionalFieldPresence(t *testing.T) {
+	present := &consensus.Validation{Amendments: [][32]byte{}}
+	present.SetServerVersion(0)
+	present.SetValidatedHash([32]byte{})
+	for _, test := range []struct {
+		name       string
+		validation *consensus.Validation
+		want       map[string]string
+	}{
+		{name: "absent", validation: &consensus.Validation{}, want: map[string]string{"cookie": `"0"`}},
+		{name: "explicit zero", validation: present, want: map[string]string{
+			"cookie":         `"0"`,
+			"server_version": `"0"`,
+			"validated_hash": `"` + strings.Repeat("0", 64) + `"`,
+			"amendments":     `[]`,
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			encoded, err := json.Marshal(mustBuildValidationEvent(t, test.validation, 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &fields); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"cookie", "server_version", "validated_hash", "amendments"} {
+				if got := string(fields[name]); got != test.want[name] {
+					t.Errorf("%s = %q, want %q", name, got, test.want[name])
+				}
+			}
+		})
 	}
 }
 

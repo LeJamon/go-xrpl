@@ -311,7 +311,7 @@ func parseSTValidation(data []byte) (*consensus.Validation, error) {
 			v.Cookie = binary.BigEndian.Uint64(fieldData)
 
 		case typeCode == typeUINT64 && fieldCode == fieldServerVersion:
-			v.ServerVersion = binary.BigEndian.Uint64(fieldData)
+			v.SetServerVersion(binary.BigEndian.Uint64(fieldData))
 
 		case typeCode == typeAmount && fieldCode == fieldBaseFeeDrops:
 			if amt, ok := parseXRPAmount(fieldData); ok {
@@ -343,7 +343,7 @@ func parseSTValidation(data []byte) (*consensus.Validation, error) {
 			v.SetConsensusHash(hash)
 
 		case typeCode == typeHash256 && fieldCode == fieldValidatedHash:
-			copy(v.ValidatedHash[:], fieldData)
+			v.SetValidatedHash([32]byte(fieldData))
 
 		case typeCode == typeVector256 && fieldCode == fieldAmendments:
 			n := len(fieldData) / 32
@@ -480,7 +480,7 @@ func serializeSTValidationModeChecked(v *consensus.Validation, includeSignature 
 
 	// sfServerVersion (field 11) — optional build-version field so the
 	// network can track which implementation versions are in play.
-	if v.ServerVersion != 0 {
+	if v.HasServerVersion() {
 		buf = appendFieldHeader(buf, typeUINT64, fieldServerVersion)
 		buf = binary.BigEndian.AppendUint64(buf, v.ServerVersion)
 	}
@@ -507,9 +507,8 @@ func serializeSTValidationModeChecked(v *consensus.Validation, includeSignature 
 	// sfValidatedHash (field 25) — optional, emitted under
 	// featureHardenedValidations. The hash of the validator's current
 	// fully-validated ledger at sign time, giving peers an additional
-	// fork-detection signal beyond sfLedgerHash. Zero-hash means "not
-	// set".
-	if v.ValidatedHash != ([32]byte{}) {
+	// fork-detection signal beyond sfLedgerHash.
+	if v.HasValidatedHash() {
 		buf = appendFieldHeader(buf, typeHash256, fieldValidatedHash)
 		buf = append(buf, v.ValidatedHash[:]...)
 	}
@@ -559,7 +558,7 @@ func serializeSTValidationModeChecked(v *consensus.Validation, includeSignature 
 	// to signal support for. Encoded as VL(concat(ids)). Emitted last
 	// because Vector256 (type 19) follows typeBlob (7) in canonical
 	// ordering.
-	if len(v.Amendments) > 0 {
+	if v.Amendments != nil {
 		buf = appendFieldHeader(buf, typeVector256, fieldAmendments)
 		blob := make([]byte, 0, 32*len(v.Amendments))
 		for _, id := range v.Amendments {

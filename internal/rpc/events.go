@@ -71,9 +71,9 @@ type TransactionEvent struct {
 type ValidationEvent struct {
 	types.SmartEscrowFields
 	Type                string   `json:"type"`                     // Always "validationReceived"
-	Amendments          []string `json:"amendments,omitempty"`     // Amendments this validator is voting for
+	Amendments          []string `json:"amendments,omitzero"`      // Amendments this validator is voting for
 	BaseFee             any      `json:"base_fee,omitempty"`       // Unscaled transaction cost
-	Cookie              string   `json:"cookie,omitempty"`         // Unique cookie value (if any)
+	Cookie              string   `json:"cookie,omitempty"`         // Validator cookie, 0 when the validation has none
 	Data                string   `json:"data"`                     // Canonical STValidation wire bytes, hex-encoded
 	Flags               uint32   `json:"flags"`                    // Validation flags
 	Full                bool     `json:"full"`                     // Whether this is a full validation
