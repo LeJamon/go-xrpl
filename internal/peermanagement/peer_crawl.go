@@ -34,11 +34,14 @@ func (o *Overlay) checkPeerListeningPort(peer *Peer, address string) bool {
 		probeCtx, cancel := context.WithTimeout(ctx, o.cfg.ConnectTimeout)
 		defer cancel()
 		conn, err := (&net.Dialer{}).DialContext(probeCtx, "tcp", endpoint.String())
-		if err != nil {
+		if err == nil {
+			_ = conn.Close()
+		}
+		if current, ok := o.getPeer(peer.id); !ok || current != peer || ctx.Err() != nil {
 			return
 		}
-		_ = conn.Close()
-		if current, ok := o.getPeer(peer.id); !ok || current != peer {
+		if err != nil {
+			o.onPeerFailed(Event{Endpoint: endpoint})
 			return
 		}
 		peer.mu.Lock()

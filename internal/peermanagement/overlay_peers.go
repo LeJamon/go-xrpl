@@ -185,6 +185,7 @@ func (o *Overlay) connectReservedContext(connectCtx context.Context, addr string
 
 	if err := o.addPeerWithUsage(peer, outboundUsage); err != nil {
 		peer.Close()
+		o.onPeerFailed(Event{Endpoint: endpoint})
 		return err
 	}
 	outboundUsage = nil

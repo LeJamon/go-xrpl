@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -63,6 +65,33 @@ func TestBootCacheRanksByConsecutiveDialResults(t *testing.T) {
 			assert.Equal(t, tc.want, bootCacheValences(o.discovery))
 		})
 	}
+}
+
+func TestBootCacheRecordsDialRefusedAfterHandshake(t *testing.T) {
+	requirePeerTLSSupported(t)
+	remote := startBootstrapTestOverlay(t)
+	o := newLifecycleTestOverlay(t)
+	o.ctx = t.Context()
+	o.peerKeys[string(remote.identity.PublicKey())] = 99
+	require.ErrorIs(t, o.Connect(remote.ListenAddr()), ErrAlreadyConnected)
+	assert.Equal(t, map[string]int{remote.ListenAddr(): -1}, bootCacheValences(o.discovery))
+}
+
+func TestBootCacheRecordsClosedListeningPort(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+
+	o, peer := newEndpointsTestOverlay(t, 1)
+	o.discovery = newBootCacheTestDiscovery(t, t.TempDir(), time.Now)
+	o.ctx = t.Context()
+	o.cfg.ConnectTimeout = progressTimeout
+	peer.inbound = true
+	peer.conn = fakeAddrConn{remote: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 12345}}
+	announceEndpoints(t, o, peer, message.Endpointv2{Endpoint: address, Hops: 0})
+	o.peerStartWG.Wait()
+	assert.Equal(t, map[string]int{address: -1}, bootCacheValences(o.discovery))
 }
 
 func TestBootCacheKeepsRanksAcrossRestart(t *testing.T) {
