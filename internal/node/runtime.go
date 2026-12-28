@@ -764,6 +764,9 @@ func (r *nodeRuntime) bindStreams() error {
 		}
 	}
 
+	r.ledger.SetSubmittedTxWanted(func() bool {
+		return r.wsServer.SubscriptionManager().HasProposedTransactionSubscribers()
+	})
 	r.ledger.SetSubmittedTxCallback(func(ev service.SubmittedTxEvent) {
 		r.publisher.PublishProposedTransaction(
 			buildProposedTxEvent(ev),

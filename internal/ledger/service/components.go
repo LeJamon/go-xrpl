@@ -37,6 +37,7 @@ type eventPublisher struct {
 	publicationQueue        []publicationEvent
 	publicationLimit        int
 	publicationFailed       bool
+	publicationRoom         chan struct{}
 	serverStatusQueued      bool
 	publicationErrors       chan error
 	ledgerEventCandidates   map[uint32]*LedgerAcceptedEvent
@@ -51,6 +52,7 @@ type eventPublisher struct {
 	subscriberMu            sync.RWMutex
 	eventSink               EventSink
 	submittedTxCallback     SubmittedTxCallback
+	submittedTxWanted       func() bool
 	serverStatusCallback    ServerStatusCallback
 }
 

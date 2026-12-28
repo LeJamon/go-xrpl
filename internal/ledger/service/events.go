@@ -132,10 +132,17 @@ func (p *eventPublisher) setSubmittedTxCallback(fn SubmittedTxCallback) {
 	p.submittedTxCallback = fn
 }
 
-func (p *eventPublisher) hasSubmittedTxCallback() bool {
+func (p *eventPublisher) setSubmittedTxWanted(wanted func() bool) {
+	p.subscriberMu.Lock()
+	defer p.subscriberMu.Unlock()
+	p.submittedTxWanted = wanted
+}
+
+func (p *eventPublisher) wantsSubmittedTx() bool {
 	p.subscriberMu.RLock()
-	defer p.subscriberMu.RUnlock()
-	return p.submittedTxCallback != nil
+	callback, wanted := p.submittedTxCallback, p.submittedTxWanted
+	p.subscriberMu.RUnlock()
+	return callback != nil && (wanted == nil || wanted())
 }
 
 func (p *eventPublisher) setServerStatusCallback(fn ServerStatusCallback) {
@@ -240,8 +247,44 @@ func (p *eventPublisher) enqueuePublicationLocked(event publicationEvent) bool {
 	return true
 }
 
+// waitPublicationRoom holds a submission back while half of the queue is taken.
+// The other half stays free for ledger and status events. A held retry can wait
+// here under the consensus lock, so an event callback must never take that lock.
+func (p *eventPublisher) waitPublicationRoom(ctx context.Context) error {
+	for {
+		p.ledgerEventMu.Lock()
+		if p.publicationRoomLocked() {
+			p.ledgerEventMu.Unlock()
+			return nil
+		}
+		if p.publicationRoom == nil {
+			p.publicationRoom = make(chan struct{})
+		}
+		room := p.publicationRoom
+		p.ledgerEventMu.Unlock()
+		select {
+		case <-room:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (p *eventPublisher) publicationRoomLocked() bool {
+	p.ensurePublicationQueueLocked()
+	return p.publicationFailed || len(p.publicationQueue) <= p.publicationLimit/2
+}
+
+func (p *eventPublisher) signalPublicationRoomLocked() {
+	if p.publicationRoom != nil && p.publicationRoomLocked() {
+		close(p.publicationRoom)
+		p.publicationRoom = nil
+	}
+}
+
 func (p *eventPublisher) failPublicationLocked(err error) {
 	p.publicationFailed = true
+	p.signalPublicationRoomLocked()
 	p.publicationFailureOnce.Do(func() {
 		select {
 		case p.publicationErrors <- err:
@@ -493,6 +536,7 @@ func (p *eventPublisher) runLedgerEventDispatcher() {
 				ev := p.publicationQueue[0]
 				p.publicationQueue[0] = publicationEvent{}
 				p.publicationQueue = p.publicationQueue[1:]
+				p.signalPublicationRoomLocked()
 				if ev.serverStatus {
 					p.serverStatusQueued = false
 				}
@@ -590,6 +634,12 @@ func (p *eventPublisher) deliverLedgerEvent(event *LedgerAcceptedEvent) error {
 // unwire. The callback contract is documented on SubmittedTxCallback.
 func (s *Service) SetSubmittedTxCallback(fn SubmittedTxCallback) {
 	s.eventPublisher.setSubmittedTxCallback(fn)
+}
+
+// SetSubmittedTxWanted registers a check that skips proposed transactions while
+// nobody listens to them. Without it every one is published.
+func (s *Service) SetSubmittedTxWanted(wanted func() bool) {
+	s.eventPublisher.setSubmittedTxWanted(wanted)
 }
 
 // SetServerStatusCallback registers the callback used to sample and publish

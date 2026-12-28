@@ -294,6 +294,9 @@ func (s *Service) submitDetachedIngressOwned(req detachedIngressRequest) (
 ) {
 	failure := openledger.SubmitOutcome{Class: openledger.ResultFailure}
 	workCtx := s.detachedIngress.ctx()
+	if err := s.eventPublisher.waitPublicationRoom(workCtx); err != nil {
+		return failure, nil, nil, openledger.ApplyConfig{}, errServiceNotRunning
+	}
 	releaseWork, err := s.acquireLedgerWork(workCtx)
 	if err != nil {
 		if workCtx.Err() != nil {
