@@ -10,6 +10,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/negativeunlvote"
+	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
@@ -321,6 +322,78 @@ func TestAdaptor_OnUNLChange_NoVoterIsNoOp(t *testing.T) {
 	require.Nil(t, a.negUNLVoter, "fixture must produce a nil voter")
 	a.OnUNLChange(256, []consensus.NodeID{{0x01}, {0x02}})
 	a.OnUNLChange(0, nil)
+}
+
+type graceRoundAdaptor struct {
+	*Adaptor
+	parent consensus.Ledger
+}
+
+func (a *graceRoundAdaptor) GetLastClosedLedger() (consensus.Ledger, error) {
+	return a.parent, nil
+}
+
+func TestNegativeUNLStartupVotes(t *testing.T) {
+	silent, err := hex.DecodeString("0291A5C2DFD5825CDF2EF5ED8AA149962CB8E8BC100EF1167A89B891B20C91B233")
+	require.NoError(t, err)
+	const disableAt1024 = "5493C8B1409D6728B3428A63262D41A12FF74ACA3E96C760E1A4B12C4D453809"
+
+	svc := newTestService(t)
+	parent := svc.GetClosedLedger()
+	parents := make(map[uint32]consensus.Ledger)
+	for parent.Sequence() < 511 {
+		next, err := ledger.NewOpen(parent, parent.CloseTime().Add(4*time.Second))
+		require.NoError(t, err)
+		require.NoError(t, next.Close(next.CloseTime(), 0))
+		parent = next
+		parents[parent.Sequence()+1] = WrapLedger(parent)
+	}
+
+	for _, tc := range []struct {
+		name        string
+		addedAt     uint32
+		wantDisable bool
+	}{
+		{"initial roster", 257, true},
+		{"next round", 258, true},
+		{"age 513", 511, true},
+		{"age 512", 512, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &graceRoundAdaptor{newTestAdaptorWithMasters(t), parents[257]}
+			keys := [][33]byte{[33]byte(silent), makeRawMasterKey(2), makeRawMasterKey(3), makeRawMasterKey(4), a.identity.MasterKey}
+			nodes := make([]consensus.NodeID, len(keys))
+			for i, k := range keys {
+				nodes[i] = consensus.CalcNodeID(k)
+			}
+			engine := rcl.NewEngine(a, rcl.DefaultConfig())
+			if tc.addedAt > 257 {
+				a.SetTrustedValidators(nodes[1:], keys[1:])
+				require.NoError(t, engine.RestartRound(false))
+			}
+			a.parent = parents[tc.addedAt]
+			a.SetTrustedValidators(nodes, keys)
+			require.NoError(t, engine.RestartRound(false))
+
+			scores := map[consensus.NodeID]uint32{nodes[1]: 256, nodes[2]: 256, nodes[3]: 256}
+			for _, vote := range []struct{ seq, local uint32 }{{512, 230}, {512, 231}, {768, 256}, {1024, 256}} {
+				scores[a.identity.NodeID] = vote.local
+				blobs, err := a.negUNLVoter.DoVoting(vote.seq-1, [32]byte{}, keys, negativeunlvote.State{}, scores)
+				if vote.local == 230 {
+					require.ErrorIs(t, err, negativeunlvote.ErrLocalCountAtThreshold)
+				} else {
+					require.NoError(t, err)
+				}
+				set, err := newTxSet(blobs)
+				require.NoError(t, err)
+				if vote.seq == 1024 && tc.wantDisable {
+					assert.Equal(t, disableAt1024, fmt.Sprintf("%X", set.ID()))
+				} else {
+					assert.Equal(t, consensus.TxSetID{}, set.ID(), "ledger %d, local score %d", vote.seq, vote.local)
+				}
+			}
+		})
+	}
 }
 
 func TestAdaptor_OnUNLChange_GracePeriodAndExpiry(t *testing.T) {
