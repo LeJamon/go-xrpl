@@ -15,9 +15,16 @@ func TestReplaceMinimalAmendments(t *testing.T) {
 	sibling[1] ^= 1
 	minimal := []byte{0x11, 0, 0x66, 0x22, 0, 0, 0, 0}
 	original := append([]byte{0x11, 0, 0x66, 0x22, 0, 0, 0, 0, 0x03, 0x13, 32}, make([]byte, 32)...)
-	sm := New(TypeState)
+	mixed := New(TypeState)
+	require.NoError(t, mixed.PutWithNodeType(key, original, NodeTypeTransactionWithMeta))
+	require.ErrorIs(t, mixed.Put(key, minimal), errInvalidType)
+	require.ErrorIs(t, mixed.Put(key, original), errInvalidType)
+
+	family := newMemoryFamily()
+	sm, err := NewBacked(TypeState, family)
+	require.NoError(t, err)
 	require.ErrorIs(t, sm.Put(key, minimal), errItemTooSmall)
-	_, err := newAccountStateLeafFromWire(encodeWireLeaf(leafAccountState, key, minimal))
+	_, err = newAccountStateLeafFromWire(encodeWireLeaf(leafAccountState, key, minimal))
 	require.ErrorIs(t, err, errItemTooSmall)
 	require.NoError(t, sm.Put(key, original))
 	require.NoError(t, sm.Put(sibling, original))
@@ -34,7 +41,25 @@ func TestReplaceMinimalAmendments(t *testing.T) {
 	require.Equal(t, before, after)
 
 	require.NoError(t, sm.Put(key, minimal))
+	store := func(entries []FlushEntry) error { return family.StoreBatch(t.Context(), entries) }
+	token := sm.PrepareCleanResidencyRelease()
+	require.NotNil(t, token)
+	require.NoError(t, sm.StoreDirty(store))
+	require.True(t, sm.AcknowledgeCleanResidencyRelease(token))
+	assertResidencyValues(t, sm, map[[32]byte][]byte{key: minimal, sibling: original})
+	backed, err := sm.DetachedMutable()
+	require.NoError(t, err)
+	require.NoError(t, backed.Put(sibling, original))
+	require.NoError(t, backed.StoreDirtyAndRelease(store))
+	assertResidencyValues(t, backed, map[[32]byte][]byte{key: minimal, sibling: original})
 	require.NoError(t, sm.Delete(sibling))
+	require.NoError(t, sm.StoreDirtyAndRelease(store))
+	collapsed, err := sm.Hash()
+	require.NoError(t, err)
+	cold, err := NewFromRootHash(TypeState, collapsed, family)
+	require.NoError(t, err)
+	_, _, err = cold.Get(key)
+	require.ErrorIs(t, err, ErrInvalidNodeData)
 	item, found, err := sm.Get(key)
 	require.NoError(t, err)
 	require.True(t, found)
@@ -43,6 +68,10 @@ func TestReplaceMinimalAmendments(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, original, item.Data())
+	require.NoError(t, sm.Put(key, original))
+	require.NoError(t, sm.StoreDirtyAndRelease(store))
+	require.Zero(t, sm.tree.root.pinned)
+	assertResidencyValues(t, sm, map[[32]byte][]byte{key: original})
 }
 
 // TestNewLeafNode_RejectsShortPayload pins rippled's minSHAMapItemBytes

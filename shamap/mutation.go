@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
 // Put adds or updates an item in the SHAMap
@@ -82,7 +83,9 @@ func (sm *SHAMap) putItemWithNodeTypeUnsafe(item *Item, nodeType NodeType) error
 		if err != nil {
 			return err
 		}
-
+		if leaf.Type() != nodeType {
+			return errInvalidType
+		}
 		newRoot, err := sm.dirtyUp(stack, key, newLeaf)
 		if err != nil {
 			return fmt.Errorf("failed to dirty up: %w", err)
@@ -155,12 +158,20 @@ func (sm *SHAMap) putItemWithNodeTypeUnsafe(item *Item, nodeType NodeType) error
 // Losing the last majority can leave only LedgerEntryType and Flags.
 // The singleton already exists, so this is not a new leaf or a wire input.
 func (sm *SHAMap) replacementLeaf(nodeType NodeType, item *Item) (mapLeaf, error) {
-	if sm.tree.mapType == TypeState && nodeType == NodeTypeAccountState &&
-		bytes.Equal(item.dataBytes(), []byte{0x11, 0, 0x66, 0x22, 0, 0, 0, 0}) &&
-		item.Key() == keylet.Amendments().Key {
-		return buildLeafNode(leafAccountState, item, nil)
+	if item.DataSize() >= minItemBytes || sm.tree.mapType != TypeState ||
+		nodeType != NodeTypeAccountState || item.Key() != keylet.Amendments().Key {
+		return sm.createTypedLeaf(nodeType, item)
 	}
-	return sm.createTypedLeaf(nodeType, item)
+	var empty entry.Amendments
+	empty.SetFlags(0)
+	canonical, err := empty.Encode()
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(item.dataBytes(), canonical) {
+		return nil, errItemTooSmall
+	}
+	return buildLeafNode(leafAccountState, item, nil)
 }
 
 func (sm *SHAMap) putItem(item *Item) error {
@@ -338,21 +349,12 @@ func (sm *SHAMap) consolidateAfterDelete(stack *nodeStack, key [32]byte) (mapNod
 			case 0:
 				prevNode = nil
 			case 1:
-				onlyItem, err := sm.onlyBelow(clonedInner)
+				only, err := sm.onlyBelow(clonedInner)
 				if err != nil {
 					return nil, fmt.Errorf("failed to check onlyBelow: %w", err)
 				}
-
-				if onlyItem != nil {
-					nodeType, err := sm.getLeafNodeType()
-					if err != nil {
-						return nil, err
-					}
-					newLeaf, err := sm.replacementLeaf(nodeType, onlyItem)
-					if err != nil {
-						return nil, fmt.Errorf("failed to create replacement leaf: %w", err)
-					}
-					prevNode = newLeaf
+				if only != nil {
+					prevNode = only
 				} else {
 					prevNode = clonedInner
 				}

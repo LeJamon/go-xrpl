@@ -16,6 +16,9 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/protocol"
+	"github.com/LeJamon/go-xrpl/shamap/store"
+	"github.com/LeJamon/go-xrpl/storage/kvstore/memorydb"
+	"github.com/LeJamon/go-xrpl/storage/nodestore"
 	"github.com/stretchr/testify/require"
 )
 
@@ -42,7 +45,14 @@ func TestEnableAmendment_CloseAfterMajorityLoss(t *testing.T) {
 			require.NoError(t, err)
 			tip, err := ledger.FromGenesis(g.Header, g.StateMap, g.TxMap, drops.DefaultFees())
 			require.NoError(t, err)
-			svc, err := service.New(service.Config{GenesisConfig: cfg, Table: amendment.NewTable()})
+			db, err := nodestore.NewKVDatabase(memorydb.New(), nodestore.DatabaseConfig{})
+			require.NoError(t, err)
+			family := store.New(db)
+			t.Cleanup(func() { require.NoError(t, family.Close()) })
+			tip.SetSHAMapFamily(family)
+			svc, err := service.New(service.Config{
+				GenesisConfig: cfg, Table: amendment.NewTable(), NodeStore: db, SHAMapFamily: family,
+			})
 			require.NoError(t, err)
 			require.NoError(t, svc.Start())
 			t.Cleanup(svc.Stop)
@@ -110,6 +120,18 @@ func TestEnableAmendment_CloseAfterMajorityLoss(t *testing.T) {
 				require.Equal(t, "00EB4B5BAC365E135FC55A2204C2F88043E76E6D19AC6332126C82EC77A744E6", protocol.Hash256Hex(h.TxHash))
 			default:
 				require.Equal(t, "1100662200000000", protocol.UpperHex(data))
+				svc.SetValidatedLedgerAt(513, tip.Hash(), tip.CloseTime())
+				svc.FlushPersists()
+				require.EqualValues(t, 513, svc.GetValidatedLedgerIndex())
+				persisted, err := family.Fetch(t.Context(), h.AccountHash)
+				require.NoError(t, err)
+				require.NotEmpty(t, persisted)
+				next, err := ledger.NewOpen(tip, closeAt(514))
+				require.NoError(t, err)
+				require.NoError(t, next.Close(closeAt(514), 0))
+				retained, err := next.Read(keylet.Amendments())
+				require.NoError(t, err)
+				require.Equal(t, data, retained)
 				require.Equal(t, "201C00000000F8E5110066567DB0788C020F02780A673DC74757F23823FA3014C1866E72CC4CD8B226CD6EF4E6F010E0122723C34FEC"+
 					"501314A2B45E48A4A124D1BBA657AC7B0DC3D5EA8C256C89E8F0D8142D32960A7944E1F1E1E72200000000E1E1F1031000", protocol.UpperHex(meta))
 				require.Equal(t, "2E3293DEAE9A3101BF3A7991584D40605DDB1F77243C55C5E91B952095A582E1", protocol.Hash256Hex(h.ParentHash))

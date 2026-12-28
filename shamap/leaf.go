@@ -76,6 +76,8 @@ type leafNode struct {
 	kind leafKind
 }
 
+const minItemBytes = 12
+
 // newLeafNode is the common constructor.
 func newLeafNode(kind leafKind, item *Item) (*leafNode, error) {
 	return newLeafNodeWithHash(kind, item, nil)
@@ -85,7 +87,7 @@ func newLeafNodeWithHash(kind leafKind, item *Item, cachedHash *[32]byte) (*leaf
 	if item == nil {
 		return nil, errNilItem
 	}
-	if item.DataSize() < 12 {
+	if item.DataSize() < minItemBytes {
 		return nil, errItemTooSmall
 	}
 	return buildLeafNode(kind, item, cachedHash)

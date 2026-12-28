@@ -192,7 +192,7 @@ func (sm *SHAMap) walkLeavesReleasingRec(ctx context.Context, node mapNode, fn f
 
 // onlyBelow checks if there's exactly one item below the given node
 // Returns the item if found, nil if there are 0 or multiple items
-func (sm *SHAMap) onlyBelow(node mapNode) (*Item, error) {
+func (sm *SHAMap) onlyBelow(node mapNode) (mapLeaf, error) {
 	if node == nil {
 		return nil, nil
 	}
@@ -234,7 +234,7 @@ func (sm *SHAMap) onlyBelow(node mapNode) (*Item, error) {
 		return nil, errInvalidType
 	}
 
-	return leaf.Item(), nil
+	return leaf, nil
 }
 
 // Unbacked maps need completeness hints only when scanning for missing nodes.

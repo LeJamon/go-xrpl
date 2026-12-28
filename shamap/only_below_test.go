@@ -22,7 +22,7 @@ func TestOnlyBelowOccupancy(t *testing.T) {
 		}
 	}
 	got, err := sm.onlyBelow(leaf)
-	if err != nil || got != item {
+	if err != nil || got != leaf {
 		t.Fatalf("leaf: item=%v error=%v", got, err)
 	}
 
@@ -39,7 +39,7 @@ func TestOnlyBelowOccupancy(t *testing.T) {
 				node = parent
 			}
 			got, err := sm.onlyBelow(node)
-			if err != nil || got != item {
+			if err != nil || got != leaf {
 				t.Fatalf("single-child chain: item=%v error=%v", got, err)
 			}
 		})
@@ -102,7 +102,7 @@ func TestOnlyBelowBackedBranches(t *testing.T) {
 			wantFetches := 0
 			if len(tc.branches) == 1 {
 				wantFetches = 1
-				if !tc.wantErr && (got == nil || got.Key() != item.Key() || !bytes.Equal(got.Data(), item.Data())) {
+				if !tc.wantErr && (got == nil || got.Item().Key() != item.Key() || !bytes.Equal(got.Item().Data(), item.Data())) {
 					t.Fatalf("single child: got %v, want %v", got, item)
 				}
 			} else if got != nil {
