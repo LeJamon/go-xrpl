@@ -52,6 +52,12 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 	var lastVote *amendment.LastVote
 	if tbl != nil {
 		lastVote = tbl.LastVote()
+		if enabledSet == nil {
+			enabledSet = make(map[[32]byte]bool)
+			for _, id := range tbl.EnabledIDs() {
+				enabledSet[id] = true
+			}
+		}
 	}
 	isAdmin := ctx.Role.IsAdmin()
 
@@ -282,23 +288,15 @@ func featureVote(id [32]byte, tbl *amendment.Table) featureVoteState {
 }
 
 // buildFeatureInfo constructs the response map for one amendment table entry.
-// `enabledSet` (nil ⇒ fall back to registry defaults) gives the on-ledger enabled
-// status; `tbl` (nil ⇒ registry defaults)
+// `enabledSet` gives the on-ledger enabled status; `tbl` (nil ⇒ registry defaults)
 // provides operator veto/upvote overrides; when admin and the amendment is not yet
 // enabled, `lastVote` supplies the vote tallies. Field emission mirrors rippled
 // AmendmentTableImpl::injectJson + doFeature: `name` when the table holds one,
 // `enabled`/`supported` always; `vetoed` and `count`/`validations`/`threshold`
 // only for an admin viewing a not-yet-enabled amendment.
 func buildFeatureInfo(id [32]byte, enabledSet map[[32]byte]bool, tbl *amendment.Table, lastVote *amendment.LastVote, isAdmin bool) map[string]any {
-	known := knownFeature(id)
-	supported := known != nil
-
-	var enabled bool
-	if enabledSet != nil {
-		enabled = enabledSet[id]
-	} else {
-		enabled = supported && known.Vote == amendment.VoteDefaultYes
-	}
+	supported := knownFeature(id) != nil
+	enabled := enabledSet[id]
 
 	info := map[string]any{
 		"enabled":   enabled,
