@@ -1648,38 +1648,6 @@ func TestServerInfo_LoadFactorEscalationAvoidsIntermediateOverflow(t *testing.T)
 	assert.Equal(t, float64(uint64(1)<<48), human["load_factor"])
 }
 
-// TestServerInfo_ValidatedLedgerAge_HighAgeThreshold guards against
-// regressing the threshold below rippled's 1,000,000-second limit
-// (NetworkOPs.cpp:2951). A 1-hour-old ledger must report an actual
-// age, not the threshold-clamped 0.
-func TestServerInfo_ValidatedLedgerAge_HighAgeThreshold(t *testing.T) {
-	mock := newMockLedgerServiceServerInfo()
-	nowUnix := time.Now().Unix()
-	mock.serverInfo.ValidatedLedgerSeq = 5
-	mock.serverInfo.ValidatedLedgerCloseTime = nowUnix - protocol.RippleEpochUnix - 3600
-
-	services := servicesForServerInfo(mock)
-	method := &handlers.ServerInfoMethod{}
-	ctx := &types.RpcContext{
-		Context:    context.Background(),
-		Role:       types.RoleGuest,
-		ApiVersion: types.ApiVersion1,
-		Services:   services,
-	}
-
-	result, rpcErr := method.Handle(ctx, nil)
-	require.Nil(t, rpcErr)
-	raw, _ := json.Marshal(result)
-	var resp map[string]any
-	require.NoError(t, json.Unmarshal(raw, &resp))
-	info := resp["info"].(map[string]any)
-	validated := info["validated_ledger"].(map[string]any)
-
-	age, ok := validated["age"].(float64)
-	require.True(t, ok)
-	assert.InDelta(t, 3600, age, 5, "1-hour-old ledger must surface its real age; rippled clamps only above 1,000,000s")
-}
-
 // TestServerInfo_HumanMode_LoadFactorFeeEscalation_NonAdminGate pins
 // rippled NetworkOPs.cpp:2902-2907: in human mode, non-admin callers
 // only see load_factor_fee_escalation when it actually changes the

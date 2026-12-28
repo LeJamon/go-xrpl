@@ -554,7 +554,6 @@ func buildServerInfo(ctx *types.RpcContext, human bool) map[string]any {
 	}
 
 	if haveLedger {
-		age, ageOK := ledgerAge(ledgerCloseTime, now)
 		var ledger map[string]any
 		if human {
 			ledger = map[string]any{
@@ -580,12 +579,9 @@ func buildServerInfo(ctx *types.RpcContext, human bool) map[string]any {
 					ledger["close_time_offset"] = uint32(int32(offset / time.Second))
 				}
 			}
-			// Age handling differs by branch (NetworkOPs.cpp:2952-2969):
-			// validated → always emit (0 when unknown / too old);
-			// closed-only → omit when close-time is in the future.
 			if serverInfo.HaveValidated {
-				ledger["age"] = age
-			} else if ageOK {
+				ledger["age"] = validatedLedgerAge(services.Ledger())
+			} else if age, ok := closedLedgerAge(ledgerCloseTime, now); ok {
 				ledger["age"] = age
 			}
 		} else {
@@ -858,20 +854,25 @@ func resolveStateAccounting(services *types.ServiceGraph, serverState string, up
 	}
 }
 
-// ledgerAge returns the age of a ledger in seconds, along with an
-// `ok` flag indicating whether the field should be emitted at all.
-// Clamps to 0 when the close time is past rippled's high-age
-// threshold (NetworkOPs.cpp:2956). Returns ok=false when the close
-// time is unknown or in the future — rippled omits the `age` field
-// in that case (NetworkOPs.cpp:2962-2969); callers may still emit a
-// 0 when their branch is the "validated_ledger" path, which rippled
-// always emits.
-func ledgerAge(closeTimeRippleEpoch int64, now time.Time) (int64, bool) {
+func validatedLedgerAge(svc types.LedgerReadService) int64 {
+	source, ok := svc.(types.ValidatedLedgerAgeSource)
+	if !ok {
+		return 0
+	}
+	age := source.GetValidatedLedgerAge()
+	if age >= validatedLedgerAgeThreshold {
+		return 0
+	}
+	return int64(age / time.Second)
+}
+
+// The field is left out when the close time is unknown or in the future.
+func closedLedgerAge(closeTimeRippleEpoch int64, now time.Time) (age int64, ok bool) {
 	if closeTimeRippleEpoch <= 0 {
 		return 0, false
 	}
 	closeUnix := closeTimeRippleEpoch + protocol.RippleEpochUnix
-	age := now.Unix() - closeUnix
+	age = now.Unix() - closeUnix
 	if age < 0 {
 		return 0, false
 	}
