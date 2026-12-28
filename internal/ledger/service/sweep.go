@@ -17,11 +17,8 @@ type nodeStoreSweeper interface {
 	Sweep() error
 }
 
-func (s *Service) startNodeStoreSweeper() {
-	sweeper, ok := s.shamapFamily.(nodeStoreSweeper)
-	if !ok {
-		return
-	}
+func (s *Service) startSweeper() {
+	sweeper, _ := s.shamapFamily.(nodeStoreSweeper)
 
 	s.sweepMu.Lock()
 	defer s.sweepMu.Unlock()
@@ -36,10 +33,10 @@ func (s *Service) startNodeStoreSweeper() {
 	done := make(chan struct{})
 	s.sweepCancel = cancel
 	s.sweepDone = done
-	go s.runNodeStoreSweeper(ctx, done, interval, sweeper)
+	go s.runSweeper(ctx, done, interval, sweeper)
 }
 
-func (s *Service) runNodeStoreSweeper(
+func (s *Service) runSweeper(
 	ctx context.Context,
 	done chan<- struct{},
 	interval time.Duration,
@@ -52,7 +49,11 @@ func (s *Service) runNodeStoreSweeper(
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
+			s.processedTxs.sweep(now)
+			if sweeper == nil {
+				continue
+			}
 			if err := sweeper.Sweep(); err != nil {
 				s.logger.Warn("NodeStore cache sweep failed", "err", err)
 			}
@@ -60,7 +61,7 @@ func (s *Service) runNodeStoreSweeper(
 	}
 }
 
-func (s *Service) stopNodeStoreSweeper() {
+func (s *Service) stopSweeper() {
 	s.sweepMu.Lock()
 	cancel := s.sweepCancel
 	done := s.sweepDone

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/query"
@@ -882,6 +883,19 @@ func (s *Service) GetTransactionWithRange(ctx context.Context, txHash [32]byte, 
 }
 
 func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRange *relationaldb.LedgerRange) (*query.TransactionResult, relationaldb.TxSearchResult, error) {
+	result, searched, err := s.findTransaction(ctx, txHash, ledgerRange)
+	if !errors.Is(err, svcerr.ErrTxnNotFound) {
+		return result, searched, err
+	}
+	blob, ok := s.processedTxs.get(txHash, time.Now())
+	if !ok {
+		return nil, searched, err
+	}
+	result, err = transactionResultFromRawBlob(blob, txHash, "processed")
+	return result, relationaldb.TxSearchAll, err
+}
+
+func (s *Service) findTransaction(ctx context.Context, txHash [32]byte, ledgerRange *relationaldb.LedgerRange) (*query.TransactionResult, relationaldb.TxSearchResult, error) {
 	cached, cacheErr := s.getCachedTransaction(ctx, txHash)
 	if cacheErr != nil && !errors.Is(cacheErr, svcerr.ErrTxnNotFound) {
 		return nil, relationaldb.TxSearchUnknown, cacheErr

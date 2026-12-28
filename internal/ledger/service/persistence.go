@@ -400,7 +400,7 @@ func (s *Service) Stop() {
 	<-detachedIngressDone
 	s.openLedgerMu.LockRole(openLedgerShutdown)
 	s.openLedgerMu.Unlock()
-	s.stopNodeStoreSweeper()
+	s.stopSweeper()
 	s.FlushPersists()
 	s.enqueueFailedValidatedTipOnShutdown()
 	s.persistenceWorker.stop()
