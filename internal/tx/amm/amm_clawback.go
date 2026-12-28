@@ -429,6 +429,15 @@ func (a *AMMClawback) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 
 	clawback := func(amount tx.Amount) ter.Result {
 		if amount.IsMPT() {
+			// A direct issuer return still requires the sender's holding when no units move.
+			if amount.IsZero() {
+				id, result := decodeMPTAsset(amountAsset(amount))
+				if result != ter.TesSUCCESS {
+					return result
+				}
+				_, _, result = mptutil.ReadHolding(ctx.View, id, holderID)
+				return result
+			}
 			return sendMPT(ctx.View, holderID, issuerID, amount, true)
 		}
 		return tx.RippleCreditWithNumberContext(ctx.View, holderID, issuerID, amount, ctx.NumberContext())

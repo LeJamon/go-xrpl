@@ -24,6 +24,7 @@ type zeroClawbackCase struct {
 	xrp, returnBoth           bool
 	removeFirst, removeSecond bool
 	cleanup, disableRounding  bool
+	legacy                    bool
 	balance                   uint64
 	result                    ter.Result
 	metaBytes                 int
@@ -47,6 +48,21 @@ func TestAMMClawbackZeroHolding(t *testing.T) {
 	}
 }
 
+func TestAMMClawbackZeroReturn(t *testing.T) {
+	for _, tc := range []zeroClawbackCase{
+		{name: "missing first", xrp: true, removeFirst: true, result: ter.TecNO_AUTH, metaBytes: 151, ledgerHash: "CA3059230A662FAFEB6C9AAFC8B834EF59D9417CD673C523756457D5E62B1851"},
+		{name: "existing first", xrp: true, result: ter.TesSUCCESS, metaBytes: 1150, ledgerHash: "FDB9B51BF1868FA5D0824CD8CCD7A2973DCE1FC2727B91803E6B616910C92185"},
+		{name: "missing second", returnBoth: true, removeSecond: true, result: ter.TecNO_AUTH, metaBytes: 151, ledgerHash: "271EA03597AEC0E446526E92D4F0796846EFD0BA7ECD20EF156A8AF9DEEA947E"},
+		{name: "existing second", returnBoth: true, result: ter.TesSUCCESS, metaBytes: 1174, ledgerHash: "59D738685AF08382075F6B7D02B7774B247FA1137BBAA74E9F7932EAEA5D33AE"},
+		{name: "no second return", removeSecond: true, result: ter.TesSUCCESS, metaBytes: 1174, ledgerHash: "B3FB1BA49D2C9E46F435670A915CAF32A5D1B664786487E378A6643DEFC6CB32"},
+		{name: "reject rounded first", cleanup: true, xrp: true, removeFirst: true, result: ter.TecAMM_FAILED, metaBytes: 151, ledgerHash: "CE39F05892CDE705743AE9DF1775A6D68399BB9C447C132F69584713D70603E3"},
+		{name: "reject rounded second", cleanup: true, returnBoth: true, removeSecond: true, result: ter.TecAMM_FAILED, metaBytes: 151, ledgerHash: "EB00010A3D8451894EBA778C5F345F298BD4F91F25AF367AC9D9E60FDE40EAF8"},
+	} {
+		tc.legacy = true
+		t.Run(tc.name, tc.run)
+	}
+}
+
 func (tc zeroClawbackCase) run(t *testing.T) {
 	cfg := genesis.DefaultConfig()
 	cfg.Fees.ReserveBase = 200_000_000
@@ -54,6 +70,9 @@ func (tc zeroClawbackCase) run(t *testing.T) {
 	cfg.Amendments = amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).Build().EnabledIDs()
 	cfg.Amendments = append(cfg.Amendments, amendment.FeatureMPTokensV2)
 	var disabled []string
+	if tc.legacy {
+		disabled = append(disabled, "fixAMMv1_2")
+	}
 	if !tc.cleanup {
 		disabled = append(disabled, "fixCleanup3_4_0")
 	}
@@ -137,7 +156,7 @@ func (tc zeroClawbackCase) run(t *testing.T) {
 	require.Equal(t, seq+1, env.Seq(issuer))
 	owners := uint32(1) // LP token trust line
 	for i, key := range holdings {
-		present := !removed[i] || tc.result == ter.TesSUCCESS
+		present := !removed[i] || (!tc.legacy && tc.result == ter.TesSUCCESS)
 		jtx.RequireOwnerDirectoryContains(t, env, holder, key.Key, present)
 		require.Equal(t, present, env.LedgerEntryExists(key))
 		if present {
