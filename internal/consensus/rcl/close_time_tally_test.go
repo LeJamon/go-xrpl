@@ -151,7 +151,8 @@ func TestCloseTimeTallyWithoutTxAgreement(t *testing.T) {
 				}
 			}
 			agree, disagree := eng.countAgreement()
-			require.Equal(t, tc.state, eng.checkConsensusState(tc.elapsed, agree, agree+disagree))
+			state, _ := eng.checkConsensusState(tc.elapsed, agree, agree+disagree)
+			require.Equal(t, tc.state, state)
 			eng.phaseEstablish(nil)
 			require.Equal(t, early, eng.state.OurPosition.CloseTime)
 			require.Equal(t, tc.state == consensusStateExpired, eng.mode == consensus.ModeObserving)

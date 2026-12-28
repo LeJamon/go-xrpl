@@ -432,7 +432,7 @@ func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
 	agree, disagree := e.countAgreement()
 	total := agree + disagree
 
-	state := e.checkConsensusState(roundTime, agree, total)
+	state, finished := e.checkConsensusState(roundTime, agree, total)
 
 	if state == consensusStateNo {
 		return
@@ -488,10 +488,6 @@ func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
 			e.acceptLedger(consensus.ResultSuccess)
 		})
 	case consensusStateMovedOn:
-		finished := 0
-		if e.validationTracker != nil && e.prevLedger != nil {
-			finished = e.validationTracker.proposersFinished(e.prevLedger)
-		}
 		slog.Info("consensus moved on, accepting",
 			"t", "consensus",
 			"event", "moved-on",
@@ -581,9 +577,14 @@ func (e *Engine) reproposeCurrentLocked() {
 //  6. else                                                     → No
 //
 // "stalled" requires haveCloseTimeConsensus and every dispute Stalled.
-func (e *Engine) checkConsensusState(roundTime time.Duration, agree, currentProposers int) consensusState {
+func (e *Engine) checkConsensusState(roundTime time.Duration, agree, currentProposers int) (consensusState, int) {
+	// Counting successors also expires stale support, even when agreement wins.
+	finished := 0
+	if e.prevLedger != nil && e.validationTracker != nil {
+		finished = e.validationTracker.proposersFinished(e.prevLedger)
+	}
 	if roundTime <= e.timing.LedgerMinConsensus {
-		return consensusStateNo
+		return consensusStateNo, finished
 	}
 
 	// 3/4 prev-proposers pause: with fewer than 3/4 of last round's proposers
@@ -591,7 +592,7 @@ func (e *Engine) checkConsensusState(roundTime time.Duration, agree, currentProp
 	// Skipped at prevProposers==0 so a 1-node soak can't freeze.
 	if e.prevProposers > 0 && currentProposers < (e.prevProposers*3/4) {
 		if roundTime < (e.prevRoundTime + e.timing.LedgerMinConsensus) {
-			return consensusStateNo
+			return consensusStateNo, finished
 		}
 	}
 
@@ -609,23 +610,22 @@ func (e *Engine) checkConsensusState(roundTime time.Duration, agree, currentProp
 		stalled = e.disputeTracker.allStalled(e.parms, proposing, e.peerUnchangedCounter)
 	}
 	if checkConsensusReached(agree, currentProposers, proposing, e.thresholds.MinConsensusPct, reachedMax, stalled) {
-		return consensusStateYes
+		return consensusStateYes, finished
 	}
 
 	// MovedOn denominator is current-round proposers (not prevProposers):
 	// peers stop proposing for our round as they advance.
 	if e.prevLedger != nil && e.validationTracker != nil {
-		finished := e.validationTracker.proposersFinished(e.prevLedger)
 		if checkConsensusReached(finished, currentProposers, false, e.thresholds.MinConsensusPct, reachedMax, false) {
-			return consensusStateMovedOn
+			return consensusStateMovedOn, finished
 		}
 	}
 
 	if e.timing.LedgerAbandonConsensus > 0 && e.abandonDeadlineExceeded(roundTime) {
-		return consensusStateExpired
+		return consensusStateExpired, finished
 	}
 
-	return consensusStateNo
+	return consensusStateNo, finished
 }
 
 // checkConsensusReached: true when agreeing/total meets minPct. Empty set

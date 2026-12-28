@@ -190,13 +190,43 @@ func checkSuccessorExpiry(t *testing.T, beforePause bool) {
 		require.NotNil(t, tracker.latestValidation(peer))
 		a.now = a.now.Add(time.Second)
 	}
-	require.Zero(t, tracker.proposersFinished(parent))
+	e.timing = consensus.DefaultTiming()
+	e.thresholds = consensus.DefaultThresholds()
+	state, finished := e.checkConsensusState(3*time.Second, 1, 1)
+	require.Equal(t, consensusStateYes, state)
+	require.Zero(t, finished)
 	require.Nil(t, tracker.latestValidation(peer))
 	lagging, offline := e.countLaggardsAndOfflineLocked(parent.Seq(), []consensus.NodeID{peer})
 	require.Zero(t, lagging)
 	require.Equal(t, 1, offline)
 	require.Zero(t, tracker.proposersFinished(parent))
 	require.Equal(t, 1, tracker.proposersValidated(child.ID()))
+}
+
+func TestAgreementExpiresSuccessorBeforeBuild(t *testing.T) {
+	decision := time.Unix(1_800_000_000, 0).UTC()
+	a := newMockAdaptor()
+	a.now = decision.Add(-5 * time.Second)
+	peer := consensus.NodeID{3}
+	a.setTrusted([]consensus.NodeID{a.nodeID, {2}, peer})
+	a.quorum = 3
+	e := startLaggardRound(t, a, decision)
+	vt := e.validationTracker
+	require.True(t, vt.Add(&consensus.Validation{
+		NodeID: peer, LedgerID: consensus.LedgerID{4}, LedgerSeq: 101, Full: true,
+		SignTime: decision.Add(-validationCurrentEarly + time.Second), SeenTime: decision,
+	}))
+	require.False(t, e.shouldPause(2100*time.Millisecond))
+	require.NotNil(t, vt.latestValidation(peer))
+	a.now = decision.Add(time.Second)
+	expiredAtBuild := false
+	a.buildLedgerHook = func() { expiredAtBuild = vt.latestValidation(peer) == nil }
+	e.mu.Lock()
+	e.closeTime.haveConsensus = true
+	e.checkConvergence(nil)
+	e.mu.Unlock()
+	require.True(t, expiredAtBuild)
+	require.Equal(t, uint32(101), a.lastLCL.Seq())
 }
 
 func TestLaggardAfterKeyRotation(t *testing.T) {

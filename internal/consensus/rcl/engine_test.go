@@ -3209,7 +3209,7 @@ func TestConsensus_PrevProposersPause(t *testing.T) {
 
 	// roundTime past MIN_CONSENSUS but well below prevRoundTime + MIN.
 	roundTime := config.Timing.LedgerMinConsensus + 100*time.Millisecond
-	state := engine.checkConsensusState(roundTime, 4, 4)
+	state, _ := engine.checkConsensusState(roundTime, 4, 4)
 	if state != consensusStateNo {
 		t.Fatalf("expected consensusStateNo (3/4 pause), got %v", state)
 	}
@@ -3217,7 +3217,7 @@ func TestConsensus_PrevProposersPause(t *testing.T) {
 	// Once roundTime clears prevRoundTime + MIN_CONSENSUS, the gate
 	// releases and the same tally yields Yes.
 	roundTime = engine.prevRoundTime + config.Timing.LedgerMinConsensus + time.Second
-	state = engine.checkConsensusState(roundTime, 4, 4)
+	state, _ = engine.checkConsensusState(roundTime, 4, 4)
 	if state != consensusStateYes {
 		t.Fatalf("expected consensusStateYes once 3/4 gate clears, got %v", state)
 	}
@@ -3280,7 +3280,7 @@ func TestCheckConsensusState(t *testing.T) {
 
 	t.Run("1 too soon → No", func(t *testing.T) {
 		e := newEngine()
-		got := e.checkConsensusState(e.timing.LedgerMinConsensus, 10, 10)
+		got, _ := e.checkConsensusState(e.timing.LedgerMinConsensus, 10, 10)
 		if got != consensusStateNo {
 			t.Fatalf("got %v, want consensusStateNo", got)
 		}
@@ -3292,7 +3292,7 @@ func TestCheckConsensusState(t *testing.T) {
 		e.prevRoundTime = 5 * time.Second
 		// 4 < 8*3/4=6, and roundTime < prevRoundTime+MinConsensus.
 		roundTime := e.timing.LedgerMinConsensus + 100*time.Millisecond
-		got := e.checkConsensusState(roundTime, 4, 4)
+		got, _ := e.checkConsensusState(roundTime, 4, 4)
 		if got != consensusStateNo {
 			t.Fatalf("got %v, want consensusStateNo (3/4 pause)", got)
 		}
@@ -3301,7 +3301,7 @@ func TestCheckConsensusState(t *testing.T) {
 	t.Run("3 majority agreement → Yes", func(t *testing.T) {
 		e := newEngine()
 		roundTime := e.timing.LedgerMinConsensus + time.Second
-		got := e.checkConsensusState(roundTime, 8, 10)
+		got, _ := e.checkConsensusState(roundTime, 8, 10)
 		if got != consensusStateYes {
 			t.Fatalf("got %v, want consensusStateYes", got)
 		}
@@ -3331,7 +3331,7 @@ func TestCheckConsensusState(t *testing.T) {
 
 		roundTime := e.timing.LedgerMinConsensus + time.Second
 		// agree*100/4 = 25% < 80% → fail Yes; finished=4*100/4=100% → MovedOn.
-		got := e.checkConsensusState(roundTime, 1, 4)
+		got, _ := e.checkConsensusState(roundTime, 1, 4)
 		if got != consensusStateMovedOn {
 			t.Fatalf("got %v, want consensusStateMovedOn", got)
 		}
@@ -3345,7 +3345,7 @@ func TestCheckConsensusState(t *testing.T) {
 		// is 10, max=15s, abandon=120s → clamp gives 50s, then min(50s,
 		// 120s)=50s. Push roundTime well past that.
 		roundTime := 200 * time.Second
-		got := e.checkConsensusState(roundTime, 1, 10)
+		got, _ := e.checkConsensusState(roundTime, 1, 10)
 		if got != consensusStateExpired {
 			t.Fatalf("got %v, want consensusStateExpired", got)
 		}
@@ -3356,7 +3356,7 @@ func TestCheckConsensusState(t *testing.T) {
 		// No validationTracker → MovedOn arm cannot fire.
 		// roundTime past LedgerMinConsensus but well below abandon clamp.
 		roundTime := e.timing.LedgerMinConsensus + time.Second
-		got := e.checkConsensusState(roundTime, 1, 10)
+		got, _ := e.checkConsensusState(roundTime, 1, 10)
 		if got != consensusStateNo {
 			t.Fatalf("got %v, want consensusStateNo (default fallthrough)", got)
 		}
@@ -3372,7 +3372,7 @@ func TestCheckConsensusState(t *testing.T) {
 		e.setMode(consensus.ModeProposing)
 		roundTime := e.timing.LedgerMinConsensus + time.Second
 		// (3+self)/(4+self) = 4/5 = 80% ≥ 80 → Yes.
-		got := e.checkConsensusState(roundTime, 3, 4)
+		got, _ := e.checkConsensusState(roundTime, 3, 4)
 		if got != consensusStateYes {
 			t.Fatalf("got %v, want Yes (4/5=80%% with self)", got)
 		}
@@ -3387,7 +3387,7 @@ func TestCheckConsensusState(t *testing.T) {
 		e.prevProposers = 8
 		e.prevRoundTime = 5 * time.Second
 		roundTime := e.timing.LedgerMinConsensus + 100*time.Millisecond
-		got := e.checkConsensusState(roundTime, 5, 5)
+		got, _ := e.checkConsensusState(roundTime, 5, 5)
 		if got != consensusStateNo {
 			t.Fatalf("got %v, want No (5 < 8*3/4=6 straggler pause, self excluded)", got)
 		}
