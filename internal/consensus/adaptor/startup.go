@@ -897,7 +897,7 @@ func excludeLocalValidator(validators []consensus.NodeID, masterKeys [][33]byte,
 	filteredValidators := make([]consensus.NodeID, 0, n)
 	filteredMasterKeys := make([][33]byte, 0, n)
 	for i := range n {
-		if masterKeys[i] == identity.MasterKey {
+		if masterKeys[i] == identity.MasterKey || masterKeys[i] == identity.SigningKey {
 			continue
 		}
 		filteredValidators = append(filteredValidators, validators[i])
