@@ -682,6 +682,10 @@ func (a *Adaptor) IsUNLBlocked() bool {
 	return a.unlRevoked.Load() || (a.unlBlocked != nil && a.unlBlocked())
 }
 
+func (a *Adaptor) IsUNLExpired() bool {
+	return a.unlExpired != nil && a.unlExpired()
+}
+
 func (a *Adaptor) RefreshUNLState() func() {
 	var afterUnlock func()
 	if a.refreshUNL != nil {

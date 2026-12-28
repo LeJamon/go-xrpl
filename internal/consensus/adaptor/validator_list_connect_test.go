@@ -67,6 +67,11 @@ func TestRouterHandlePeerConnectSendsCachedListsOnlyToInboundPeers(t *testing.T)
 
 func signedConnectList(t *testing.T, fixture tokenFixture, validator [33]byte) ([]byte, []byte) {
 	t.Helper()
+	return signedValidatorList(t, fixture, validator, 1, time.Now().Add(24*time.Hour))
+}
+
+func signedValidatorList(t *testing.T, fixture tokenFixture, validator [33]byte, sequence uint32, expiration time.Time) ([]byte, []byte) {
+	t.Helper()
 	type validatorEntry struct {
 		ValidationPublicKey string `json:"validation_public_key"`
 	}
@@ -75,10 +80,9 @@ func signedConnectList(t *testing.T, fixture tokenFixture, validator [33]byte) (
 		Expiration uint32           `json:"expiration"`
 		Validators []validatorEntry `json:"validators"`
 	}
-	expiration := uint32(time.Now().Add(24*time.Hour).Unix() - protocol.RippleEpochUnix)
 	body, err := json.Marshal(listBody{
-		Sequence:   1,
-		Expiration: expiration,
+		Sequence:   sequence,
+		Expiration: uint32(expiration.Unix() - protocol.RippleEpochUnix),
 		Validators: []validatorEntry{{ValidationPublicKey: hex.EncodeToString(validator[:])}},
 	})
 	require.NoError(t, err)

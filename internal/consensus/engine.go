@@ -535,6 +535,9 @@ type trustOracle interface {
 	// publisher list expired or no listed validator is left to trust.
 	IsUNLBlocked() bool
 
+	// IsUNLExpired reports whether a configured publisher list is missing or expired.
+	IsUNLExpired() bool
+
 	// RefreshUNLState applies publisher changes and manifest revocations before
 	// round decisions. Run any returned callback after releasing the engine lock.
 	RefreshUNLState() func()

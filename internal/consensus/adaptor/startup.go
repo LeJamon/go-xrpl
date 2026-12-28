@@ -545,6 +545,7 @@ func NewFromConfig(
 	}
 	if vlAgg != nil {
 		adaptorCfg.UNLBlocked = vlAgg.IsUNLBlocked
+		adaptorCfg.UNLExpired = vlAgg.IsUNLExpired
 		adaptorCfg.QuorumUnavailable = vlAgg.IsQuorumUnavailable
 		adaptorCfg.RefreshUNL = vlAgg.RefreshTrust
 		// Listed-but-untrusted signers (published below the trust
