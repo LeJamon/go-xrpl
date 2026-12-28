@@ -31,7 +31,7 @@ func TestTrustSetQueuePreclaim(t *testing.T) {
 	}
 	env.Close()
 	set := account.NewAccountSet(authSource.Address)
-	set.SetFlag = new(uint32(account.AccountSetFlagRequireAuth))
+	set.SetFlag = new(account.AccountSetFlagRequireAuth)
 	set.Fee = "10"
 	require.Equal(t, "tesSUCCESS", env.SubmitSignedBinary(set).Code)
 	parent := closedParent(t, env)
