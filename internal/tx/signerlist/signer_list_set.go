@@ -1,7 +1,6 @@
 package signerlist
 
 import (
-	"bytes"
 	"sort"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -111,21 +110,36 @@ func (s *SignerListSet) validateQuorumAndSignerEntries() ter.Result {
 		seen[e.SignerEntry.Account] = true
 	}
 
+	// Report the first error in binary AccountID order without reordering the signed entries.
+	var firstInvalid *SignerEntryData
 	var totalWeight uint64
-	for _, e := range s.SignerEntries {
-		if e.SignerEntry.SignerWeight == 0 {
+	for i := range s.SignerEntries {
+		signer := &s.SignerEntries[i].SignerEntry
+		totalWeight += uint64(signer.SignerWeight)
+		if signer.SignerWeight != 0 && signer.Account != s.Account {
+			continue
+		}
+		if firstInvalid == nil || signerAccountLess(signer.Account, firstInvalid.Account) {
+			firstInvalid = signer
+		}
+	}
+	if firstInvalid != nil {
+		if firstInvalid.SignerWeight == 0 {
 			return ter.TemBAD_WEIGHT
 		}
-		totalWeight += uint64(e.SignerEntry.SignerWeight)
-		if e.SignerEntry.Account == s.Account {
-			return ter.TemBAD_SIGNER
-		}
+		return ter.TemBAD_SIGNER
 	}
 
 	if totalWeight < uint64(s.SignerQuorum) {
 		return ter.TemBAD_QUORUM
 	}
 	return ter.TesSUCCESS
+}
+
+func signerAccountLess(a, b string) bool {
+	left, _ := state.DecodeAccountID(a)
+	right, _ := state.DecodeAccountID(b)
+	return state.CompareAccountIDs(left, right) < 0
 }
 
 func (s *SignerListSet) Flatten() (map[string]any, error) {
@@ -358,12 +372,6 @@ func (s *SignerListSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		return result
 	}
 
-	// Build the signer entries for serialization.
-	// Sort by the decoded 20-byte AccountID, matching rippled's
-	// determineOperation std::sort over SignerEntry (SetSignerList.cpp:66),
-	// whose operator< compares AccountID (SignerEntries.h:67-70). Sorting by
-	// the base58 string instead reorders entries — base58 order does not match
-	// AccountID byte order — diverging the SLE bytes from rippled.
 	sleEntries := make([]state.SignerEntry, len(s.SignerEntries))
 	for i, e := range s.SignerEntries {
 		sleEntries[i] = state.SignerEntry{
@@ -373,9 +381,7 @@ func (s *SignerListSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	}
 	sort.Slice(sleEntries, func(i, j int) bool {
-		a, _ := state.DecodeAccountID(sleEntries[i].Account)
-		b, _ := state.DecodeAccountID(sleEntries[j].Account)
-		return bytes.Compare(a[:], b[:]) < 0
+		return signerAccountLess(sleEntries[i].Account, sleEntries[j].Account)
 	})
 
 	// Add the signer list to the account's directory first so sfOwnerNode
