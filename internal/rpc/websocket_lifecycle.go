@@ -16,7 +16,8 @@ const slowConsumerPolicyReason = "Policy error: client is too slow."
 func (ws *WebSocketServer) attachConnection(wsConn *websocketConnection) bool {
 	ws.bindPathFindRefreshManager(wsConn)
 	wsConn.SetDropLimit(1)
-	wsConn.SetDisconnect(func() { wsConn.closeWithPolicyViolation(slowConsumerPolicyReason) })
+	// The callback runs on the publisher, which must not wait for this socket.
+	wsConn.SetDisconnect(func() { go wsConn.closeWithPolicyViolation(slowConsumerPolicyReason) })
 
 	ws.connectionsMutex.Lock()
 	if ws.closing {
