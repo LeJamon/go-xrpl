@@ -1,13 +1,42 @@
 package trustset
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/engine"
+	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/stretchr/testify/require"
 )
 
 func ptrUint32(v uint32) *uint32 { return &v }
+
+func TestTrustSetLimitAmountJSON(t *testing.T) {
+	var omitted, zero, invalid TrustSet
+	require.NoError(t, json.Unmarshal([]byte(`{}`), &omitted))
+	require.NoError(t, json.Unmarshal([]byte(`{"LimitAmount":"0"}`), &zero))
+	require.Equal(t, tx.NewXRPAmount(0), omitted.GetLimitAmount())
+	require.Nil(t, omitted.LimitAmount)
+	require.Equal(t, new(tx.NewXRPAmount(0)), zero.LimitAmount)
+	require.ErrorContains(t, json.Unmarshal([]byte(`{"LimitAmount":null}`), &invalid), "null Json value")
+}
+
+func TestTrustSetOmittedLimitFlagPrecedence(t *testing.T) {
+	rules := amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).Build()
+	e := engine.NewEngine(nil, tx.EngineConfig{Rules: rules})
+	ts := &TrustSet{BaseTx: *tx.NewBaseTx(tx.TypeTrustSet, "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh")}
+	ts.Fee = "10"
+	ts.SetSequence(1)
+	require.Equal(t, ter.TemBAD_LIMIT, e.Preflight(ts))
+	for flag := uint32(1); flag != 0; flag <<= 1 {
+		if flag&TrustSetFlagMask != 0 {
+			ts.SetFlags(flag)
+			require.Equalf(t, ter.TemINVALID_FLAG, e.Preflight(ts), "flag 0x%08X", flag)
+		}
+	}
+}
 
 // TestTrustSetValidation tests TrustSet transaction validation.
 // These tests are translated from rippled's TrustAndBalance_test.cpp and Freeze_test.cpp

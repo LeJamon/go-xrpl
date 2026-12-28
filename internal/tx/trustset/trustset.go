@@ -1,6 +1,8 @@
 package trustset
 
 import (
+	"encoding/json"
+
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -60,6 +62,26 @@ func NewTrustSet(account string, limitAmount tx.Amount) *TrustSet {
 		BaseTx:      *tx.NewBaseTx(tx.TypeTrustSet, account),
 		LimitAmount: &limitAmount,
 	}
+}
+
+// UnmarshalJSON keeps an omitted limit distinct from an invalid explicit null.
+func (t *TrustSet) UnmarshalJSON(data []byte) error {
+	type alias TrustSet
+	decoded := struct {
+		LimitAmount json.RawMessage `json:"LimitAmount"`
+		*alias
+	}{alias: (*alias)(t)}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if decoded.LimitAmount != nil {
+		limit, err := state.AmountFromJSON(decoded.LimitAmount)
+		if err != nil {
+			return err
+		}
+		t.LimitAmount = &limit
+	}
+	return nil
 }
 
 // GetLimitAmount reads an omitted limit as zero XRP without adding it to the signed fields.
@@ -212,7 +234,7 @@ func (t *TrustSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		"account", t.Account,
 		"currency", limitAmount.Currency,
 		"issuer", limitAmount.Issuer,
-		"value", limitAmount.Value,
+		"value", limitAmount.Value(),
 		"qualityIn", t.QualityIn,
 		"qualityOut", t.QualityOut,
 		"flags", t.GetFlags(),

@@ -36,16 +36,22 @@ func TestSubmitTrustSetLimitAmount(t *testing.T) {
 		want              ter.Result
 	}{
 		{name: "absent", want: ter.TemBAD_LIMIT},
-		{name: "quality", fields: map[string]any{"QualityIn": uint32(1)}, want: ter.TemBAD_LIMIT},
+		{name: "quality in", fields: map[string]any{"QualityIn": uint32(1)}, want: ter.TemBAD_LIMIT},
+		{name: "zero quality out", fields: map[string]any{"QualityOut": uint32(0)}, want: ter.TemBAD_LIMIT},
 		{name: "invalid flag", fields: map[string]any{"Flags": uint32(1)}, want: ter.TemINVALID_FLAG},
 		{name: "no ripple", fields: map[string]any{"Flags": trustset.TrustSetFlagSetNoRipple}, want: ter.TemBAD_LIMIT},
 		{name: "before DeepFreeze", fields: map[string]any{"Flags": trustset.TrustSetFlagSetDeepFreeze}, disableDeepFreeze: true, want: ter.TemINVALID_FLAG},
 		{name: "after DeepFreeze", fields: map[string]any{"Flags": trustset.TrustSetFlagSetDeepFreeze}, want: ter.TemBAD_LIMIT},
+		{name: "clear before DeepFreeze", fields: map[string]any{"Flags": trustset.TrustSetFlagClearDeepFreeze}, disableDeepFreeze: true, want: ter.TemINVALID_FLAG},
+		{name: "clear after DeepFreeze", fields: map[string]any{"Flags": trustset.TrustSetFlagClearDeepFreeze}, want: ter.TemBAD_LIMIT},
 		{name: "native zero", fields: map[string]any{"LimitAmount": "0"}, want: ter.TemBAD_LIMIT},
 		{name: "native one", fields: map[string]any{"LimitAmount": "1"}, want: ter.TemBAD_LIMIT},
 		{name: "negative issued", fields: map[string]any{"LimitAmount": map[string]any{
 			"currency": "USD", "issuer": gateway.Address, "value": "-1",
 		}}, want: ter.TemBAD_LIMIT},
+		{name: "no account issuer", fields: map[string]any{"LimitAmount": map[string]any{
+			"currency": "USD", "issuer": "rrrrrrrrrrrrrrrrrrrrBZbvji", "value": "100",
+		}}, want: ter.TemDST_NEEDED},
 		{name: "issued", fields: map[string]any{"Flags": uint32(0), "LimitAmount": map[string]any{
 			"currency": "USD", "issuer": gateway.Address, "value": "1",
 		}}, want: ter.TesSUCCESS},
