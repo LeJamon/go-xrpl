@@ -30,6 +30,7 @@ func TestValidatedStateBaseLastMajorityLoss(t *testing.T) {
 			db := newTestNodeStore(t, 100_000)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			svc := newFastLoadCheckpointService(t, db, newTestRepositories(t, ctx), true)
+			svc.config.LedgerCacheSize = 1
 			require.NoError(t, svc.Start())
 			t.Cleanup(svc.Stop)
 			svc.StopStateBaseRecertification()
@@ -94,6 +95,12 @@ func TestValidatedStateBaseLastMajorityLoss(t *testing.T) {
 				require.False(t, available)
 				require.Nil(t, release)
 			}
+			loss := parent.Sequence() + 1
+			require.Nil(t, svc.historyComponent.ledgerBySequence(loss))
+			require.False(t, svc.HasCompleteLedger(loss))
+			missing, ok := svc.NewestMissingLedger(loss + 2)
+			require.True(t, ok)
+			require.Equal(t, first-1, missing)
 			_, _, err := svc.PrepareStateRetention(ctx, parent.Sequence(), nil)
 			require.ErrorContains(t, err, "requires resident state")
 			require.False(t, svc.ReplayBlocked())

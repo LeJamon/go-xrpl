@@ -86,8 +86,8 @@ type AccountTxPageOptions struct {
 	Marker    *AccountTxMarker         `json:"marker,omitempty"`
 	Limit     uint32                   `json:"limit"`
 	Delegate  *AccountTxDelegateFilter `json:"delegate,omitempty"`
-	// InclusiveMarker makes an unfiltered cursor name the first unread row.
-	// Delegated pages always resume after their last scanned or emitted row.
+	// InclusiveMarker scans the cursor ledger even when the range has moved.
+	// Plain pages return the cursor row, delegated pages skip it.
 	InclusiveMarker bool `json:"inclusive_marker,omitempty"`
 }
 

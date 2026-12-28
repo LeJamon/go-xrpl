@@ -7,6 +7,18 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 )
 
+// MarkerRange returns the ledgers scanned alongside the cursor ledger.
+// The uint32 wrap at the last ledger affects which rows fit before LIMIT.
+func (o AccountTxPageOptions) MarkerRange(forward bool) LedgerRange {
+	if o.Marker == nil || o.Marker.LedgerSeq == 0 {
+		return LedgerRange{Min: o.MinLedger, Max: o.MaxLedger}
+	}
+	if forward {
+		return LedgerRange{Min: o.Marker.LedgerSeq + 1, Max: o.MaxLedger}
+	}
+	return LedgerRange{Min: o.MinLedger, Max: o.Marker.LedgerSeq - 1}
+}
+
 // BuildAccountTxPage applies account_tx pagination semantics to the bounded
 // rows returned by a relational backend.
 func BuildAccountTxPage(opName string, options AccountTxPageOptions, scanned []TransactionInfo) (*AccountTxResult, error) {
@@ -15,7 +27,7 @@ func BuildAccountTxPage(opName string, options AccountTxPageOptions, scanned []T
 		Limit:       options.Limit,
 	}
 
-	fetchedRows := len(scanned)
+	fetched := scanned
 	if options.Marker != nil && (options.Delegate != nil || options.InclusiveMarker) {
 		markerIndex := -1
 		for index, transaction := range scanned {
@@ -45,7 +57,7 @@ func BuildAccountTxPage(opName string, options AccountTxPageOptions, scanned []T
 		return result, nil
 	}
 
-	result.Transactions = make([]TransactionInfo, 0, min(len(scanned), int(options.Limit)))
+	result.Transactions = make([]TransactionInfo, 0, len(scanned))
 	var lastEmitted *AccountTxMarker
 	for _, transaction := range scanned {
 		matches, err := matchesAccountTxDelegate(transaction.RawTxn, options.Account, *options.Delegate)
@@ -63,8 +75,8 @@ func BuildAccountTxPage(opName string, options AccountTxPageOptions, scanned []T
 		lastEmitted = accountTxMarker(transaction)
 	}
 
-	if result.Marker == nil && uint64(fetchedRows) == uint64(options.Limit)+1 {
-		result.Marker = accountTxMarkerFromRows(scanned)
+	if result.Marker == nil && uint64(len(fetched)) == uint64(options.Limit)+1 {
+		result.Marker = accountTxMarkerFromRows(fetched)
 	}
 	return result, nil
 }

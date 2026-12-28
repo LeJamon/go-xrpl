@@ -96,12 +96,23 @@ func (s *Service) trackValidatedPersistence(seq uint32, hash [32]byte, recoverab
 	token := s.nextCompleteLedgerToken
 	s.completeLedgerTokens[seq] = token
 	s.completeLedgerHashes[seq] = hash
+	s.historyOnlyLedgers.remove(seq)
 	if recoverable && seq >= s.completeLedgerFloor {
 		s.completedLedgers.add(seq)
 	} else {
 		s.completedLedgers.remove(seq)
+		if seq >= s.completeLedgerFloor {
+			s.historyOnlyLedgers.add(seq)
+		}
 	}
 	return token
+}
+
+func (s *Service) removeCoverageLocked(seq uint32) {
+	delete(s.completeLedgerTokens, seq)
+	delete(s.completeLedgerHashes, seq)
+	s.completedLedgers.remove(seq)
+	s.historyOnlyLedgers.remove(seq)
 }
 
 func (s *Service) recordPersistOutcome(seq uint32, success bool) {
@@ -126,10 +137,8 @@ func (s *Service) recordValidatedPersistenceForLedger(seq uint32, token uint64, 
 	if s.completeLedgerTokens[seq] != token {
 		return
 	}
-	delete(s.completeLedgerTokens, seq)
 	if !success || seq < s.completeLedgerFloor {
-		delete(s.completeLedgerHashes, seq)
-		s.completedLedgers.remove(seq)
+		s.removeCoverageLocked(seq)
 		if seq < s.completeLedgerFloor {
 			delete(s.failedValidatedLedgers, seq)
 		} else if l != nil {
@@ -141,7 +150,7 @@ func (s *Service) recordValidatedPersistenceForLedger(seq uint32, token uint64, 
 		}
 		return
 	}
-	// Backfill needs the hash even when recovery still requires live nodes.
+	delete(s.completeLedgerTokens, seq)
 	delete(s.failedValidatedLedgers, seq)
 }
 
@@ -155,41 +164,56 @@ func (s *Service) invalidateCompleteLedger(seq uint32) {
 	delete(s.validatedPersistJobs, seq)
 	s.completeMu.Lock()
 	s.ensureCompleteLedgerStateLocked()
-	delete(s.completeLedgerTokens, seq)
-	delete(s.completeLedgerHashes, seq)
-	s.completedLedgers.remove(seq)
+	s.removeCoverageLocked(seq)
 	delete(s.failedValidatedLedgers, seq)
 	s.completeMu.Unlock()
 	s.persistMu.Unlock()
 	s.invalidatePersistedValidatedTip(seq, seq)
 }
 
-// Eviction cancels completion immediately; the FIFO cleanup follows any
-// in-flight tip write and precedes subsequently queued replacements.
-func (s *Service) invalidateEvictedLedger(seq uint32, hash [32]byte) {
+// A relational write owns its ledger until completion. Evicting a cached
+// tree must not cancel the write or make its transaction rows disappear.
+func (s *Service) evictLedgerWrite(l *ledger.Ledger) {
+	seq, hash := l.Sequence(), l.Hash()
 	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	s.completeMu.Lock()
+	defer s.completeMu.Unlock()
+	trackedHash, tracked := s.completeLedgerHashes[seq]
+	if tracked && trackedHash != hash {
+		return
+	}
+	if failed := s.failedValidatedLedgers[seq]; failed != nil && failed.Hash() == hash {
+		return
+	}
+	_, pending := s.completeLedgerTokens[seq]
+	complete := s.completedLedgers != nil && s.completedLedgers.contains(seq)
+	if !tracked && !complete && !pending {
+		return
+	}
+	if tracked && s.nodeStore != nil && s.shamapFamily != nil &&
+		(s.historyOnlyLedgers.contains(seq) || (complete && (!pending || s.relationalDB != nil))) {
+		return
+	}
+	if tracked && s.relationalDB != nil && seq >= s.completeLedgerFloor {
+		s.completedLedgers.remove(seq)
+		s.historyOnlyLedgers.add(seq)
+		return
+	}
+	// For an undurable eviction, FIFO cleanup follows any in-flight tip
+	// write and precedes subsequently queued replacements.
 	if job := s.validatedPersistJobs[seq]; job != nil && (job.l == nil || job.l.Hash() == hash) {
 		job.canceled.Store(true)
 		delete(s.validatedPersistJobs, seq)
 	}
-	s.completeMu.Lock()
 	s.ensureCompleteLedgerStateLocked()
-	if trackedHash, tracked := s.completeLedgerHashes[seq]; !tracked || trackedHash == hash {
-		delete(s.completeLedgerTokens, seq)
-		delete(s.completeLedgerHashes, seq)
-		s.completedLedgers.remove(seq)
-	}
-	if failed := s.failedValidatedLedgers[seq]; failed != nil && failed.Hash() == hash {
-		delete(s.failedValidatedLedgers, seq)
-	}
-	s.completeMu.Unlock()
+	s.removeCoverageLocked(seq)
 	if s.nodeStore != nil {
 		s.persistQueue = append(s.persistQueue, &persistJob{
 			evictedTip: &evictedLedgerTip{sequence: seq, hash: hash},
 		})
 		s.signalPersistLocked()
 	}
-	s.persistMu.Unlock()
 }
 
 func (s *Service) invalidateCompleteLedgerHash(seq uint32, hash [32]byte) {
@@ -206,9 +230,7 @@ func (s *Service) invalidateCompleteLedgerHash(seq uint32, hash [32]byte) {
 		delete(s.failedValidatedLedgers, seq)
 	}
 	if s.completeLedgerHashes[seq] == hash {
-		delete(s.completeLedgerTokens, seq)
-		delete(s.completeLedgerHashes, seq)
-		s.completedLedgers.remove(seq)
+		s.removeCoverageLocked(seq)
 	}
 	s.completeMu.Unlock()
 	s.persistMu.Unlock()
@@ -244,6 +266,7 @@ func (s *Service) invalidateCompleteLedgerRange(start, end uint32) {
 		}
 	}
 	s.completedLedgers.removeRange(start, end)
+	s.historyOnlyLedgers.removeRange(start, end)
 	s.completeMu.Unlock()
 	s.persistMu.Unlock()
 	s.invalidatePersistedValidatedTip(start, end)
@@ -295,6 +318,7 @@ func (s *Service) clampCompleteLedgers(floor uint32) {
 		}
 	}
 	s.completedLedgers.removeRange(0, oldest-1)
+	s.historyOnlyLedgers.removeRange(0, oldest-1)
 }
 
 func (s *Service) durableCompleteLocked(seq uint32) bool {
@@ -332,7 +356,16 @@ func (s *Service) hasHistoryWriteLocked(l *ledger.Ledger) bool {
 		return false
 	}
 	return (s.completedLedgers != nil && s.completedLedgers.contains(l.Sequence())) ||
-		(l.IsValidated() && l.HasResidentOnlyState())
+		(l.IsValidated() && s.historyOnlyLedgers.contains(l.Sequence()))
+}
+
+func (s *Service) historyHashMismatch(seq uint32, expected [32]byte) bool {
+	s.completeMu.RLock()
+	defer s.completeMu.RUnlock()
+	if hash, tracked := s.completeLedgerHashes[seq]; tracked {
+		return hash != expected
+	}
+	return s.completedLedgers != nil && s.completedLedgers.contains(seq)
 }
 
 // hasDurableCompleteLedger reports whether the ledger's persistence token has
@@ -370,36 +403,16 @@ func (s *Service) HasCompleteLedgerHash(seq uint32, hash [32]byte) bool {
 	return ok && completeHash == hash && s.completedLedgers != nil && s.completedLedgers.contains(seq)
 }
 
-// NewestMissingLedger skips pending or saved resident-only ledgers while
-// their exact validated tree is still held. Rewriting them cannot make
-// them recoverable and would prevent backfill from reaching older gaps.
+// NewestMissingLedger skips pending and saved history so backfill can
+// reach older gaps even when an intervening tree cannot be reloaded.
 func (s *Service) NewestMissingLedger(below uint32) (uint32, bool) {
-	s.historyComponent.mu.RLock()
-	defer s.historyComponent.mu.RUnlock()
-	s.completeMu.RLock()
-	defer s.completeMu.RUnlock()
-	if s.completedLedgers == nil {
-		return 0, false
-	}
-	for {
-		seq, ok := s.completedLedgers.prevMissing(below, 1)
-		if !ok {
-			return 0, false
-		}
-		if !s.hasHistoryWriteLocked(s.ledgerHistory[seq]) {
-			return seq, true
-		}
-		below = seq
-	}
+	history, _ := s.liveLedgerCoverage()
+	return history.prevMissing(below, 1)
 }
 
 func (s *Service) CompleteLedgerBelow(seq uint32) (uint32, bool) {
-	s.completeMu.RLock()
-	defer s.completeMu.RUnlock()
-	if s.completedLedgers == nil {
-		return 0, false
-	}
-	return s.completedLedgers.prevPresent(seq)
+	history, _ := s.liveLedgerCoverage()
+	return history.prevPresent(seq)
 }
 
 // ValidatedPersistFailures reports how many validated-ledger persists have
@@ -410,53 +423,33 @@ func (s *Service) ValidatedPersistFailures() (consecutive, lastFailed uint32) {
 	return s.persistFailures, s.lastFailedPersist
 }
 
-// A resident-only ledger can be served while its exact validated tree is
-// still held, but must never qualify as a cold recovery base.
+// History coverage includes indexed writes even when their trees cannot
+// be loaded. A memory-only service can only serve the exact tree it holds.
 func (s *Service) liveLedgerCoverage() (completeLedgerSet, []uint32) {
 	s.historyComponent.mu.RLock()
+	defer s.historyComponent.mu.RUnlock()
 	s.completeMu.RLock()
+	defer s.completeMu.RUnlock()
 	var live completeLedgerSet
 	if s.completedLedgers != nil {
 		live.ranges = slices.Clone(s.completedLedgers.ranges)
 	}
-	resident := make([]uint32, 0, len(s.residentOnlyHistory))
-	for seq := range s.residentOnlyHistory {
-		if seq >= s.completeLedgerFloor && s.hasHistoryWriteLocked(s.ledgerHistory[seq]) {
-			resident = append(resident, seq)
+	if s.relationalDB != nil || (s.nodeStore != nil && s.shamapFamily != nil) {
+		for _, span := range s.historyOnlyLedgers.ranges {
+			live.addRange(span.start, span.end)
+		}
+	} else if len(s.historyOnlyLedgers.ranges) != 0 {
+		for seq, l := range s.ledgerHistory {
+			if s.historyOnlyLedgers.contains(seq) && s.hasHistoryWriteLocked(l) {
+				live.add(seq)
+			}
 		}
 	}
 	pending := make([]uint32, 0, len(s.completeLedgerTokens))
 	for seq := range s.completeLedgerTokens {
 		pending = append(pending, seq)
 	}
-	s.completeMu.RUnlock()
-	s.historyComponent.mu.RUnlock()
-
-	slices.Sort(resident)
-	for i := 0; i < len(resident); {
-		start := resident[i]
-		i++
-		for i < len(resident) && resident[i]-resident[i-1] == 1 {
-			i++
-		}
-		live.addRange(start, resident[i-1])
-	}
 	return live, pending
-}
-
-func (s *Service) completeLedgerEvictionStatus(seq uint32) (tracked, durable bool) {
-	s.completeMu.RLock()
-	defer s.completeMu.RUnlock()
-	_, hasHash := s.completeLedgerHashes[seq]
-	_, pending := s.completeLedgerTokens[seq]
-	complete := s.completedLedgers != nil && s.completedLedgers.contains(seq)
-	tracked = complete || hasHash || pending
-	durable = s.nodeStore != nil &&
-		s.shamapFamily != nil &&
-		complete &&
-		hasHash &&
-		!pending
-	return tracked, durable
 }
 
 // evictOldHistoryLocked drops ledgerHistory + tx-index entries outside the
@@ -474,18 +467,8 @@ func (s *Service) evictOldHistoryLocked(latestValidatedSeq uint32) {
 		if seq > cutoff {
 			continue
 		}
-		l := s.ledgerHistory[seq]
-		failed := false
-		if l != nil {
-			s.completeMu.RLock()
-			retained := s.failedValidatedLedgers[seq]
-			failed = retained != nil && retained.Hash() == l.Hash()
-			s.completeMu.RUnlock()
-		}
-		if !failed {
-			if tracked, durable := s.completeLedgerEvictionStatus(seq); tracked && !durable && l != nil {
-				s.invalidateEvictedLedger(seq, l.Hash())
-			}
+		if l := s.ledgerHistory[seq]; l != nil {
+			s.evictLedgerWrite(l)
 		}
 		s.deleteHistoryLocked(seq)
 	}
@@ -529,14 +512,6 @@ func (s *historyComponent) putHistoryLocked(l *ledger.Ledger) {
 	}
 	s.ledgerHistory[seq] = l
 	s.ledgerByHash[l.Hash()] = seq
-	if l.HasResidentOnlyState() {
-		if s.residentOnlyHistory == nil {
-			s.residentOnlyHistory = make(map[uint32]struct{})
-		}
-		s.residentOnlyHistory[seq] = struct{}{}
-	} else {
-		delete(s.residentOnlyHistory, seq)
-	}
 }
 
 // deleteHistoryLocked removes seq from ledgerHistory and the by-hash index.
@@ -545,7 +520,6 @@ func (s *historyComponent) deleteHistoryLocked(seq uint32) {
 	if old, ok := s.ledgerHistory[seq]; ok {
 		delete(s.ledgerByHash, old.Hash())
 		delete(s.ledgerHistory, seq)
-		delete(s.residentOnlyHistory, seq)
 	}
 }
 

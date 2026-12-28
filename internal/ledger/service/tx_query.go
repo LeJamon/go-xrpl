@@ -1109,25 +1109,12 @@ func (s *Service) GetAccountTransactionsWithDelegate(ctx context.Context, accoun
 		MinLedger:       relationaldb.LedgerIndex(ledgerMin),
 		MaxLedger:       relationaldb.LedgerIndex(ledgerMax),
 		Marker:          marker,
-		InclusiveMarker: delegate == nil,
+		InclusiveMarker: true,
 		Limit:           limit,
 		Delegate:        delegate,
 	}
-	// Resume on the marker ledger even if the published range has moved.
-	// Only the far endpoint limits the scan. The response retains both bounds.
-	if marker != nil {
-		if marker.LedgerSeq == 0 {
-			return result, nil
-		}
-		if forward {
-			options.MinLedger = marker.LedgerSeq
-			options.MaxLedger = max(options.MaxLedger, marker.LedgerSeq)
-		} else {
-			options.MaxLedger = marker.LedgerSeq
-			options.MinLedger = min(options.MinLedger, marker.LedgerSeq)
-		}
-	} else if ledgerMax == 0 {
-		// All saves are pending. The repository treats zero as unbounded.
+	// Zero is not a ledger. Without a cursor the repository treats zero as unbounded.
+	if (marker != nil && marker.LedgerSeq == 0) || (marker == nil && ledgerMax == 0) {
 		return result, nil
 	}
 

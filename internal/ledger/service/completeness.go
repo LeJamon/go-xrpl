@@ -69,7 +69,7 @@ func (c *completeLedgerSet) remove(seq uint32) {
 }
 
 func (c *completeLedgerSet) removeRange(start, end uint32) {
-	if start > end {
+	if start > end || len(c.ranges) == 0 {
 		return
 	}
 

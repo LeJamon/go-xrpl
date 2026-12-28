@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
@@ -94,6 +96,79 @@ func TestAccountTxStandalonePublication(t *testing.T) {
 	}
 }
 
+func TestAccountTxAfterLastMajorityEviction(t *testing.T) {
+	db, err := sqlitedb.NewRepositoryManager(t.Context(), t.TempDir(), sqlitedb.Settings{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	svc, err := service.New(service.Config{
+		Standalone: true, GenesisConfig: genesis.DefaultConfig(), RelationalDB: db, LedgerCacheSize: 1,
+	})
+	require.NoError(t, err)
+	require.NoError(t, svc.Start())
+	t.Cleanup(svc.Stop)
+
+	env := jtx.NewTestEnv(t)
+	env.SetVerifySignatures(true)
+	master := jtx.MasterAccount()
+	pay := payment.Pay(master, jtx.NewAccount("indexed-history"), 50_000_000).Sequence(1).Build()
+	env.SignWith(pay, master)
+	blob, err := tx.SerializeTransaction(pay)
+	require.NoError(t, err)
+	submitted, err := svc.SubmitTransaction(pay, blob, false)
+	require.NoError(t, err)
+	require.True(t, submitted.Applied)
+	paymentSeq, err := svc.AcceptLedger(t.Context())
+	require.NoError(t, err)
+	svc.FlushPersists()
+
+	id := amendment.FeatureFixBatchV1_2
+	for _, gain := range []bool{true, false} {
+		parent := svc.GetClosedLedger()
+		in := amendmentvote.Inputs{UpcomingSeq: parent.Sequence() + 1, TrustedValidations: 1}
+		if gain {
+			in.Stances = map[[32]byte]amendmentvote.Stance{id: amendmentvote.VoteUp}
+			in.Votes = map[[32]byte]int{id: 1}
+		} else {
+			in.Majority = map[[32]byte]time.Time{id: parent.ParentCloseTime()}
+		}
+		blobs, err := amendmentvote.DoVoting(in)
+		require.NoError(t, err)
+		require.Len(t, blobs, 1)
+		at := parent.CloseTime().Add(10 * time.Second)
+		seq, err := svc.AcceptConsensusResult(t.Context(), parent, blobs, nil, at, true)
+		require.NoError(t, err)
+		svc.SetValidatedLedgerAt(seq, svc.GetClosedLedger().Hash(), at)
+		svc.FlushPersists()
+		require.Equal(t, seq, svc.GetValidatedLedgerIndex())
+	}
+	loss := svc.GetValidatedLedger()
+	require.True(t, loss.HasResidentOnlyState())
+	tip, err := svc.AcceptLedger(t.Context())
+	require.NoError(t, err)
+	svc.FlushPersists()
+	require.Eventually(t, func() bool {
+		return svc.GetServerInfo().PublishedLedgerSeq == tip
+	}, 5*time.Second, time.Millisecond)
+	_, held := svc.GetCachedLedgerByHash(loss.Hash())
+	require.False(t, held)
+	require.False(t, svc.HasCompleteLedgerHash(loss.Sequence(), loss.Hash()))
+
+	ctx := &types.RpcContext{
+		Context: t.Context(), ApiVersion: types.ApiVersion2,
+		Services: types.NewTestServiceGraph(types.NewServiceContainer(rpcadapter.NewLedgerServiceAdapter(svc))),
+	}
+	out := resultToMapData(t, handleSuccess(t, &handlers.AccountTxMethod{}, ctx, map[string]any{
+		"account": master.Address, "binary": true,
+	}))
+	require.EqualValues(t, 2, out["ledger_index_min"])
+	require.EqualValues(t, tip, out["ledger_index_max"])
+	rows := out["transactions"].([]any)
+	require.Len(t, rows, 1)
+	row := rows[0].(map[string]any)
+	require.EqualValues(t, paymentSeq, row["ledger_index"])
+	require.Equal(t, protocol.UpperHex(blob), row["tx_blob"])
+}
+
 func newAccountTxHistory(t *testing.T) (*sqlitedb.RepositoryManager, *accountTxMock) {
 	t.Helper()
 	db, err := sqlitedb.NewRepositoryManager(t.Context(), t.TempDir(), sqlitedb.Settings{})
@@ -159,6 +234,7 @@ func TestAccountTxPageLimits(t *testing.T) {
 		{"admin maximum binary", types.RoleAdmin, true, false, math.MaxUint32, math.MaxUint32, 500},
 		{"guest delegated", types.RoleGuest, false, true, 300, 300, 200},
 		{"admin delegated", types.RoleAdmin, false, true, 300, 300, 300},
+		{"admin delegated large limit", types.RoleAdmin, true, true, math.MaxUint32 - 1, math.MaxUint32 - 1, len(rows)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := &types.RpcContext{
@@ -183,6 +259,10 @@ func TestAccountTxPageLimits(t *testing.T) {
 			}
 			first := page()
 			require.Len(t, first["transactions"], tc.pageSize)
+			if tc.pageSize == len(rows) {
+				require.NotContains(t, first, "marker")
+				return
+			}
 			require.Equal(t, marker, first["marker"])
 			params["marker"] = first["marker"]
 			next := page()["transactions"].([]any)
@@ -278,4 +358,34 @@ func TestAccountTxMarkerWithPendingRange(t *testing.T) {
 			require.Empty(t, page()["transactions"])
 		})
 	}
+
+	t.Run("forward marker at last ledger", func(t *testing.T) {
+		const last = uint32(math.MaxUint32)
+		row := relationaldb.TransactionInfo{
+			Hash: relationaldb.Hash{5}, LedgerSeq: relationaldb.LedgerIndex(last), Status: "V",
+			RawTxn: []byte{1}, TxnMeta: []byte{1},
+		}
+		require.NoError(t, db.Transaction().SaveTransaction(t.Context(), row))
+		require.NoError(t, db.AccountTransaction().SaveAccountTransaction(t.Context(), actor, row))
+		mock.serverInfo.ValidatedRangeMin, mock.serverInfo.ValidatedRangeMax = 509, last
+		marker := map[string]any{"ledger": last, "seq": uint32(0)}
+		params := map[string]any{
+			"account": master.Address, "binary": true, "forward": true, "marker": marker, "limit": 1,
+		}
+		page := func() map[string]any {
+			t.Helper()
+			return handleSuccess(t, &handlers.AccountTxMethod{}, ctx, params).(map[string]any)
+		}
+		// The wrapped range consumes four rows before the cursor is reached.
+		out := page()
+		require.Empty(t, out["transactions"])
+		require.NotContains(t, out, "marker")
+		params["limit"] = 4
+		require.Len(t, page()["transactions"], 1)
+		params["delegate"] = map[string]string{"delegate_filter": "actor"}
+		marker["delegate"] = true
+		out = page()
+		require.Empty(t, out["transactions"])
+		require.Equal(t, marker, out["marker"])
+	})
 }
