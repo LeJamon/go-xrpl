@@ -232,7 +232,6 @@ func (e *EscrowCancel) Apply(ctx *tx.ApplyContext) ter.Result {
 			if !ok {
 				return ter.TefINTERNAL
 			}
-			finalAmount := uint64(mptRaw)
 
 			// Get dest (= owner) balance and ownerCount for the reserve check.
 			ownerBalance, ownerOwnerCount, snapshotResult := ownerReserveSnapshot(ctx, ownerID, ownerIsSelf)
@@ -243,9 +242,9 @@ func (e *EscrowCancel) Apply(ctx *tx.ApplyContext) ter.Result {
 			if result := escrowUnlockMPT(
 				ctx.View,
 				ctx,
+				parityRate,
 				escrowEntry.Account, escrowEntry.Account, // sender == receiver (cancel returns to creator)
-				finalAmount,
-				finalAmount, // cancel applies parityRate: gross == net, no fee to burn
+				uint64(mptRaw),
 				escrowAmount.MPTIssuanceID(),
 				createAsset,
 				ownerBalance,
@@ -256,6 +255,7 @@ func (e *EscrowCancel) Apply(ctx *tx.ApplyContext) ter.Result {
 				// account entry so the returned MPToken's reserve is charged to it.
 				rules.Enabled(amendment.FeatureFixCleanup3_2_0),
 				ctx.Config,
+				ctx.NumberContext(),
 			); result != ter.TesSUCCESS {
 				return result
 			}

@@ -463,34 +463,13 @@ func (e *EscrowFinish) Apply(ctx *tx.ApplyContext) ter.Result {
 				originalAmount = uint64(escrowAmount.IOU().Mantissa())
 			}
 
-			// Compute transfer fee
-			_, finalAmount, feeResult := computeMPTTransferFee(
-				ctx.View,
-				lockedRate,
-				mptHexID,
-				escrowEntry.Account,
-				escrowEntry.DestinationID,
-				originalAmount,
-				ctx.NumberContext(),
-			)
-			if feeResult != ter.TesSUCCESS {
-				return feeResult
-			}
-
-			// fixTokenEscrowV1 clears the gross (originally locked) amount and burns
-			// the fee from supply; before it, only the net amount was accounted.
-			grossAmount := finalAmount
-			if rules.Enabled(amendment.FeatureFixTokenEscrowV1) {
-				grossAmount = originalAmount
-			}
-
 			if result := escrowUnlockMPT(
 				ctx.View,
 				ctx,
+				lockedRate,
 				escrowEntry.Account,
 				escrowEntry.DestinationID,
-				finalAmount,
-				grossAmount,
+				originalAmount,
 				mptHexID,
 				createAsset,
 				destReserveBalance,
@@ -498,6 +477,7 @@ func (e *EscrowFinish) Apply(ctx *tx.ApplyContext) ter.Result {
 				escrowEntry.DestinationID,
 				true, // finish bumps the destination account's OwnerCount
 				ctx.Config,
+				ctx.NumberContext(),
 			); result != ter.TesSUCCESS {
 				return result
 			}

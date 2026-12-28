@@ -563,24 +563,21 @@ func escrowUnlockIOU(
 	return rippleCreditEscrow(ctx, issuerID, receiverID, finalAmt)
 }
 
-// escrowUnlockMPT unlocks MPT tokens during EscrowFinish or EscrowCancel. The
-// caller handles MPToken creation and transfer-fee calculation, passing the net
-// amount delivered to the receiver (finalAmount) and the gross amount that was
-// originally locked (grossAmount).
+// escrowUnlockMPT unlocks MPT tokens during EscrowFinish or EscrowCancel.
 //
 // LockedAmount (on both the issuance and the sender's MPToken) is cleared by the
 // gross amount, the receiver is credited the net amount, and the fee portion
 // (gross - net) is burned from the issuance OutstandingAmount so that supply
 // accounting stays consistent.
 //
-// Without fixTokenEscrowV1 the caller passes grossAmount == finalAmount, so the
-// fee stays permanently locked and no supply is burned (legacy behaviour).
+// Without fixTokenEscrowV1 only the net amount is unlocked, so the fee stays
+// permanently locked and no supply is burned (legacy behaviour).
 func escrowUnlockMPT(
 	view tx.LedgerView,
 	ctx *tx.ApplyContext,
+	lockedRate uint32,
 	senderID, receiverID [20]byte,
-	finalAmount uint64,
-	grossAmount uint64,
+	amount uint64,
 	mptHexID string,
 	createAsset bool,
 	destBalance uint64,
@@ -588,6 +585,7 @@ func escrowUnlockMPT(
 	destID [20]byte,
 	bumpDestOwnerCount bool,
 	config tx.EngineConfig,
+	numberContext state.NumberContext,
 ) ter.Result {
 	issuanceKey, err := mptIssuanceKeyFromHex(mptHexID)
 	if err != nil {
@@ -653,6 +651,15 @@ func escrowUnlockMPT(
 		if !receiverExists {
 			return ter.TecNO_PERMISSION
 		}
+	}
+
+	_, finalAmount, result := computeMPTTransferFee(view, lockedRate, mptHexID, senderID, receiverID, amount, numberContext)
+	if result != ter.TesSUCCESS {
+		return result
+	}
+	grossAmount := finalAmount
+	if config.RequireRules().Enabled(amendment.FeatureFixTokenEscrowV1) {
+		grossAmount = amount
 	}
 
 	// --- rippleUnlockEscrowMPT logic below ---
