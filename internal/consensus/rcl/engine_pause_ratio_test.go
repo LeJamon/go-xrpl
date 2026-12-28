@@ -103,6 +103,7 @@ func TestPauseRatioThresholds(t *testing.T) {
 			e.mu.Unlock()
 			require.Len(t, a.validationsBroadcast, 1)
 
+			var silent *consensus.Validation
 			// Partial validations count for the pause without advancing the validated tip.
 			for i := 2; i <= tc.total; i++ {
 				ledger := a.lastLCL
@@ -112,6 +113,10 @@ func TestPauseRatioThresholds(t *testing.T) {
 				peer := consensus.NodeID{byte(i)}
 				v := makeTrustedValidation(peer, ledger.ID(), ledger.Seq(), a.now)
 				v.Full = i < tc.quorum
+				if tc.phase == 1 && tc.lagging == 3 && i == tc.quorum {
+					silent = v
+					continue
+				}
 				require.True(t, e.validationTracker.Add(v))
 				if v.Full {
 					require.NoError(t, e.OnProposal(&consensus.Proposal{
@@ -122,6 +127,13 @@ func TestPauseRatioThresholds(t *testing.T) {
 			}
 
 			a.now = a.now.Add(elapsed)
+			if silent != nil {
+				lagging, offline := e.countLaggardsAndOfflineLocked(100, a.GetTrustedValidators())
+				require.Equal(t, tc.lagging, lagging)
+				require.Equal(t, 1, offline)
+				require.True(t, e.shouldPause(elapsed))
+				require.True(t, e.validationTracker.Add(silent))
+			}
 			require.Equal(t, tc.phase, int(parent.Seq()-e.validatedSeqLocked()-1)%5)
 			require.Equal(t, tc.quorum-1, e.validationTracker.proposersValidated(parent.ID()))
 			lagging, offline := e.countLaggardsAndOfflineLocked(100, a.GetTrustedValidators())
