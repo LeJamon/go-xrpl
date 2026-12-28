@@ -357,7 +357,9 @@ func TestAgreementExpiresSuccessorBeforeBuild(t *testing.T) {
 	a.now = decision.Add(time.Second)
 	expiredAtBuild := false
 	a.buildLedgerHook = func() { expiredAtBuild = vt.latestValidation(peer) == nil }
+	require.NotNil(t, vt.latestValidation(peer))
 	e.mu.Lock()
+	e.currentRoundTime = e.now().Sub(e.roundStartTime).Truncate(time.Millisecond)
 	e.closeTime.haveConsensus = true
 	e.checkConvergence(nil)
 	e.mu.Unlock()
