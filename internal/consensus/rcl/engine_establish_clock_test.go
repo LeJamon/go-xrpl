@@ -121,6 +121,36 @@ func TestEstablishClockMinimum(t *testing.T) {
 	}
 }
 
+func TestEstablishClockCloseTimeThreshold(t *testing.T) {
+	leading := time.Unix(1_800_000_120, 0).UTC()
+	for _, tc := range []struct {
+		elapsedUS int
+		progress  int
+		want      time.Time
+	}{
+		{2_999_900, 49, leading},
+		{3_000_000, 50, time.Time{}},
+	} {
+		t.Run(fmt.Sprint(tc.elapsedUS), func(t *testing.T) {
+			e, a := startTimedEstablish(t, 4, 6*time.Second)
+			for i, offset := range []time.Duration{0, 0, 2 * time.Minute, 4 * time.Minute} {
+				require.NoError(t, e.OnProposal(&consensus.Proposal{
+					Round: e.state.Round, PreviousLedger: e.prevLedger.ID(),
+					NodeID: consensus.NodeID{byte(i + 2)}, TxSet: e.ourTxSet.ID(),
+					CloseTime: leading.Add(offset), Timestamp: a.now,
+				}, uint64(i+1)))
+			}
+			tickWithClockDelay(e, a, tc.elapsedUS, 250)
+			checkEstablishDecision(t, e, a, false)
+			require.Equal(t, tc.progress, e.lastConvergePercent)
+			require.False(t, e.closeTime.haveConsensus)
+			require.Len(t, a.proposalsBroadcast, 2)
+			require.Equal(t, uint32(1), a.proposalsBroadcast[1].Position)
+			require.Equal(t, tc.want, a.proposalsBroadcast[1].CloseTime)
+		})
+	}
+}
+
 func TestEstablishClockParticipation(t *testing.T) {
 	for _, prev := range []int{5_000_000, 5_000_900} {
 		for _, elapsed := range []int{6_949_999, 6_950_300, 6_951_100} {
