@@ -2,12 +2,50 @@ package rcl
 
 import (
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPauseThresholdsWithOfflineValidator(t *testing.T) {
+	a := newMockAdaptor()
+	a.now = time.Unix(1_800_000_000, 0).UTC()
+	peer, silent := consensus.NodeID{2}, consensus.NodeID{3}
+	a.setTrusted([]consensus.NodeID{a.nodeID, peer, silent})
+	cfg := DefaultConfig()
+	cfg.ManualTick, cfg.Clock = true, a.Now
+	e := NewEngine(a, cfg)
+	require.NoError(t, e.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, e.Stop()) })
+	e.prevLedger = a.lastLCL
+	e.ourLastValidatedSeq = 100
+	require.True(t, e.validationTracker.Add(makeTrustedValidation(a.nodeID, a.lastLCL.ID(), 100, a.now)))
+	require.True(t, e.validationTracker.Add(makeTrustedValidation(peer, consensus.LedgerID{99}, 99, a.now)))
+	lagging, offline := e.countLaggardsAndOfflineLocked(100, a.GetTrustedValidators())
+	require.Equal(t, 1, lagging)
+	require.Equal(t, 1, offline)
+	for _, tc := range []struct {
+		validated byte
+		quorum    int
+		pause     bool
+	}{
+		{99, 2, true},
+		{98, 2, true},
+		{99, math.MaxInt, false},
+		{98, math.MaxInt, true},
+		{95, math.MaxInt, true},
+		{94, math.MaxInt, false},
+	} {
+		id := consensus.LedgerID{tc.validated}
+		a.ledgers[id] = &mockLedger{id: id, seq: uint32(tc.validated)}
+		a.validatedLedgerHashOverride = id
+		a.quorum = tc.quorum
+		require.Equal(t, tc.pause, e.shouldPause(2*time.Second), "validated %d quorum %d", tc.validated, tc.quorum)
+	}
+}
 
 func TestPauseRatioThresholds(t *testing.T) {
 	const elapsed = 2100 * time.Millisecond

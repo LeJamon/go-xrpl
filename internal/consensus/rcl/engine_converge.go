@@ -152,8 +152,8 @@ func (e *Engine) shouldPause(roundTime time.Duration) bool {
 
 	switch phase {
 	case 0:
-		// Pause when laggards+offline exceed quorum slack.
-		if laggards+offline > totalValidators-quorum {
+		// An unavailable quorum exceeds the trusted count, so its unsigned slack wraps.
+		if quorum <= totalValidators && laggards+offline > totalValidators-quorum {
 			return logPauseLocked(e, ahead, laggards, offline, totalValidators, quorum, phase)
 		}
 	case maxPausePhase:
