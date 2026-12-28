@@ -1,14 +1,18 @@
 package escrow_test
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
+	"github.com/LeJamon/go-xrpl/internal/testing/accountset"
 	"github.com/LeJamon/go-xrpl/internal/testing/escrow"
 	"github.com/LeJamon/go-xrpl/internal/testing/metadata"
+	"github.com/LeJamon/go-xrpl/internal/testing/payment"
+	"github.com/LeJamon/go-xrpl/internal/testing/trustset"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	sponsortx "github.com/LeJamon/go-xrpl/internal/tx/sponsor"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -111,4 +115,85 @@ func TestEscrowFinishDestinationIsReserveSponsor(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestIOUEscrowFinishReleasesIssuerReserveSponsoredByDestination(t *testing.T) {
+	for _, cleanup := range []bool{false, true} {
+		for _, submitterRole := range []string{"owner", "destination", "other"} {
+			t.Run(fmt.Sprintf("cleanup=%t/submitter=%s", cleanup, submitterRole), func(t *testing.T) {
+				env := newEscrowReserveEnv(t, escrowReserveRules{sponsor: true, cleanup: cleanup})
+				issuer := jtx.NewAccount("issuer")
+				owner := jtx.NewAccount("owner")
+				destination := jtx.NewAccount("destination")
+				other := jtx.NewAccount("other")
+				fund5000(env, issuer, owner, destination, other)
+				submit := func(transaction tx.Transaction) {
+					t.Helper()
+					jtx.RequireTxSuccess(t, env.Submit(transaction))
+					env.Close()
+				}
+				submit(accountset.AccountSet(issuer).AllowTrustLineLocking().Build())
+				env.Trust(owner, usd(1000, issuer))
+				env.Trust(destination, usd(1000, issuer))
+				submit(payment.PayIssued(issuer, owner, usd(100, issuer)).Build())
+
+				remaining := int32(1)
+				sponsorship := sponsortx.NewSponsorshipSet(destination.Address)
+				sponsorship.Sponsee = issuer.Address
+				sponsorship.RemainingOwnerCountDelta = &remaining
+				submit(sponsorship)
+				line := trustset.TrustSet(issuer, usd(10, destination)).Build()
+				flags := tx.SpfSponsorReserve
+				line.GetCommon().Sponsor = destination.Address
+				line.GetCommon().SponsorFlags = &flags
+				submit(line)
+				submit(payment.PayIssued(destination, issuer, usd(10, destination)).Build())
+				submit(trustset.TrustSet(issuer, usd(0, destination)).Build())
+				require.Equal(t, uint32(1), readAccountRoot(t, env, issuer).SponsoredOwnerCount)
+				require.Equal(t, uint32(1), readAccountRoot(t, env, destination).SponsoringOwnerCount)
+
+				sequence := env.Seq(owner)
+				submit(escrow.EscrowCreate(owner, destination, 0).
+					IOUAmount(usd(100, issuer)).FinishTime(env.Now().Add(time.Second)).Build())
+				destinationOwners := env.OwnerCount(destination)
+
+				submitter := map[string]*jtx.Account{"owner": owner, "destination": destination, "other": other}[submitterRole]
+				result := env.Submit(escrow.EscrowFinish(submitter, owner, sequence).Build())
+				jtx.RequireTxSuccess(t, result)
+				env.Close()
+
+				require.False(t, env.LedgerEntryExists(keylet.Escrow(owner.ID, sequence)))
+				require.Equal(t, usd(90, issuer), *env.IOUBalance(destination, issuer, "USD"))
+				require.Zero(t, readAccountRoot(t, env, issuer).OwnerCount)
+				require.Zero(t, readAccountRoot(t, env, issuer).SponsoredOwnerCount)
+				require.Zero(t, readAccountRoot(t, env, destination).SponsoringOwnerCount)
+				require.Equal(t, destinationOwners, env.OwnerCount(destination))
+				node := metadata.FindNodeByAccount(result.Metadata, destination.Address)
+				require.NotNil(t, node)
+				require.Equal(t, uint32(1), metadata.ToUint32(node.PreviousFields()["SponsoringOwnerCount"]))
+			})
+		}
+	}
+}
+
+func TestIOUEscrowFinishReportsUnchangedDestination(t *testing.T) {
+	env, gw, alice, _ := setupIOUEscrowEnv(t)
+	destination := jtx.NewAccount("destination-carol")
+	fund5000(env, destination)
+	env.Trust(destination, usd(1000, gw))
+	env.Close()
+	sequence := env.Seq(alice)
+	jtx.RequireTxSuccess(t, env.Submit(escrow.EscrowCreate(alice, destination, 0).
+		IOUAmount(usd(100, gw)).FinishTime(env.Now().Add(time.Second)).Build()))
+	env.Close()
+	escrowKey, destinationKey := keylet.Escrow(alice.ID, sequence).Key, keylet.Account(destination.ID).Key
+	require.Negative(t, bytes.Compare(escrowKey[:], destinationKey[:]))
+
+	result := env.Submit(escrow.EscrowFinish(alice, alice, sequence).Build())
+	jtx.RequireTxSuccess(t, result)
+
+	node := metadata.FindNodeByAccount(result.Metadata, destination.Address)
+	require.NotNil(t, node)
+	require.NotEmpty(t, node.FinalFields())
+	require.Empty(t, node.PreviousFields())
 }

@@ -552,6 +552,14 @@ func (e *EscrowFinish) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Write destination account back
 	// Reference: rippled Escrow.cpp doApply() line 1186: ctx_.view().update(sled);
 	if !destIsSelf {
+		if !isXRP {
+			// The unlock can change the sponsor counts of the destination.
+			var result ter.Result
+			destAccount, result = readDestinationForEscrow(ctx.View, escrowEntry.DestinationID)
+			if result != ter.TesSUCCESS {
+				return result
+			}
+		}
 		if result := ctx.UpdateAccountRoot(escrowEntry.DestinationID, destAccount); result != ter.TesSUCCESS {
 			return result
 		}
