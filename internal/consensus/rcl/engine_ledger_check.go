@@ -678,10 +678,10 @@ func (e *Engine) handleWrongLedger(netLedgerID consensus.LedgerID, target consen
 		}
 		return
 	}
+	// A pre-round handoff has no live positions. Round startup replays them once.
+	resetPositions := e.state == nil || e.state.PreRoundTarget == (consensus.LedgerID{})
 	if newLedger != nil && e.preferredSwitchEligibleLocked(netLedgerID, newLedger) &&
-		e.preparePreferredSwitchLocked(netLedgerID, newLedger, true) {
-		// The worker will reset round-scoped proposals and adopt the engine
-		// parent only after the service publication fence succeeds.
+		e.preparePreferredSwitchLocked(netLedgerID, newLedger, resetPositions) {
 		e.leaveConsensusLocked()
 		return
 	}

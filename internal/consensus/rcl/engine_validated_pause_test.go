@@ -285,7 +285,12 @@ func startPreRoundPeerSwitch(t *testing.T) (*Engine, *preRoundRecoveryAdaptor, <
 		mockAdaptor:     base,
 		prepareStarted:  make(chan struct{}),
 		prepareRelease:  make(chan struct{}),
-		preferredNotify: func(l consensus.Ledger) { switched <- l },
+		preferredNotify: func(l consensus.Ledger) {
+			if len(base.proposalsRelayed) != 0 {
+				t.Error("relayed a buffered proposal before notifying the switch")
+			}
+			switched <- l
+		},
 	}}
 	cfg := DefaultConfig()
 	cfg.ManualTick, cfg.Clock = true, a.Now
@@ -325,6 +330,13 @@ func startPreRoundPeerSwitch(t *testing.T) (*Engine, *preRoundRecoveryAdaptor, <
 func TestPreRoundPeerSwitchWaitsForPublication(t *testing.T) {
 	e, a, switched := startPreRoundPeerSwitch(t)
 	target := a.GetValidatedLedgerHash()
+	require.NoError(t, e.OnProposal(&consensus.Proposal{
+		Round:          consensus.RoundID{Seq: 256, ParentHash: target},
+		NodeID:         consensus.NodeID{2},
+		PreviousLedger: target,
+		CloseTime:      a.now,
+		Timestamp:      a.now,
+	}, 2))
 	close(a.prepareRelease)
 	select {
 	case l := <-switched:
@@ -334,6 +346,8 @@ func TestPreRoundPeerSwitchWaitsForPublication(t *testing.T) {
 	}
 	require.Equal(t, target, e.prevLedger.ID())
 	require.Equal(t, consensus.ModeObserving, e.Mode())
+	require.Equal(t, consensus.PhaseEstablish, e.Phase())
+	require.Equal(t, 1, a.retries)
 	require.Equal(t, []onUNLChangeCall{{upcomingSeq: 256, nowTrusted: []consensus.NodeID{{2}}}}, a.onUNLChangeCalls)
 }
 
