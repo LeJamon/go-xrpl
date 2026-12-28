@@ -108,35 +108,28 @@ func (n *NFTokenCancelOffer) RequiredAmendments() [][32]byte {
 	return nil
 }
 
-// Reference: rippled NFTokenCancelOffer.cpp preclaim + doApply
-func (n *NFTokenCancelOffer) Apply(ctx *tx.ApplyContext) ter.Result {
-	ctx.Log.Trace("nftoken cancel offer apply",
-		"account", n.Account,
-		"offerCount", len(n.NFTokenOffers),
-	)
+// Preclaim checks every ID before the transaction's own ticket can disappear.
+func (n *NFTokenCancelOffer) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {
+	accountID, err := state.DecodeAccountID(n.Account)
+	if err != nil {
+		return ter.TemBAD_SRC_ACCOUNT
+	}
 
-	accountID := ctx.AccountID
-
-	// --- Preclaim: verify all offers can be cancelled ---
-	// Reference: rippled NFTokenCancelOffer.cpp preclaim()
 	for _, offerIDHex := range n.NFTokenOffers {
 		offerIDBytes, err := hex.DecodeString(offerIDHex)
 		if err != nil || len(offerIDBytes) != 32 {
+			return ter.TemMALFORMED
+		}
+
+		offerData, err := view.Read(keylet.Child([32]byte(offerIDBytes)))
+		if err != nil {
+			return ter.TefEXCEPTION
+		}
+		if offerData == nil {
+			// An absent offer may already have been consumed.
 			continue
 		}
 
-		var offerKeyBytes [32]byte
-		copy(offerKeyBytes[:], offerIDBytes)
-		offerKey := keylet.Child(offerKeyBytes)
-
-		offerData, err := ctx.View.Read(offerKey)
-		if err != nil || offerData == nil {
-			// Not in ledger — assume consumed. No permission error.
-			continue
-		}
-
-		// If the entry exists but is NOT an NFTokenOffer, return tecNO_PERMISSION.
-		// Reference: rippled preclaim() line 75: if (offer->getType() != ltNFTOKEN_OFFER) return true;
 		entryType, err := state.DecodeType(offerData)
 		if err != nil || entryType != entry.TypeNFTokenOffer {
 			return ter.TecNO_PERMISSION
@@ -147,28 +140,21 @@ func (n *NFTokenCancelOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 			return ter.TecNO_PERMISSION
 		}
 
-		// Anyone can cancel if expired
-		isExpired := tx.HasExpiredField(offer.Expiration, ctx.Config.ParentCloseTime)
-		if isExpired {
+		if tx.HasExpiredField(offer.Expiration, config.ParentCloseTime) ||
+			offer.Owner == accountID || (offer.HasDestination && offer.Destination == accountID) {
 			continue
 		}
-
-		// Owner can always cancel
-		if offer.Owner == accountID {
-			continue
-		}
-
-		// Destination can always cancel
-		if offer.HasDestination && offer.Destination == accountID {
-			continue
-		}
-
-		// No permission to cancel this offer
 		return ter.TecNO_PERMISSION
 	}
+	return ter.TesSUCCESS
+}
 
-	// --- doApply: delete all offers ---
-	// Reference: rippled NFTokenCancelOffer.cpp doApply()
+func (n *NFTokenCancelOffer) Apply(ctx *tx.ApplyContext) ter.Result {
+	ctx.Log.Trace("nftoken cancel offer apply",
+		"account", n.Account,
+		"offerCount", len(n.NFTokenOffers),
+	)
+
 	for _, offerIDHex := range n.NFTokenOffers {
 		offerIDBytes, err := hex.DecodeString(offerIDHex)
 		if err != nil || len(offerIDBytes) != 32 {
@@ -197,7 +183,7 @@ func (n *NFTokenCancelOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 			return ter.TefBAD_LEDGER
 		}
 
-		if offer.Owner == accountID {
+		if offer.Owner == ctx.AccountID {
 			if ctx.Account.OwnerCount > 0 {
 				ctx.Account.OwnerCount--
 			}
