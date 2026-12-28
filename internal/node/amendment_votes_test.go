@@ -33,14 +33,24 @@ func (emptyAmendmentsView) Read(keylet.Keylet) ([]byte, error) {
 	return pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{})
 }
 
-type voteLedger struct{ *adapter.LedgerServiceAdapter }
-
-func (voteLedger) GetClosedLedgerView() (types.LedgerStateView, error) {
-	return emptyAmendmentsView{}, nil
+type voteLedger struct {
+	*adapter.LedgerServiceAdapter
+	closed, validated types.LedgerStateView
 }
 
-func (voteLedger) GetValidatedLedgerView() types.LedgerStateReader {
-	return emptyAmendmentsView{}
+func newVoteLedger(svc *service.Service) *voteLedger {
+	return &voteLedger{adapter.NewLedgerServiceAdapter(svc), emptyAmendmentsView{}, emptyAmendmentsView{}}
+}
+
+func (v *voteLedger) GetClosedLedgerView() (types.LedgerStateView, error) {
+	return v.closed, nil
+}
+
+func (v *voteLedger) GetLedgerViewByShortcut(_ context.Context, shortcut string) (types.LedgerStateView, types.LedgerReader, error) {
+	if shortcut != "validated" {
+		panic("feature queried " + shortcut)
+	}
+	return v.validated, nil, nil
 }
 
 func withVoteLedger(t *testing.T, path string, votes config.AmendmentsConfig, check func(*types.ServiceGraph)) {
@@ -55,7 +65,7 @@ func withVoteLedger(t *testing.T, path string, votes config.AmendmentsConfig, ch
 	require.NoError(t, err)
 	svc, err := service.New(service.Config{Table: table, RelationalDB: repo})
 	require.NoError(t, err)
-	ledger := voteLedger{adapter.NewLedgerServiceAdapter(svc)}
+	ledger := newVoteLedger(svc)
 	check(types.NewTestServiceGraph(types.NewServiceContainer(ledger)))
 }
 
@@ -148,7 +158,7 @@ func TestStoredAmendmentVoteNamesAndEligibility(t *testing.T) {
 	require.NotContains(t, table.Desired(), down)
 	svc, err := service.New(service.Config{Table: table, RelationalDB: repo})
 	require.NoError(t, err)
-	ledger := voteLedger{adapter.NewLedgerServiceAdapter(svc)}
+	ledger := newVoteLedger(svc)
 	services := types.NewTestServiceGraph(types.NewServiceContainer(ledger))
 	rpcCtx := &types.RpcContext{Context: ctx, Services: services, Role: types.RoleAdmin, ApiVersion: types.ApiVersion1}
 	method := &handlers.FeatureMethod{}
@@ -202,7 +212,7 @@ func TestStoredVoteSelectorPrecedence(t *testing.T) {
 				result, rpcErr := (&handlers.FeatureMethod{}).Handle(ctx, json.RawMessage(params))
 				require.Nil(t, rpcErr)
 				require.Contains(t, result, hash)
-				require.True(t, services.Ledger().(voteLedger).Table().IsVetoed(amendment.FeatureDID))
+				require.True(t, services.Ledger().(*voteLedger).Table().IsVetoed(amendment.FeatureDID))
 			})
 			withVoteLedger(t, cfg.DatabasePath, cfg.Amendments, func(services *types.ServiceGraph) {
 				ctx := &types.RpcContext{Context: t.Context(), Services: services, Role: types.RoleAdmin}
@@ -211,10 +221,59 @@ func TestStoredVoteSelectorPrecedence(t *testing.T) {
 				require.Equal(t, map[string]any{
 					"name": name, "supported": true, "enabled": false, "vetoed": true,
 				}, result.(map[string]any)[hash])
-				require.False(t, services.Ledger().(voteLedger).Table().IsVetoed(amendment.FeatureFixBatchV1_2))
+				require.False(t, services.Ledger().(*voteLedger).Table().IsVetoed(amendment.FeatureFixBatchV1_2))
 			})
 		})
 	}
+}
+
+type voteState struct {
+	types.LedgerStateView
+	data []byte
+}
+
+func (v voteState) Read(keylet.Keylet) ([]byte, error) { return v.data, nil }
+
+func TestVoteForRetainedMajority(t *testing.T) {
+	path := t.TempDir()
+	id := [32]byte{0xad, 0x11}
+	hash := protocol.Hash256Hex(id)
+	withVoteLedger(t, path, config.AmendmentsConfig{}, func(services *types.ServiceGraph) {
+		v := services.Ledger().(*voteLedger)
+		ctx := &types.RpcContext{Context: t.Context(), Services: services, Role: types.RoleAdmin}
+		data, err := pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{
+			Majorities: []pseudo.MajorityEntry{{Amendment: id, CloseTime: 123}},
+		})
+		require.NoError(t, err)
+		v.closed = voteState{data: data}
+		method := &handlers.FeatureMethod{}
+		byID := json.RawMessage(fmt.Sprintf(`{"feature":%q,"vetoed":false}`, hash))
+		_, rpcErr := method.Handle(ctx, byID)
+		require.NotNil(t, rpcErr)
+		require.Equal(t, rpcerrors.RpcBAD_FEATURE, rpcErr.Code)
+		require.False(t, v.Table().IsUpVoted(id))
+
+		v.validated, v.closed = v.closed, emptyAmendmentsView{}
+		v.Table().DoValidatedLedger(257, nil, map[[32]byte]uint32{id: 123})
+		result, rpcErr := method.Handle(ctx, json.RawMessage(`{"feature":""}`))
+		require.Nil(t, rpcErr)
+		require.Equal(t, uint32(123), result.(map[string]any)["majority"])
+		v.validated = voteState{data: []byte{0xff}}
+		_, rpcErr = method.Handle(ctx, byID)
+		require.NotNil(t, rpcErr)
+		require.EqualValues(t, 73, rpcErr.Code)
+		require.False(t, v.Table().IsUpVoted(id))
+
+		v.validated = emptyAmendmentsView{}
+		v.Table().DoValidatedLedger(513, nil, nil)
+		result, rpcErr = method.Handle(ctx, json.RawMessage(`{"feature":"","vetoed":false}`))
+		require.Nil(t, rpcErr)
+		require.NotContains(t, result, "majority")
+		require.True(t, v.Table().IsUpVoted(id))
+	})
+	withVoteLedger(t, path, config.AmendmentsConfig{}, func(services *types.ServiceGraph) {
+		require.True(t, services.Ledger().(*voteLedger).Table().IsUpVoted(id))
+	})
 }
 
 type blockingVoteStore struct {
@@ -242,7 +301,7 @@ func TestConcurrentAmendmentVotesPersistInOrder(t *testing.T) {
 		table := amendment.NewTable()
 		svc, err := service.New(service.Config{Table: table, RelationalDB: store})
 		require.NoError(t, err)
-		ledger := voteLedger{adapter.NewLedgerServiceAdapter(svc)}
+		ledger := newVoteLedger(svc)
 		services := types.NewTestServiceGraph(types.NewServiceContainer(ledger))
 		id := amendment.FeatureFixBatchV1_2
 		done := make(chan *rpcerrors.RpcError, 4)
@@ -300,7 +359,7 @@ func TestAmendmentVoteWriteFailure(t *testing.T) {
 	table := amendment.NewTable()
 	svc, err := service.New(service.Config{Table: table, RelationalDB: repo})
 	require.NoError(t, err)
-	services := types.NewServiceContainer(voteLedger{adapter.NewLedgerServiceAdapter(svc)})
+	services := types.NewServiceContainer(newVoteLedger(svc))
 	services.RPCDiagnostics = rpc.NewRPCDiagnostics()
 	server := rpc.NewServer(rpc.ServerOptions{Services: types.NewTestServiceGraph(services), Timeout: rpcDispatchTimeout})
 

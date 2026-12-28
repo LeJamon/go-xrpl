@@ -3,7 +3,9 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/xrpljson"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -41,7 +43,11 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 	}
 
-	enabledSet, majorities := m.getAmendmentState(ctx.Services)
+	enabledSet, majorities, err := m.getAmendmentState(ctx)
+	if err != nil {
+		logRpcError("feature: reading validated amendments failed", err)
+		return nil, rpcerrors.RpcErrorHandlerException()
+	}
 	var tbl *amendment.Table
 	if source, ok := ctx.Services.Ledger().(interface{ Table() *amendment.Table }); ok {
 		tbl = source.Table()
@@ -202,31 +208,26 @@ func resolveFeatureID(feature string, tbl *amendment.Table) ([32]byte, bool) {
 	return parseUint256Hex(feature)
 }
 
-// getAmendmentState reads the Amendments SLE from the closed ledger and returns
-// the set of amendment hashes enabled on-ledger together with the majority map
-// (amendment hash → close time at which it reached majority, XRPL epoch seconds).
-// Both are nil if the ledger is unavailable, meaning the caller should fall back
-// to deriving enabled status from the registry defaults.
-func (m *FeatureMethod) getAmendmentState(services *types.ServiceGraph) (enabled map[[32]byte]bool, majorities map[[32]byte]uint32) {
-	if services == nil || services.Ledger() == nil {
-		return nil, nil
+func (m *FeatureMethod) getAmendmentState(ctx *types.RpcContext) (enabled map[[32]byte]bool, majorities map[[32]byte]uint32, err error) {
+	source, ok := ctx.Services.Ledger().(types.LedgerShortcutSource)
+	if !ok {
+		return nil, nil, nil
 	}
-
-	view, err := services.ClosedLedgerState()
+	view, _, err := source.GetLedgerViewByShortcut(ctx.Context, "validated")
+	if errors.Is(err, svcerr.ErrNoOpenLedger) {
+		return nil, nil, nil
+	}
 	if err != nil || view == nil {
-		return nil, nil
+		return nil, nil, err
 	}
-
 	data, err := view.Read(keylet.Amendments())
 	if err != nil {
-		return nil, nil
+		return nil, nil, err
 	}
-
 	sle, err := pseudo.ParseAmendmentsSLE(data)
-	if err != nil || sle == nil {
-		return nil, nil
+	if err != nil {
+		return nil, nil, err
 	}
-
 	enabled = make(map[[32]byte]bool, len(sle.Amendments))
 	for _, hash := range sle.Amendments {
 		enabled[hash] = true
@@ -235,7 +236,7 @@ func (m *FeatureMethod) getAmendmentState(services *types.ServiceGraph) (enabled
 	for _, mj := range sle.Majorities {
 		majorities[mj.Amendment] = mj.CloseTime
 	}
-	return enabled, majorities
+	return enabled, majorities, nil
 }
 
 type featureVoteState int
@@ -269,23 +270,15 @@ func featureVote(id [32]byte, tbl *amendment.Table) featureVoteState {
 }
 
 // buildFeatureInfo constructs the response map for one amendment table entry.
-// `enabledSet` (nil ⇒ fall back to registry defaults) gives the on-ledger enabled
-// status; `tbl` (nil ⇒ registry defaults)
+// `enabledSet` gives the on-ledger enabled status; `tbl` (nil ⇒ registry defaults)
 // provides operator veto/upvote overrides; when admin and the amendment is not yet
 // enabled, `lastVote` supplies the vote tallies. Field emission mirrors rippled
 // AmendmentTableImpl::injectJson + doFeature: `name` when the table holds one,
 // `enabled`/`supported` always; `vetoed` and `count`/`validations`/`threshold`
 // only for an admin viewing a not-yet-enabled amendment.
 func buildFeatureInfo(id [32]byte, enabledSet map[[32]byte]bool, tbl *amendment.Table, lastVote *amendment.LastVote, isAdmin bool) map[string]any {
-	known := knownFeature(id)
-	supported := known != nil
-
-	var enabled bool
-	if enabledSet != nil {
-		enabled = enabledSet[id]
-	} else {
-		enabled = supported && known.Vote == amendment.VoteDefaultYes
-	}
+	supported := knownFeature(id) != nil
+	enabled := enabledSet[id]
 
 	info := map[string]any{
 		"enabled":   enabled,
