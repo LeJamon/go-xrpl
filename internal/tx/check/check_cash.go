@@ -693,6 +693,13 @@ func (c *CheckCash) applyCashMPTAmount(ctx *tx.ApplyContext, check *state.CheckD
 	maxDebit := int64(min(sendMax, uint64(srcFunds)))
 	maximum := state.NewMPTAmountWithIssuanceID(maxDebit, "", requestedAmount.MPTIssuanceID())
 	maxDelivery, _ := maximum.MulRatio(mptutil.RateOne, rate, false).MPTRaw()
+	if isDeliverMin && maxDelivery == 0 {
+		// A dry path requires a positive target before the source balance limits delivery.
+		target := check.SendMaxAmount.MulRatio(mptutil.RateOne, rate, false)
+		if target.Signum() > 0 {
+			return ter.TecPATH_DRY
+		}
+	}
 	if maxDelivery < 0 || requested > uint64(maxDelivery) {
 		return ter.TecPATH_PARTIAL
 	}
