@@ -1743,8 +1743,11 @@ func (e *Engine) phaseOpen() {
 
 // closeLedger transitions from open to establish phase.
 func (e *Engine) closeLedger() {
-	if holder, ok := e.adaptor.(interface{ RetryHeldTransactions() }); ok {
-		holder.RetryHeldTransactions()
+	// A retry would wait for a transition that the recovery worker ends under e.mu.
+	if _, recovering := e.preferredRecoveryTarget(); !recovering {
+		if holder, ok := e.adaptor.(interface{ RetryHeldTransactions() }); ok {
+			holder.RetryHeldTransactions()
+		}
 	}
 	e.purgePendingTrustLocked()
 	// #422: log when prior proposers + self can't meet quorum (likely stall);
