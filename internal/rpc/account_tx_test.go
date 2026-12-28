@@ -422,6 +422,12 @@ func TestAccountTxUsesIndexedRangeWhileTipSaveIsPending(t *testing.T) {
 
 	mock.serverInfo.ValidatedRangeMin = 0
 	mock.serverInfo.ValidatedRangeMax = 0
+	mock.getAccountTransactionsFn = func(_ context.Context, account string, min, max int64, limit uint32, marker *types.AccountTxMarker, _ bool) (*types.AccountTxResult, error) {
+		require.Zero(t, min)
+		require.Zero(t, max)
+		require.Nil(t, marker)
+		return &types.AccountTxResult{Account: account, Limit: limit, Validated: true}, nil
+	}
 	result, rpcErr = method.Handle(ctx, json.RawMessage(`{"account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","limit":10}`))
 	require.Nil(t, rpcErr)
 	body, err := json.Marshal(result)

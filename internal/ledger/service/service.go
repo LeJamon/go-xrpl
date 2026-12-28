@@ -880,6 +880,8 @@ func (s *Service) Start() (err error) {
 		if selection.ledger.IsValidated() {
 			s.validatedLedger = selection.ledger
 			s.validatedSignTime = selection.ledger.CloseTime()
+			s.publishedLedgerSeq = selection.ledger.Sequence()
+			s.havePublished = true
 		}
 	}
 	s.networkLedgerState = selection.networkState
@@ -2086,7 +2088,7 @@ func (s *Service) MaxPersistedLedgerSeq(ctx context.Context) uint32 {
 	return uint32(*seq)
 }
 
-// AvailableLedgerRange returns the newest live range up to the published ledger.
+// AvailableLedgerRange returns the published ledger and its contiguous live predecessors.
 func (s *Service) AvailableLedgerRange() (min, max uint32, ok bool) {
 	s.mu.RLock()
 	published, havePublished := s.publishedLedgerSeq, s.havePublished

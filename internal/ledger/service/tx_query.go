@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/bits"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -1076,31 +1077,15 @@ func (s *Service) UseTxTables() bool {
 	return s.relationalDB != nil
 }
 
-// GetAccountTransactionsWithDelegate retrieves delegated transaction history
-// for an account.
+// GetAccountTransactionsWithDelegate queries the inclusive range resolved by account_tx.
 func (s *Service) GetAccountTransactionsWithDelegate(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *relationaldb.AccountTxMarker, forward bool, delegate *relationaldb.AccountTxDelegateFilter) (*query.AccountTxResult, error) {
-	return s.getAccountTransactions(ctx, account, ledgerMin, ledgerMax, limit, marker, forward, delegate)
-}
-
-func (s *Service) getAccountTransactions(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *relationaldb.AccountTxMarker, forward bool, delegate *relationaldb.AccountTxDelegateFilter) (*query.AccountTxResult, error) {
-	// Snapshot the validated-seq bound under the lock, then release it before
-	// the DB pages: relationalDB is immutable and the query needs no other
-	// service state, so holding s.mu across the I/O would block consensus close
-	// on a slow page. A slightly-stale validated bound is acceptable here.
-	s.mu.RLock()
-	hasValidated := s.validatedLedger != nil
-	var validatedSeq uint32
-	if hasValidated {
-		validatedSeq = s.validatedLedger.Sequence()
-	}
-	s.mu.RUnlock()
-
-	// If no RelationalDB, return error
 	if s.relationalDB == nil {
 		return nil, svcerr.ErrTxHistoryUnavailable
 	}
+	if ledgerMin < 0 || ledgerMax < ledgerMin || ledgerMax > math.MaxUint32 {
+		return nil, fmt.Errorf("account_tx: invalid resolved ledger range %d-%d", ledgerMin, ledgerMax)
+	}
 
-	// Decode account address
 	_, accountIDBytes, err := addresscodec.DecodeClassicAddressToAccountID(account)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", svcerr.ErrAccountMalformed, err)
@@ -1108,40 +1093,42 @@ func (s *Service) getAccountTransactions(ctx context.Context, account string, le
 	var accountID relationaldb.AccountID
 	copy(accountID[:], accountIDBytes)
 
-	// Set defaults
 	if limit == 0 {
 		limit = 200
 	}
 
-	// Determine ledger range.
-	// When ledgerMin <= 0, use 1 (earliest possible ledger).
-	// When ledgerMax <= 0, use the validated ledger sequence.
-	minLedger := relationaldb.LedgerIndex(1)
-	if ledgerMin > 0 {
-		minLedger = relationaldb.LedgerIndex(ledgerMin)
-	}
-
-	var maxLedger relationaldb.LedgerIndex
-	if ledgerMax > 0 {
-		maxLedger = relationaldb.LedgerIndex(ledgerMax)
-	} else if hasValidated {
-		maxLedger = relationaldb.LedgerIndex(validatedSeq)
-	} else {
-		maxLedger = relationaldb.LedgerIndex(0xFFFFFFFF)
-	}
-
-	// Clamp max to validated ledger
-	if hasValidated && maxLedger > relationaldb.LedgerIndex(validatedSeq) {
-		maxLedger = relationaldb.LedgerIndex(validatedSeq)
-	}
-
-	options := relationaldb.AccountTxPageOptions{
-		Account:   accountID,
-		MinLedger: minLedger,
-		MaxLedger: maxLedger,
-		Marker:    marker,
+	result := &query.AccountTxResult{
+		Account:   account,
+		LedgerMin: uint32(ledgerMin),
+		LedgerMax: uint32(ledgerMax),
 		Limit:     limit,
-		Delegate:  delegate,
+		Validated: true,
+	}
+	options := relationaldb.AccountTxPageOptions{
+		Account:         accountID,
+		MinLedger:       relationaldb.LedgerIndex(ledgerMin),
+		MaxLedger:       relationaldb.LedgerIndex(ledgerMax),
+		Marker:          marker,
+		InclusiveMarker: delegate == nil,
+		Limit:           limit,
+		Delegate:        delegate,
+	}
+	// Resume on the marker ledger even if the published range has moved.
+	// Only the far endpoint limits the scan. The response retains both bounds.
+	if marker != nil {
+		if marker.LedgerSeq == 0 {
+			return result, nil
+		}
+		if forward {
+			options.MinLedger = marker.LedgerSeq
+			options.MaxLedger = max(options.MaxLedger, marker.LedgerSeq)
+		} else {
+			options.MaxLedger = marker.LedgerSeq
+			options.MinLedger = min(options.MinLedger, marker.LedgerSeq)
+		}
+	} else if ledgerMax == 0 {
+		// All saves are pending. The repository treats zero as unbounded.
+		return result, nil
 	}
 
 	var txResult *relationaldb.AccountTxResult
@@ -1154,17 +1141,8 @@ func (s *Service) getAccountTransactions(ctx context.Context, account string, le
 		return nil, err
 	}
 
-	// Convert to result
-	result := &query.AccountTxResult{
-		Account:      account,
-		LedgerMin:    uint32(txResult.LedgerRange.Min),
-		LedgerMax:    uint32(txResult.LedgerRange.Max),
-		Limit:        txResult.Limit,
-		Marker:       txResult.Marker,
-		Transactions: make([]query.AccountTransaction, 0, len(txResult.Transactions)),
-		Validated:    true,
-	}
-
+	result.Marker = txResult.Marker
+	result.Transactions = make([]query.AccountTransaction, 0, len(txResult.Transactions))
 	for _, txInfo := range txResult.Transactions {
 		result.Transactions = append(result.Transactions, query.AccountTransaction{
 			Hash:        [32]byte(txInfo.Hash),

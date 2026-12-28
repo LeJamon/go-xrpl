@@ -62,6 +62,47 @@ func TestValidatedLedgerRangeExcludesPendingTipUntilPersistenceCompletes(t *test
 	require.Equal(t, uint32(100), info.ValidatedRangeMax)
 }
 
+func TestPublishedRangeAfterFailedSave(t *testing.T) {
+	const published = 513
+	for _, tc := range []struct {
+		name        string
+		previous    uint32
+		wantMin     uint32
+		wantHistory string
+	}{
+		{"empty", 0, published, "empty"},
+		{"gap", 511, published, "511"},
+		{"contiguous", 512, 512, "512"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, err := New(DefaultConfig())
+			require.NoError(t, err)
+			svc.havePublished = true
+			svc.publishedLedgerSeq = published
+			if tc.previous != 0 {
+				seedCompleteLedgers(t, svc, tc.previous, tc.previous)
+			}
+			token := svc.beginValidatedPersistence(published, [32]byte{1})
+			if tc.previous != published-1 {
+				info := svc.GetServerInfo()
+				require.True(t, info.HaveValidatedRange)
+				require.Zero(t, info.ValidatedRangeMin)
+				require.Zero(t, info.ValidatedRangeMax)
+			}
+			svc.recordValidatedPersistence(published, token, false)
+			first, last, ok := svc.AvailableLedgerRange()
+			require.True(t, ok)
+			require.Equal(t, tc.wantMin, first)
+			require.EqualValues(t, published, last)
+			info := svc.GetServerInfo()
+			require.Equal(t, tc.wantHistory, info.CompleteLedgers)
+			require.True(t, info.HaveValidatedRange)
+			require.Equal(t, first, info.ValidatedRangeMin)
+			require.Equal(t, last, info.ValidatedRangeMax)
+		})
+	}
+}
+
 func TestValidatedLedgerRangeTracksSetValidatedLedgerPersistence(t *testing.T) {
 	base := newTestNodeStore(t, 100)
 	t.Cleanup(func() { require.NoError(t, base.Close()) })

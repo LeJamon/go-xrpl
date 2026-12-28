@@ -108,10 +108,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	setLoadMedium(ctx)
 	var result *types.AccountTxResult
 	var err error
-	if ledgerIndexMin == 0 && ledgerIndexMax == 0 {
-		// All saves are pending. The storage API treats zero bounds as unbounded.
-		result = &types.AccountTxResult{Account: account, Limit: limit, Validated: true}
-	} else if delegate == nil {
+	if delegate == nil {
 		result, err = ledgerService.GetAccountTransactions(
 			ctx.Context,
 			account,

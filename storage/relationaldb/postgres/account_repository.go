@@ -90,13 +90,11 @@ func (r *accountTransactionRepository) queryAccountTxsPage(ctx context.Context, 
 		query += fmt.Sprintf(" AND at.ledger_seq <= $%d", len(args))
 	}
 
-	// Marker-based pagination: for ASC pages resume after the marker (>),
-	// for DESC pages resume before it (<).
 	if options.Marker != nil {
 		args = append(args, options.Marker.LedgerSeq, options.Marker.TxnSeq)
 		seqArg, txnArg := len(args)-1, len(args)
 		sequenceCmp := markerCmp
-		if options.Delegate != nil {
+		if options.Delegate != nil || options.InclusiveMarker {
 			sequenceCmp += "="
 		}
 		query += fmt.Sprintf(" AND (at.ledger_seq %s $%d OR (at.ledger_seq = $%d AND at.txn_seq %s $%d))",

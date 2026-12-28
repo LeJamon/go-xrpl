@@ -15,21 +15,8 @@ func BuildAccountTxPage(opName string, options AccountTxPageOptions, scanned []T
 		Limit:       options.Limit,
 	}
 
-	if options.Delegate == nil {
-		result.Transactions = scanned
-		if uint64(len(scanned)) > uint64(options.Limit) {
-			result.Transactions = scanned[:options.Limit]
-			if len(result.Transactions) > 0 {
-				last := result.Transactions[len(result.Transactions)-1]
-				result.Marker = accountTxMarker(last)
-			}
-		}
-		return result, nil
-	}
-
 	fetchedRows := len(scanned)
-	lastScanned := accountTxMarkerFromRows(scanned)
-	if options.Marker != nil {
+	if options.Marker != nil && (options.Delegate != nil || options.InclusiveMarker) {
 		markerIndex := -1
 		for index, transaction := range scanned {
 			if transaction.LedgerSeq == options.Marker.LedgerSeq && transaction.TxnSeq == options.Marker.TxnSeq {
@@ -40,7 +27,22 @@ func BuildAccountTxPage(opName string, options AccountTxPageOptions, scanned []T
 		if markerIndex < 0 {
 			return result, nil
 		}
-		scanned = scanned[markerIndex+1:]
+		if options.Delegate != nil {
+			markerIndex++
+		}
+		scanned = scanned[markerIndex:]
+	}
+	if options.Delegate == nil {
+		result.Transactions = scanned
+		if uint64(len(scanned)) > uint64(options.Limit) {
+			result.Transactions = scanned[:options.Limit]
+			if options.InclusiveMarker {
+				result.Marker = accountTxMarker(scanned[options.Limit])
+			} else {
+				result.Marker = accountTxMarkerFromRows(result.Transactions)
+			}
+		}
+		return result, nil
 	}
 
 	result.Transactions = make([]TransactionInfo, 0, min(len(scanned), int(options.Limit)))
@@ -62,7 +64,7 @@ func BuildAccountTxPage(opName string, options AccountTxPageOptions, scanned []T
 	}
 
 	if result.Marker == nil && uint64(fetchedRows) == uint64(options.Limit)+1 {
-		result.Marker = lastScanned
+		result.Marker = accountTxMarkerFromRows(scanned)
 	}
 	return result, nil
 }

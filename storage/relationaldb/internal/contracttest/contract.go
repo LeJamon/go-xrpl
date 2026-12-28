@@ -611,6 +611,22 @@ func runAccountTransactionRepository(t *testing.T, factory Factory) {
 		t.Fatalf("last newest page marker = %+v, want nil", newest.Marker)
 	}
 
+	inclusive := options
+	inclusive.Marker = nil
+	inclusive.InclusiveMarker = true
+	first, err := repository.GetOldestAccountTxsPage(ctx, inclusive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAccountPage(t, first, inclusive, values[0], values[1])
+	assertMarker(t, first.Marker, 11, 1)
+	inclusive.Marker = first.Marker
+	second, err := repository.GetOldestAccountTxsPage(ctx, inclusive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAccountPage(t, second, inclusive, values[2], values[3])
+
 	boundedOptions := relationaldb.AccountTxPageOptions{
 		Account:   account,
 		MinLedger: 11,

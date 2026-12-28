@@ -61,7 +61,7 @@ func TestResidentHistoryCoverageEndsOnInvalidationOrEviction(t *testing.T) {
 		first, last, ok := svc.AvailableLedgerRange()
 		require.True(t, ok)
 		require.EqualValues(t, seq-1, first)
-		require.Equal(t, liveMax, last)
+		require.EqualValues(t, seq, last)
 		info := svc.GetServerInfo()
 		want := ledgerRange{start: seq - 1, end: liveMax}
 		require.Equal(t, want.String(), info.CompleteLedgers)
@@ -72,18 +72,18 @@ func TestResidentHistoryCoverageEndsOnInvalidationOrEviction(t *testing.T) {
 	other := [32]byte{2}
 	token := svc.trackValidatedPersistence(seq, other, false)
 	svc.recordValidatedPersistence(seq, token, true)
-	checkCoverage(seq, seq-1, seq-1)
+	checkCoverage(seq, seq-1, seq)
 	token = svc.trackValidatedPersistence(seq, hash, false)
 	checkCoverage(seq-2, seq, seq-1)
 	svc.recordValidatedPersistenceForLedger(seq, token, false, l)
-	checkCoverage(seq, seq-1, seq-1)
+	checkCoverage(seq, seq-1, seq)
 	token = svc.trackValidatedPersistence(seq, hash, false)
 	checkCoverage(seq-2, seq, seq-1)
 	svc.recordValidatedPersistence(seq, token, true)
 	svc.invalidateCompleteLedgerHash(seq, other)
 	checkCoverage(seq-2, seq, seq)
 	svc.invalidateCompleteLedgerHash(seq, hash)
-	checkCoverage(seq, seq-1, seq-1)
+	checkCoverage(seq, seq-1, seq)
 
 	token = svc.trackValidatedPersistence(seq, hash, false)
 	svc.recordValidatedPersistence(seq, token, true)
@@ -93,5 +93,5 @@ func TestResidentHistoryCoverageEndsOnInvalidationOrEviction(t *testing.T) {
 	svc.evictOldHistoryLocked(seq + 1)
 	svc.historyComponent.mu.Unlock()
 	svc.mu.Unlock()
-	checkCoverage(seq, seq-1, seq-1)
+	checkCoverage(seq, seq-1, seq)
 }

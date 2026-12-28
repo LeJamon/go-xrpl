@@ -56,7 +56,7 @@ func (r *accountTransactionRepository) queryAccountTxsPage(ctx context.Context, 
 
 	if options.Marker != nil {
 		sequenceCmp := markerCmp
-		if options.Delegate != nil {
+		if options.Delegate != nil || options.InclusiveMarker {
 			sequenceCmp += "="
 		}
 		query += " AND (at.ledger_seq " + markerCmp + " ? OR (at.ledger_seq = ? AND at.txn_seq " + sequenceCmp + " ?))"
