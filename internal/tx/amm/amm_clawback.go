@@ -375,12 +375,12 @@ func (a *AMMClawback) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 	// Credit both assets before clawing them back: the intermediate IOU
 	// balance can round or overflow even when the net transfer is zero.
 	options := clawbackWithdrawalOptions(issuerID)
-	if !withdrawAmount1.IsZero() {
+	if a.Asset.IsMPT() || !withdrawAmount1.IsZero() {
 		if result := withdrawAssetToAccount(ctx, holderID, ammAccountID, a.Asset, withdrawAmount1, options); result != ter.TesSUCCESS {
 			return result
 		}
 	}
-	if !withdrawAmount2.IsZero() {
+	if a.Asset2.IsMPT() || !withdrawAmount2.IsZero() {
 		if isXRPAsset(a.Asset2) {
 			drops := uint64(withdrawAmount2.Drops())
 			ammAccount.Balance -= drops
