@@ -186,6 +186,7 @@ func (e *Engine) timerEntry() {
 		slowStages = e.finishHeartbeatStage(slowStages, stage)
 	}
 
+	e.onHold = false
 	// Once a trusted quorum is ahead, closing unsupported observer ledgers is
 	// not recovery. It changes the replay parent and can keep us on a private
 	// branch forever. Keep steering/acquisition above alive, but let replay
@@ -194,9 +195,7 @@ func (e *Engine) timerEntry() {
 		e.adaptor.GetOperatingMode() != consensus.OpModeFull && e.prevLedger != nil {
 		network := frontier.NetworkValidatedLedgerSeq()
 		if network > e.prevLedger.Seq() && network-e.prevLedger.Seq() > 1 {
-			if e.state != nil {
-				e.state.OnHold = true
-			}
+			e.onHold = true
 			return
 		}
 	}

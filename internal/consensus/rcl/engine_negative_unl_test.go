@@ -137,51 +137,118 @@ func TestEngine_NegativeUNLFollowsRoundStart(t *testing.T) {
 }
 
 func TestEngine_FollowerNegativeUNLWhileRoundsAreOnHold(t *testing.T) {
-	const startSeq, lastHeldSeq, ticks = 100, 110, 60
-	onCaughtUp := consensus.NodeID{0xC0}
-	a := &negativeUNLAdaptor{
-		mockAdaptor: newMockAdaptor(),
-		bySeq:       map[uint32][]consensus.NodeID{startSeq: {{0xA0}}},
-		network:     lastHeldSeq + 5,
-	}
-	for seq := range uint32(ticks) {
-		a.bySeq[lastHeldSeq+1+seq] = []consensus.NodeID{onCaughtUp}
-	}
-	a.validator = false
-	a.SetOperatingMode(consensus.OpModeTracking)
+	const startSeq, firstHeldSeq, lastHeldSeq, ticks = 100, 105, 110, 60
+	onStart, onFirst, onLast, onCaughtUp := consensus.NodeID{0xA0}, consensus.NodeID{0xA5}, consensus.NodeID{0xAA}, consensus.NodeID{0xC0}
 
-	config := DefaultConfig()
-	config.ManualTick = true
-	config.Clock = a.Now
-	e := NewEngine(a, config)
-	require.NoError(t, e.Start(t.Context()))
-	t.Cleanup(func() { require.NoError(t, e.Stop()) })
-	require.NoError(t, e.StartRound(consensus.RoundID{Seq: startSeq + 1, ParentHash: consensus.LedgerID{1}}, false))
-	tick := func() {
-		a.mu.Lock()
-		a.now = a.now.Add(time.Second)
-		a.mu.Unlock()
-		e.TimerEntry()
+	type follower struct {
+		tick     func()
+		network  func(seq uint32)
+		switchTo func(seq uint32)
+		start    func(seq uint32)
 	}
+	tests := []struct {
+		name string
+		run  func(f follower)
+		want consensus.NodeID
+	}{
+		{
+			name: "switch out of a round on hold",
+			run: func(f follower) {
+				f.tick()
+				f.switchTo(firstHeldSeq)
+			},
+			want: onFirst,
+		},
+		{
+			name: "two switches between ticks",
+			run: func(f follower) {
+				f.tick()
+				f.switchTo(firstHeldSeq)
+				f.switchTo(lastHeldSeq)
+			},
+			want: onLast,
+		},
+		{
+			name: "switch during a resumed round",
+			run: func(f follower) {
+				f.tick()
+				f.network(startSeq + 1)
+				f.tick()
+				f.switchTo(firstHeldSeq)
+			},
+			want: onStart,
+		},
+		{
+			name: "switch during a round started after the hold",
+			run: func(f follower) {
+				f.tick()
+				f.start(startSeq + 1)
+				f.switchTo(firstHeldSeq)
+			},
+			want: onStart,
+		},
+		{
+			name: "round ended after catching up",
+			run: func(f follower) {
+				f.tick()
+				f.switchTo(firstHeldSeq)
+				f.tick()
+				f.switchTo(lastHeldSeq)
+				f.network(lastHeldSeq + 1)
+				for range ticks {
+					f.tick()
+				}
+			},
+			want: onCaughtUp,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &negativeUNLAdaptor{mockAdaptor: newMockAdaptor(), network: lastHeldSeq + 5, bySeq: map[uint32][]consensus.NodeID{
+				startSeq:     {onStart},
+				firstHeldSeq: {onFirst},
+				lastHeldSeq:  {onLast},
+			}}
+			for seq := range uint32(ticks) {
+				a.bySeq[lastHeldSeq+1+seq] = []consensus.NodeID{onCaughtUp}
+			}
+			a.validator = false
+			a.SetOperatingMode(consensus.OpModeTracking)
 
-	for _, seq := range []uint32{lastHeldSeq - 5, lastHeldSeq} {
-		tick()
-		disabled := consensus.NodeID{byte(seq)}
-		a.bySeq[seq] = []consensus.NodeID{disabled}
-		held := chainLedger(seq, byte(seq), byte(seq-1))
-		a.ledgers[held.ID()] = held
-		a.validatedLedgerHashOverride = held.ID()
-		result, err := e.TrySwitchToLedger(held.ID())
-		require.NoError(t, err)
-		require.Equal(t, consensus.LedgerSwitchAccepted, result)
-		require.Equal(t, []consensus.NodeID{disabled}, a.GetNegativeUNL())
-		require.Equal(t, map[consensus.NodeID]bool{disabled: true}, e.validationTracker.negUNL)
-	}
+			config := DefaultConfig()
+			config.ManualTick = true
+			config.Clock = a.Now
+			e := NewEngine(a, config)
+			require.NoError(t, e.Start(t.Context()))
+			t.Cleanup(func() { require.NoError(t, e.Stop()) })
+			f := follower{
+				tick: func() {
+					a.mu.Lock()
+					a.now = a.now.Add(time.Second)
+					a.mu.Unlock()
+					e.TimerEntry()
+				},
+				network: func(seq uint32) { a.network = seq },
+				switchTo: func(seq uint32) {
+					t.Helper()
+					target := chainLedger(seq, byte(seq), byte(seq-1))
+					a.ledgers[target.ID()] = target
+					a.validatedLedgerHashOverride = target.ID()
+					result, err := e.TrySwitchToLedger(target.ID())
+					require.NoError(t, err)
+					require.Equal(t, consensus.LedgerSwitchAccepted, result)
+				},
+				start: func(seq uint32) {
+					t.Helper()
+					require.NoError(t, e.StartRound(consensus.RoundID{Seq: seq, ParentHash: consensus.LedgerID{1}}, false))
+				},
+			}
+			f.start(startSeq + 1)
 
-	a.network = lastHeldSeq + 1
-	for range ticks {
-		tick()
+			tc.run(f)
+
+			require.Equal(t, []consensus.NodeID{tc.want}, a.GetNegativeUNL())
+			require.Equal(t, map[consensus.NodeID]bool{tc.want: true}, e.validationTracker.negUNL)
+		})
 	}
-	require.Equal(t, []consensus.NodeID{onCaughtUp}, a.GetNegativeUNL())
-	require.Equal(t, map[consensus.NodeID]bool{onCaughtUp: true}, e.validationTracker.negUNL)
 }

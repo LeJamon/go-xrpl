@@ -28,7 +28,6 @@ type roundState struct {
 	StartTime      time.Time
 	PhaseStart     time.Time
 	HaveCorrectLCL bool
-	OnHold         bool // timerEntry stopped the round behind the network
 }
 
 // Engine implements the RCL consensus algorithm.
@@ -177,6 +176,8 @@ type Engine struct {
 	roundGeneration uint64
 
 	firstRound bool
+	// onHold is set while timerEntry stops the round behind the network.
+	onHold bool
 
 	// lastConvergePercent retains convergePercent() from the last
 	// phaseEstablish tick (reset at round start) so consensus_info reports a
@@ -1028,8 +1029,9 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		e.firstRound = false
 	}
 
+	e.onHold = e.onHold && recovering
 	// A switch in the middle of a running round keeps its negative UNL; a round on hold never ends.
-	midRound := recovering && e.phase != consensus.PhaseAccepted && !e.state.OnHold
+	midRound := recovering && e.phase != consensus.PhaseAccepted && !e.onHold
 	if !midRound && e.setNegativeUNL(e.prevLedger) {
 		e.refreshValidationConfigDeferredLocked()
 	}
