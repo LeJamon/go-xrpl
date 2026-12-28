@@ -45,7 +45,18 @@ func TestReplaceMinimalAmendments(t *testing.T) {
 	token := sm.PrepareCleanResidencyRelease()
 	require.NotNil(t, token)
 	require.NoError(t, sm.StoreDirty(store))
+	replacements := []Family{nil, newMemoryFamily()}
+	snapshots := make([]*SHAMap, 0, len(replacements))
+	for _, replacement := range replacements {
+		fork, err := sm.SnapshotMutable()
+		require.NoError(t, err)
+		fork.SetFamily(replacement)
+		snapshots = append(snapshots, fork)
+	}
 	require.True(t, sm.AcknowledgeCleanResidencyRelease(token))
+	for _, snapshot := range snapshots {
+		assertResidencyValues(t, snapshot, map[[32]byte][]byte{key: minimal, sibling: original})
+	}
 	assertResidencyValues(t, sm, map[[32]byte][]byte{key: minimal, sibling: original})
 	backed, err := sm.DetachedMutable()
 	require.NoError(t, err)
@@ -72,6 +83,25 @@ func TestReplaceMinimalAmendments(t *testing.T) {
 	require.NoError(t, sm.StoreDirtyAndRelease(store))
 	require.Zero(t, sm.tree.root.pinned)
 	assertResidencyValues(t, sm, map[[32]byte][]byte{key: original})
+}
+
+func TestTransactionLeafPromotion(t *testing.T) {
+	key, sibling := [32]byte{0x12}, [32]byte{0x13}
+	data := []byte("transaction payload")
+	for _, removed := range []NodeType{NodeTypeTransactionWithMeta, NodeTypeTransactionNoMeta} {
+		sm := New(TypeTransaction)
+		require.NoError(t, sm.PutWithNodeType(key, data, NodeTypeTransactionWithMeta))
+		require.NoError(t, sm.PutWithNodeType(sibling, data, removed))
+		require.NoError(t, sm.Delete(sibling))
+		actual, err := sm.Hash()
+		require.NoError(t, err)
+
+		single := New(TypeTransaction)
+		require.NoError(t, single.PutWithNodeType(key, data, removed))
+		expected, err := single.Hash()
+		require.NoError(t, err)
+		require.Equal(t, expected, actual)
+	}
 }
 
 // TestNewLeafNode_RejectsShortPayload pins rippled's minSHAMapItemBytes

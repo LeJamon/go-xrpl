@@ -464,6 +464,12 @@ func (n *innerNode) cloneSharedHeader() *innerNode {
 	}
 	clone.hash = n.hash
 	dirty := n.IsDirty()
+	// A release can descend along pinned paths even after the root is detached.
+	for i, child := range clone.children {
+		if inner, ok := child.(*innerNode); ok && clone.pinned&(1<<i) != 0 {
+			clone.children[i] = inner.cloneSharedHeader()
+		}
+	}
 	n.mu.RUnlock()
 	clone.SetDirty(dirty)
 	return clone

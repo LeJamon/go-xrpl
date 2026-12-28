@@ -304,7 +304,7 @@ func (sm *SHAMap) Delete(key [32]byte) error {
 		return ErrItemNotFound
 	}
 
-	newRoot, err := sm.consolidateAfterDelete(stack, key)
+	newRoot, err := sm.consolidateAfterDelete(stack, key, leaf.Type())
 	if err != nil {
 		return err
 	}
@@ -321,7 +321,7 @@ func (sm *SHAMap) Delete(key [32]byte) error {
 // consolidateAfterDelete reconstructs the SHAMap from a given node stack after
 // a deletion. It applies bottom-up logic to restructure the tree and optimize
 // it where possible (e.g., collapsing single-child inner nodes).
-func (sm *SHAMap) consolidateAfterDelete(stack *nodeStack, key [32]byte) (mapNode, error) {
+func (sm *SHAMap) consolidateAfterDelete(stack *nodeStack, key [32]byte, nodeType NodeType) (mapNode, error) {
 	var prevNode mapNode
 
 	for !stack.IsEmpty() {
@@ -354,7 +354,10 @@ func (sm *SHAMap) consolidateAfterDelete(stack *nodeStack, key [32]byte) (mapNod
 					return nil, fmt.Errorf("failed to check onlyBelow: %w", err)
 				}
 				if only != nil {
-					prevNode = only
+					prevNode, err = sm.replacementLeaf(nodeType, only)
+					if err != nil {
+						return nil, fmt.Errorf("promote surviving item: %w", err)
+					}
 				} else {
 					prevNode = clonedInner
 				}
