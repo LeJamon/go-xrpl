@@ -1,10 +1,13 @@
 package adaptor
 
 import (
+	"bytes"
 	"encoding/hex"
+	"strings"
 	"testing"
 	"time"
 
+	consensuscommon "github.com/LeJamon/go-xrpl/internal/consensus/common"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -12,6 +15,7 @@ import (
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/stretchr/testify/require"
@@ -40,6 +44,49 @@ func TestDisputedTransactionSharesRelayInterval(t *testing.T) {
 	require.Equal(t, message.TxStatusNew, relayed.Status)
 	require.NotZero(t, relayed.ReceiveTimestamp)
 	require.False(t, relayed.DeferredSet)
+}
+
+func TestDisputedTransactionDropsUnrelayableBlobs(t *testing.T) {
+	seq := uint32(256)
+	pseudoTx := func(txType tx.Type, build func(tx.BaseTx) tx.Transaction) []byte {
+		t.Helper()
+		blob, err := consensuscommon.BuildPseudoTx(txType, build)
+		require.NoError(t, err)
+		_, err = tx.ParseFromBinary(blob)
+		require.NoError(t, err)
+		return blob
+	}
+	paymentBlob, _ := signedPaymentFrame(t, jtx.NewTestEnv(t), 1)
+
+	for _, tc := range []struct {
+		name string
+		blob []byte
+	}{
+		{"fee", pseudoTx(tx.TypeFee, func(base tx.BaseTx) tx.Transaction {
+			return &pseudo.SetFee{BaseTx: base, LedgerSequence: &seq}
+		})},
+		{"amendment", pseudoTx(tx.TypeAmendment, func(base tx.BaseTx) tx.Transaction {
+			return &pseudo.EnableAmendment{BaseTx: base, Amendment: strings.Repeat("AB", 32), LedgerSequence: &seq}
+		})},
+		{"negative UNL", pseudoTx(tx.TypeUNLModify, func(base tx.BaseTx) tx.Transaction {
+			disabling := uint8(1)
+			return &pseudo.UNLModify{
+				BaseTx: base, UNLModifyDisabling: &disabling, LedgerSequence: &seq,
+				UNLModifyValidator: "ED" + strings.Repeat("CD", 32),
+			}
+		})},
+		{"too short", []byte{0xde, 0xad, 0xbe, 0xef}},
+		{"truncated", paymentBlob[:len(paymentBlob)-1]},
+		{"unreadable", bytes.Repeat([]byte{0xff}, 64)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRouterFixture(t, withEngine(&mockEngine{}))
+			overlay := &transactionRelayRecorder{}
+			f.router.overlay = overlay
+			f.adaptor.ShareDisputedTransaction([32]byte{1}, tc.blob)
+			require.Empty(t, overlay.relays)
+		})
+	}
 }
 
 func TestHeldTransactionRelayAfterSequenceGapCloses(t *testing.T) {
