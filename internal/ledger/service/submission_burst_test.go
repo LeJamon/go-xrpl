@@ -33,10 +33,10 @@ func TestSubmissionBurstIsQueuedAndApplied(t *testing.T) {
 			_, err := svc.SubmitTransaction(transaction, blob, false)
 			results <- err
 		}()
+		require.Eventually(t, func() bool {
+			return queuedSubmissions(svc) == int(sequence)
+		}, progressTimeout, time.Millisecond)
 	}
-	require.Eventually(t, func() bool {
-		return queuedSubmissions(svc)+len(results) == burst
-	}, progressTimeout, time.Millisecond)
 	release()
 	for range burst {
 		require.NoError(t, <-results)
