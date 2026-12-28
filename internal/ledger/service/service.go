@@ -1788,13 +1788,17 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 	if err != nil {
 		return nil, err
 	}
+	missErr := svcerr.ErrLedgerNotFound
 	if tip := s.GetValidatedLedger(); tip != nil && tip.IsValidated() && seq <= tip.Sequence() {
 		if seq == tip.Sequence() {
 			return tip, nil
 		}
 		canonical, known, err := s.canonicalLedgerHashFromTip(ctx, tip, seq)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		if err != nil {
-			return nil, err
+			missErr = err
 		}
 		if known && !complete {
 			retained, err := s.tryRestoreRetainedLedger(ctx, seq, canonical)
@@ -1829,7 +1833,7 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 		return open, nil
 	}
 	if !complete || s.nodeStore == nil || s.shamapFamily == nil {
-		return nil, svcerr.ErrLedgerNotFound
+		return nil, missErr
 	}
 
 	if err := ctx.Err(); err != nil {

@@ -138,10 +138,7 @@ func (s *Service) tryRestoreRetainedLedger(ctx context.Context, seq uint32, hash
 	// The tip can advance during the walk, so prove the hash against the current one.
 	tip := s.GetValidatedLedger()
 	canonical, known, err := s.canonicalLedgerHashFromTip(ctx, tip, seq)
-	if err != nil {
-		return nil, err
-	}
-	if !known || canonical != hash {
+	if err != nil || !known || canonical != hash {
 		return nil, nil
 	}
 
