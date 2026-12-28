@@ -53,6 +53,8 @@ type legacyGenerationState struct {
 type generationMarker struct {
 	Version int    `json:"version"`
 	OwnerID string `json:"owner_id"`
+	// Pending marks a base without a published manifest: no other generation holds data yet.
+	Pending bool `json:"pending,omitempty"`
 }
 
 func validateGenerationState(state generationState) error {
@@ -184,9 +186,12 @@ func HasRotationState(path string) (bool, error) {
 }
 
 func rejectUnmanifestedGenerations(basePath string) error {
-	marked, err := hasGenerationMarker(basePath)
+	marker, marked, err := findGenerationMarker(basePath)
 	if err != nil {
 		return fmt.Errorf("kvstore/pebble: inspect unmanifested base generation: %w", err)
+	}
+	if marker.Pending {
+		return nil
 	}
 	if marked {
 		return errors.New("kvstore/pebble: generation state is missing but the base generation has an ownership marker")
@@ -206,7 +211,7 @@ func rejectUnmanifestedGenerations(basePath string) error {
 			continue
 		}
 		generationPath := filepath.Join(parent, entry.Name())
-		marked, err := hasGenerationMarker(generationPath)
+		_, marked, err := findGenerationMarker(generationPath)
 		if err != nil {
 			return fmt.Errorf("kvstore/pebble: inspect unmanifested generation %s: %w", generationPath, err)
 		}
@@ -220,22 +225,12 @@ func rejectUnmanifestedGenerations(basePath string) error {
 	return nil
 }
 
-func hasGenerationMarker(path string) (bool, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
+func findGenerationMarker(path string) (generationMarker, bool, error) {
+	marker, found, err := readGenerationMarker(path)
+	if os.IsNotExist(err) {
+		return generationMarker{}, false, nil
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return false, errors.New("generation path must not be a symlink")
-	}
-	if !info.IsDir() {
-		return false, errors.New("generation path is not a directory")
-	}
-	_, found, err := readGenerationMarker(path)
-	return found, err
+	return marker, found, err
 }
 
 // MigrateLegacyRotationState upgrades a version-1 rotation manifest with
@@ -339,7 +334,7 @@ func MigrateLegacyRotationState(path string) error {
 		if marked[i] {
 			continue
 		}
-		if err := r.writeGenerationMarker(generationPath); err != nil {
+		if err := r.writeGenerationMarker(generationPath, false); err != nil {
 			return fmt.Errorf("kvstore/pebble: mark legacy generation %s: %w", generationPath, err)
 		}
 	}
@@ -518,7 +513,11 @@ func (r *RotatingStore) openGenerations(
 			return errors.Join(saveErr, cleanupErr)
 		}
 	}
-	if err := r.cleanupOrphans(); err != nil {
+	err = r.settleBaseMarker()
+	if err == nil {
+		err = r.cleanupOrphans()
+	}
+	if err != nil {
 		_ = r.archive.Close()
 		_ = r.writable.Close()
 		return err
@@ -1387,7 +1386,11 @@ func (r *RotatingStore) saveState(state generationState) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	dir := filepath.Dir(r.statePath)
+	return r.replaceFile(r.statePath, data)
+}
+
+func (r *RotatingStore) replaceFile(path string, data []byte) (bool, error) {
+	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".pebble-generations-*")
 	if err != nil {
 		return false, err
@@ -1405,7 +1408,7 @@ func (r *RotatingStore) saveState(state generationState) (bool, error) {
 	if err := tmp.Close(); err != nil {
 		return false, err
 	}
-	if err := os.Rename(tmpPath, r.statePath); err != nil {
+	if err := os.Rename(tmpPath, path); err != nil {
 		return false, err
 	}
 	return true, r.syncDir(dir)
@@ -1443,7 +1446,7 @@ func (r *RotatingStore) newGenerationPath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("kvstore/pebble: create generation: %w", err)
 	}
-	if err := r.writeGenerationMarker(path); err != nil {
+	if err := r.writeGenerationMarker(path, false); err != nil {
 		if r.verifyOwnedGeneration(path) == nil {
 			_ = r.removeOwnedGeneration(path)
 		} else {
@@ -1497,9 +1500,12 @@ func (r *RotatingStore) prepareInitialGeneration() (string, error) {
 		}
 	}
 
-	_, found, err := readGenerationMarker(r.basePath)
+	marker, found, err := readGenerationMarker(r.basePath)
 	if err != nil {
 		return "", err
+	}
+	if marker.Pending {
+		return marker.OwnerID, nil
 	}
 	if found {
 		return "", errors.New("kvstore/pebble: generation state is missing but the base generation has an ownership marker")
@@ -1510,10 +1516,29 @@ func (r *RotatingStore) prepareInitialGeneration() (string, error) {
 	}
 	r.ownerID = ownerID
 	r.unpublishedBaseMarker = true
-	if err := r.writeGenerationMarker(r.basePath); err != nil {
+	if err := r.writeGenerationMarker(r.basePath, true); err != nil {
 		return "", errors.Join(err, r.rollbackBaseMarker())
 	}
 	return ownerID, nil
+}
+
+func (r *RotatingStore) settleBaseMarker() error {
+	if r.writablePath != r.basePath {
+		return nil
+	}
+	marker, _, err := readGenerationMarker(r.basePath)
+	if err != nil || !marker.Pending {
+		return err
+	}
+	marker.Pending = false
+	data, err := json.Marshal(marker)
+	if err != nil {
+		return err
+	}
+	if _, err := r.replaceFile(filepath.Join(r.basePath, generationMarkerName), data); err != nil {
+		return fmt.Errorf("kvstore/pebble: settle initial generation marker: %w", err)
+	}
+	return nil
 }
 
 func (r *RotatingStore) rollbackBaseMarker() error {
@@ -1557,7 +1582,7 @@ func (r *RotatingStore) syncBaseMarkerRemoval() error {
 	return nil
 }
 
-func (r *RotatingStore) writeGenerationMarker(path string) error {
+func (r *RotatingStore) writeGenerationMarker(path string, pending bool) error {
 	if err := validateOwnerID(r.ownerID); err != nil {
 		return err
 	}
@@ -1571,6 +1596,7 @@ func (r *RotatingStore) writeGenerationMarker(path string) error {
 	data, err := json.Marshal(generationMarker{
 		Version: generationMarkerVersion,
 		OwnerID: r.ownerID,
+		Pending: pending,
 	})
 	if err != nil {
 		return err
