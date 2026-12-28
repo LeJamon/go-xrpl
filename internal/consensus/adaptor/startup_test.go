@@ -3,18 +3,25 @@ package adaptor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/config"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	validatorlist "github.com/LeJamon/go-xrpl/internal/validator/list"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -407,7 +414,7 @@ func TestFeeVoteFromConfig(t *testing.T) {
 		ReferenceFeeSet:   true,
 		AccountReserveSet: true,
 		OwnerReserveSet:   true,
-	}, nil)
+	})
 	assert.Equal(t, FeeVoteStance{
 		BaseFee:             12,
 		ReserveBase:         25_000_000,
@@ -417,13 +424,13 @@ func TestFeeVoteFromConfig(t *testing.T) {
 		ReserveIncrementSet: true,
 	}, got)
 
-	assert.Equal(t, FeeVoteStance{}, feeVoteFromConfig(config.VotingConfig{}, nil))
+	assert.Equal(t, FeeVoteStance{}, feeVoteFromConfig(config.VotingConfig{}))
 
 	explicitZero := feeVoteFromConfig(config.VotingConfig{
 		ReferenceFeeSet:   true,
 		AccountReserveSet: true,
 		OwnerReserveSet:   true,
-	}, nil)
+	})
 	assert.Zero(t, explicitZero.BaseFee)
 	assert.Zero(t, explicitZero.ReserveBase)
 	assert.Zero(t, explicitZero.ReserveIncrement)
@@ -433,18 +440,136 @@ func TestFeeVoteFromConfig(t *testing.T) {
 
 	mixed := New(Config{FeeVote: feeVoteFromConfig(config.VotingConfig{
 		ReferenceFeeSet: true,
-	}, nil)}).feeVote
+	})}).feeVote
 	assert.Zero(t, mixed.BaseFee)
 	assert.EqualValues(t, 10_000_000, mixed.ReserveBase)
 	assert.EqualValues(t, 2_000_000, mixed.ReserveIncrement)
+}
 
-	feeDefault := 0
-	overridden := feeVoteFromConfig(config.VotingConfig{
-		ReferenceFee:    12,
-		ReferenceFeeSet: true,
-	}, &feeDefault)
-	assert.Zero(t, overridden.BaseFee)
-	assert.True(t, overridden.BaseFeeSet)
+func TestFeeVoteIgnoresLedgerFeeDefault(t *testing.T) {
+	var validators config.ValidatorsConfig
+	var peers [4]consensus.NodeID
+	for i := range peers {
+		key := makeRawMasterKey(byte(i + 1))
+		peers[i] = consensus.CalcNodeID(key)
+		encoded, err := addresscodec.EncodeNodePublicKey(key[:])
+		require.NoError(t, err)
+		validators.Validators = append(validators.Validators, encoded)
+	}
+
+	unanimous := [4]uint64{12, 12, 12, 12}
+	tests := []struct {
+		name                     string
+		feeDefault, referenceFee *int
+		votes                    [4]uint64
+		target, winner           uint64
+	}{
+		{"split", new(10), new(12), unanimous, 12, 12},
+		{"voting only", nil, new(12), unanimous, 12, 12},
+		{"equal", new(12), new(12), unanimous, 12, 12},
+		{"default only", new(12), nil, unanimous, 10, 10},
+		{"zero override", new(0), new(12), unanimous, 12, 12},
+		{"zero vote", new(12), new(0), unanimous, 0, 0},
+		{"tied votes", nil, new(14), [4]uint64{13, 11, 13, 11}, 14, 11},
+	}
+
+	for _, xrpFees := range []bool{false, true} {
+		voting, flag := feeVotingLedgers(t, xrpFees)
+		svc := newTestService(t)
+		require.NoError(t, svc.SwitchToPreferredLedger(flag))
+		parent := WrapLedger(flag)
+		for _, tc := range tests {
+			t.Run(fmt.Sprintf("%s/XRPFees=%t", tc.name, xrpFees), func(t *testing.T) {
+				cfg := &config.Config{
+					DatabasePath:   t.TempDir(),
+					ValidationSeed: testValidatorSeed,
+					Validators:     validators,
+					FeeDefault:     tc.feeDefault,
+				}
+				if tc.referenceFee != nil {
+					cfg.Voting.ReferenceFee = *tc.referenceFee
+					cfg.Voting.ReferenceFeeSet = true
+				}
+				c, err := NewFromConfig(t.Context(), cfg, svc, nil, Resources{})
+				require.NoError(t, err)
+				t.Cleanup(func() { assert.NoError(t, c.Stop()) })
+				a := c.Adaptor
+				want := consensus.FeeVoteResult{PostXRPFees: xrpFees}
+				if tc.target != 10 {
+					want.BaseFee, want.BaseFeeSet = tc.target, true
+				}
+				assert.Equal(t, want, a.GetFeeVote(WrapLedger(voting)))
+
+				trusted, quorum := a.GetTrustedValidatorsAndQuorum()
+				require.Len(t, trusted, 5)
+				require.Equal(t, 4, quorum)
+				require.Empty(t, a.GetNegativeUNL())
+				votes := make([]*consensus.Validation, len(peers))
+				for i, id := range peers {
+					v := &consensus.Validation{LedgerID: voting.Hash(), LedgerSeq: 255, Full: true, NodeID: id}
+					if xrpFees {
+						v.SetBaseFeeDrops(drops.XRPAmount(tc.votes[i]))
+					} else {
+						v.SetBaseFee(tc.votes[i])
+					}
+					votes[i] = v
+				}
+				require.Empty(t, a.GenerateFlagLedgerPseudoTxs(parent, votes[:3]))
+				txs := a.GenerateFlagLedgerPseudoTxs(parent, votes)
+				if tc.winner == 10 {
+					require.Empty(t, txs)
+					return
+				}
+				require.Len(t, txs, 1)
+				wantTx := map[string]any{
+					"TransactionType": "SetFee", "Account": protocol.ZeroAccount,
+					"Sequence": uint32(0), "LedgerSequence": uint32(257), "Fee": "0", "SigningPubKey": "",
+				}
+				if xrpFees {
+					wantTx["BaseFeeDrops"] = strconv.FormatUint(tc.winner, 10)
+					wantTx["ReserveBaseDrops"] = "10000000"
+					wantTx["ReserveIncrementDrops"] = "2000000"
+				} else {
+					wantTx["BaseFee"] = strconv.FormatUint(tc.winner, 16)
+					wantTx["ReserveBase"] = uint32(10_000_000)
+					wantTx["ReserveIncrement"] = uint32(2_000_000)
+					wantTx["ReferenceFeeUnits"] = uint32(10)
+				}
+				assert.Equal(t, wantTx, decodeTx(t, txs[0]))
+			})
+		}
+	}
+}
+
+func feeVotingLedgers(t *testing.T, xrpFees bool) (*ledger.Ledger, *ledger.Ledger) {
+	t.Helper()
+	cfg := genesis.DefaultConfig()
+	cfg.Amendments = nil
+	if xrpFees {
+		cfg.Amendments = [][32]byte{amendment.FeatureXRPFees}
+	}
+	start, err := genesis.Create(cfg)
+	require.NoError(t, err)
+	flag, err := ledger.FromGenesis(start.Header, start.StateMap, start.TxMap, drops.DefaultFees())
+	require.NoError(t, err)
+	var voting *ledger.Ledger
+	for flag.Sequence() < 256 {
+		voting = flag
+		closeTime := voting.CloseTime().Add(10 * time.Second)
+		flag, err = ledger.NewOpen(voting, closeTime)
+		require.NoError(t, err)
+		require.NoError(t, flag.Close(closeTime, 0))
+	}
+	require.EqualValues(t, 255, voting.Sequence())
+	require.Equal(t, voting.Hash(), flag.ParentHash())
+	for _, l := range []*ledger.Ledger{voting, flag} {
+		require.Equal(t, xrpFees, l.Rules().Enabled(amendment.FeatureXRPFees))
+		require.False(t, l.Rules().Enabled(amendment.FeatureSmartEscrow))
+		require.EqualValues(t, 10, l.Fees().Base)
+		require.EqualValues(t, 10_000_000, l.Fees().Reserve)
+		require.EqualValues(t, 2_000_000, l.Fees().Increment)
+	}
+	return voting, flag
 }
 
 func TestMergeValidators(t *testing.T) {
