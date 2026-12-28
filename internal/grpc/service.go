@@ -538,6 +538,15 @@ func (s *Server) GetLedgerData(ctx context.Context, req *rpcv1.GetLedgerDataRequ
 	return resp, nil
 }
 
+func ledgerDiffSelectorError(side string, err error) error {
+	switch status.Code(err) {
+	case codes.InvalidArgument, codes.NotFound:
+		return status.Error(codes.NotFound, side+" ledger not found")
+	default:
+		return err
+	}
+}
+
 // GetLedgerDiff returns the state-map differences between two ledgers. It
 // leaves mod_type UNSPECIFIED on every entry; consumers infer
 // CREATED / MODIFIED / DELETED from whether data is present (and, where they
@@ -548,11 +557,11 @@ func (s *Server) GetLedgerDiff(ctx context.Context, req *rpcv1.GetLedgerDiffRequ
 	}
 	base, err := s.resolveLedgerContext(ctx, req.GetBaseLedger())
 	if err != nil {
-		return nil, err
+		return nil, ledgerDiffSelectorError("base", err)
 	}
 	desired, err := s.resolveLedgerContext(ctx, req.GetDesiredLedger())
 	if err != nil {
-		return nil, err
+		return nil, ledgerDiffSelectorError("desired", err)
 	}
 	if !base.IsImmutable() {
 		return nil, status.Error(codes.NotFound, "base ledger not validated")
