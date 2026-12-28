@@ -34,7 +34,7 @@ func runAdmissionHandshake(t *testing.T, o *Overlay, id PeerID, endpoint Endpoin
 		deadlinePeerConn: &deadlinePeerConn{data: bytes.NewReader(wire.Bytes())},
 		remote:           &net.TCPAddr{IP: net.ParseIP(endpoint.Host), Port: int(endpoint.Port)},
 	}
-	err = o.performInboundHandshake(context.Background(), peer, conn)
+	err = o.performInboundHandshake(context.Background(), peer, conn, admitAll)
 	t.Cleanup(func() { o.releasePeerKey(peer) })
 	return peer, conn.writes.String(), err
 }

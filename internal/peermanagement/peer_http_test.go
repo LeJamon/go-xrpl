@@ -8,11 +8,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/stretchr/testify/require"
 )
 
@@ -55,6 +57,73 @@ func TestPeerHTTPRoutesBeforeHandshake(t *testing.T) {
 	}
 }
 
+func TestPeerHTTPSkipsPeerAdmission(t *testing.T) {
+	const host = "55.104.0.2"
+	remote, err := NewIdentity()
+	require.NoError(t, err)
+	upgrade, err := BuildHandshakeRequest(remote, make([]byte, 32), defaultHandshakeConfig())
+	require.NoError(t, err)
+	var upgradeWire bytes.Buffer
+	require.NoError(t, WriteRawHandshakeRequest(&upgradeWire, upgrade))
+
+	for _, tc := range []struct {
+		name     string
+		reserved int
+		charged  bool
+		admitted bool
+	}{
+		{name: "below ip limit", reserved: 2, admitted: true},
+		{name: "at ip limit", reserved: 3},
+		{name: "over drop threshold", charged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := newLifecycleTestOverlay(t, WithListenAddr(""), WithMaxPeers(20), WithMaxInbound(10), WithMaxOutbound(10), WithIPLimit(3))
+			o.SetHTTPProviders(HTTPProviders{ServerInfo: healthyPeerServerInfo})
+			for range tc.reserved {
+				require.True(t, o.reserveInboundIP(host))
+			}
+			if tc.charged {
+				usage := o.resourceManager.NewInboundEndpoint(host + ":1025")
+				defer usage.Release()
+				usage.Charge(resource.NewCharge(2*resource.DropThreshold*resource.DecayWindowSeconds, "test"), "")
+				require.True(t, usage.Disconnect())
+			}
+			inbound := func(wire []byte) *deadlinePeerConn {
+				conn := &deadlinePeerConn{data: bytes.NewReader(wire)}
+				o.handleInbound(t.Context(), remoteAddrPeerConn{
+					deadlinePeerConn: conn,
+					remote:           &net.TCPAddr{IP: net.ParseIP(host), Port: 1025},
+				})
+				o.peerWG.Wait()
+				return conn
+			}
+
+			for target, status := range map[string]int{
+				"/crawl":      http.StatusOK,
+				"/health":     http.StatusOK,
+				"/vl/unknown": http.StatusNotFound,
+			} {
+				conn := inbound([]byte("GET " + target + " HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+				resp, err := http.ReadResponse(bufio.NewReader(&conn.writes), nil)
+				require.NoError(t, err, target)
+				require.NoError(t, resp.Body.Close())
+				require.Equal(t, status, resp.StatusCode, target)
+			}
+
+			conn := inbound(upgradeWire.Bytes())
+			if tc.admitted {
+				require.Contains(t, conn.writes.String(), "101 Switching Protocols")
+			} else {
+				require.Empty(t, conn.writes.String())
+			}
+			for range 3 - tc.reserved {
+				require.True(t, o.reserveInboundIP(host))
+			}
+			require.False(t, o.reserveInboundIP(host))
+		})
+	}
+}
+
 func TestPeerHTTPUpgradePrecedence(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		for _, target := range []string{"/crawl", "/vl/key"} {
@@ -69,7 +138,7 @@ func TestPeerHTTPUpgradePrecedence(t *testing.T) {
 			require.NoError(t, req.Write(&wire))
 			conn := &deadlinePeerConn{data: bytes.NewReader(wire.Bytes())}
 			peer := NewPeer(1, Endpoint{Host: "192.0.2.1", Port: 51235}, true, o.identity, nil)
-			err = o.performInboundHandshake(context.Background(), peer, conn)
+			err = o.performInboundHandshake(context.Background(), peer, conn, admitAll)
 			if enabled {
 				require.ErrorIs(t, err, errInboundHTTPHandled)
 				require.NotContains(t, conn.writes.String(), "101 Switching Protocols")

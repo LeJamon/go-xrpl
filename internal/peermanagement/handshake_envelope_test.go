@@ -318,7 +318,7 @@ func TestInboundHandshakeInstallsAndResetsDeadline(t *testing.T) {
 	o := &Overlay{cfg: DefaultConfig(), identity: id}
 	peer := NewPeer(1, Endpoint{Host: "192.0.2.1", Port: 51235}, true, id, nil)
 	conn := &deadlinePeerConn{data: bytes.NewReader([]byte("not an HTTP request\r\n"))}
-	err = o.performInboundHandshake(context.Background(), peer, conn)
+	err = o.performInboundHandshake(context.Background(), peer, conn, admitAll)
 	require.Error(t, err)
 	require.GreaterOrEqual(t, len(conn.deadlines), 2)
 	require.False(t, conn.deadlines[0].IsZero())
@@ -339,7 +339,7 @@ func TestMissingConnectAsUsesRedirect(t *testing.T) {
 	o := newLifecycleTestOverlay(t, WithListenAddr(""))
 	peer := NewPeer(1, Endpoint{Host: "192.0.2.1", Port: 51235}, true, o.identity, nil)
 	conn := &deadlinePeerConn{data: bytes.NewReader(wire.Bytes())}
-	err = o.performInboundHandshake(context.Background(), peer, conn)
+	err = o.performInboundHandshake(context.Background(), peer, conn, admitAll)
 	require.ErrorIs(t, err, errInboundRejected)
 	require.Contains(t, conn.writes.String(), "HTTP/1.1 503 Service Unavailable")
 	require.NotContains(t, conn.writes.String(), "HTTP/1.1 400 Bad Request")
@@ -358,7 +358,7 @@ func TestMalformedUpgradeUsesEnvelopeErrorBeforeRedirect(t *testing.T) {
 	o := newLifecycleTestOverlay(t, WithListenAddr(""))
 	peer := NewPeer(1, Endpoint{Host: "192.0.2.1", Port: 51235}, true, o.identity, nil)
 	conn := &deadlinePeerConn{data: bytes.NewReader(wire.Bytes())}
-	err = o.performInboundHandshake(context.Background(), peer, conn)
+	err = o.performInboundHandshake(context.Background(), peer, conn, admitAll)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, errInboundRejected)
 	require.Contains(t, conn.writes.String(), "HTTP/1.1 400 Bad Request")
@@ -381,7 +381,7 @@ func runRawInboundHandshakeRequest(t *testing.T, wire []byte) (*deadlinePeerConn
 	o := newLifecycleTestOverlay(t, WithListenAddr(""))
 	peer := NewPeer(1, Endpoint{Host: "192.0.2.1", Port: 51235}, true, o.identity, nil)
 	conn := &deadlinePeerConn{data: bytes.NewReader(wire)}
-	err := o.performInboundHandshake(context.Background(), peer, conn)
+	err := o.performInboundHandshake(context.Background(), peer, conn, admitAll)
 	return conn, err
 }
 
@@ -414,7 +414,7 @@ func TestInboundBodyErrorPrecedesAdmission(t *testing.T) {
 	o := newLifecycleTestOverlay(t, WithListenAddr(""))
 	peer := NewPeer(1, Endpoint{Host: "192.0.2.1", Port: 51235}, true, o.identity, nil)
 	conn := &deadlinePeerConn{data: bytes.NewReader(truncated)}
-	err = o.performInboundHandshake(context.Background(), peer, conn)
+	err = o.performInboundHandshake(context.Background(), peer, conn, admitAll)
 	require.Error(t, err)
 	require.Contains(t, conn.writes.String(), "HTTP/1.1 400 Bad Request")
 	require.NotContains(t, conn.writes.String(), "HTTP/1.1 503 Service Unavailable")

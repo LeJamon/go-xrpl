@@ -62,6 +62,8 @@ func (o *Overlay) admitInboundEndpoint(addr string) bool {
 	return admitted
 }
 
+func admitAll() bool { return true }
+
 func (o *Overlay) addPeer(peer *Peer) error {
 	return o.addPeerWithUsage(peer, nil)
 }
