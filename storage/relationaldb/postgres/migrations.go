@@ -73,9 +73,12 @@ func migrateTo(ctx context.Context, db *sql.DB, migrations []migration, initialV
 		if migration.version <= current {
 			continue
 		}
-		err = migration.apply(ctx, tx)
-		if err == nil && migration.createsVoteTable {
-			err = sqlutil.SeedAmendmentVotes(ctx, tx, initialVotes)
+		if migration.createsVoteTable {
+			err = sqlutil.MigrateAmendmentVotes(ctx, tx, `SELECT EXISTS (
+				SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'feature_votes'
+			)`, migration.apply, initialVotes)
+		} else {
+			err = migration.apply(ctx, tx)
 		}
 		if err != nil {
 			return fmt.Errorf("migration %d: %w", migration.version, err)
@@ -172,7 +175,7 @@ var postgresMigrations = []migration{
 		)
 	}},
 	{version: 3, createsVoteTable: true, apply: func(ctx context.Context, tx *sql.Tx) error {
-		return execAll(ctx, tx, `CREATE TABLE IF NOT EXISTS feature_votes (
+		return execAll(ctx, tx, `CREATE TABLE feature_votes (
 			amendment VARCHAR(64) PRIMARY KEY,
 			name TEXT NOT NULL,
 			vetoed BOOLEAN NOT NULL

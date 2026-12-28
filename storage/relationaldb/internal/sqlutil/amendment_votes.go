@@ -7,8 +7,21 @@ import (
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
 
-// SeedAmendmentVotes imports configured preferences in the transaction that creates feature_votes.
-func SeedAmendmentVotes(ctx context.Context, tx *sql.Tx, votes []relationaldb.AmendmentVoteRecord) error {
+// MigrateAmendmentVotes preserves vote tables created before schema versioning.
+func MigrateAmendmentVotes(
+	ctx context.Context,
+	tx *sql.Tx,
+	existsQuery string,
+	create func(context.Context, *sql.Tx) error,
+	votes []relationaldb.AmendmentVoteRecord,
+) error {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, existsQuery).Scan(&exists); err != nil || exists {
+		return err
+	}
+	if err := create(ctx, tx); err != nil {
+		return err
+	}
 	for _, vote := range votes {
 		if err := vote.Validate(); err != nil {
 			return err

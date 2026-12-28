@@ -287,6 +287,7 @@ type Service struct {
 	// amendmentTable is the live amendment table folded by each validated flag
 	// ledger (nil disables resync). Has its own internal mutex.
 	amendmentTable *amendment.Table
+	voteWriteGate  chan struct{}
 
 	// Current open ledger (accepting transactions)
 	openLedger *ledger.Ledger
@@ -614,6 +615,7 @@ func New(cfg Config) (*Service, error) {
 		shamapFamily:   cfg.SHAMapFamily,
 		relationalDB:   cfg.RelationalDB,
 		amendmentTable: cfg.Table,
+		voteWriteGate:  make(chan struct{}, 1),
 		persistenceWorker: persistenceWorker{
 			validatedPersistJobs: make(map[uint32]*persistJob),
 			persistWake:          make(chan struct{}, 1),
@@ -705,14 +707,21 @@ func (s *Service) Table() *amendment.Table {
 	return s.amendmentTable
 }
 
-// SetAmendmentVote records an operator veto (vetoed=true) or un-veto and persists
-// it. The in-memory change always applies; an error is returned only on
-// persistence failure. vetoed=false maps to UpVote — the server then votes FOR
-// the amendment; for a VoteDefaultNo amendment this is how an operator opts in
-// (it does not abstain).
+// SetAmendmentVote records an operator veto or upvote. Once applied, a vote
+// remains live even if the storage write fails.
 func (s *Service) SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool) error {
 	if s.amendmentTable == nil {
 		return errors.New("amendment table not configured")
+	}
+	// Keep live changes and durable writes in the same order across RPCs.
+	select {
+	case s.voteWriteGate <- struct{}{}:
+		defer func() { <-s.voteWriteGate }()
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
+	case <-ctx.Done():
+		return context.Cause(ctx)
 	}
 	if vetoed {
 		s.amendmentTable.Veto(id)
@@ -722,10 +731,8 @@ func (s *Service) SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool
 	if s.relationalDB == nil || s.relationalDB.Amendment() == nil {
 		return nil
 	}
-	// Persist the name rippled's table holds: a supported amendment's own, or
-	// the one recorded when a vote added it.
 	name, _ := s.amendmentTable.EntryName(id)
-	if f := amendment.FeatureByID(id); f != nil && f.IsSupported() {
+	if f := amendment.FeatureByID(id); name == "" && f != nil && f.IsSupported() {
 		name = f.Name
 	}
 	return s.relationalDB.Amendment().SaveAmendmentVote(ctx, relationaldb.AmendmentVoteRecord{

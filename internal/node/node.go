@@ -695,11 +695,21 @@ func buildTable(ctx context.Context, cfg config.AmendmentsConfig, repo relationa
 		if err != nil {
 			return nil, fmt.Errorf("invalid amendment ID %q: %w", vote.Amendment, err)
 		}
+		feature := amendment.FeatureByID(id)
+		supported := feature != nil && feature.IsSupported()
+		if !supported && vote.Vetoed {
+			continue
+		}
+		if !supported || vote.Name != "" {
+			t.AddEntry(id, vote.Name)
+		}
+		if supported && feature.Vote == amendment.VoteObsolete {
+			continue
+		}
 		if vote.Vetoed {
 			t.Veto(id)
 		} else {
 			t.UpVote(id)
-			t.AddEntry(id, vote.Name)
 		}
 	}
 	return t, nil

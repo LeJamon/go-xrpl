@@ -451,6 +451,39 @@ func TestGappedSchemaHistoryRejected(t *testing.T) {
 	}
 }
 
+func TestUnversionedAmendmentVoteTable(t *testing.T) {
+	for _, populated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("populated-%t", populated), func(t *testing.T) {
+			ctx := t.Context()
+			rm := setupTestDB(t)
+			defer restoreMigrationHistory(t, rm)
+			if _, err := rm.db.ExecContext(ctx, "DELETE FROM schema_migrations"); err != nil {
+				t.Fatal(err)
+			}
+			existing := relationaldb.AmendmentVoteRecord{Amendment: strings.Repeat("A", 64), Name: "Alpha", Vetoed: true}
+			if populated {
+				if err := rm.Amendment().SaveAmendmentVote(ctx, existing); err != nil {
+					t.Fatal(err)
+				}
+			}
+			initial := relationaldb.AmendmentVoteRecord{Amendment: strings.Repeat("B", 64), Name: "Beta"}
+			if err := migrate(ctx, rm.db.Raw(), initial); err != nil {
+				t.Fatal(err)
+			}
+			votes, err := rm.Amendment().LoadAmendmentVotes(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !populated && len(votes) != 0 {
+				t.Fatal("seeded an existing empty vote table")
+			}
+			if populated && (len(votes) != 1 || *votes[0] != existing) {
+				t.Fatal("changed the votes in an unversioned table")
+			}
+		})
+	}
+}
+
 func TestEveryRecordedSchemaVersionUpgrades(t *testing.T) {
 	admin := setupTestDB(t)
 	for version := 0; version <= len(postgresMigrations); version++ {
@@ -469,6 +502,16 @@ func TestEveryRecordedSchemaVersionUpgrades(t *testing.T) {
 			dsn := postgresDSNWithSchema(t, os.Getenv(postgresDSNEnv), schema)
 			createHistoricalPostgresDatabase(t, dsn, version)
 			initial := relationaldb.AmendmentVoteRecord{Amendment: strings.Repeat("B", 64), Name: "Beta"}
+			if version == 2 {
+				attempt := []relationaldb.AmendmentVoteRecord{
+					{Amendment: strings.Repeat("A", 64), Name: "Alpha"},
+					{Amendment: "invalid"},
+				}
+				_, err := NewRepositoryManagerWithVotes(t.Context(), relationaldb.NewConfig().WithConnectionString(dsn), attempt)
+				if !errors.Is(err, relationaldb.ErrInvalidData) {
+					t.Fatalf("invalid initial vote error = %v, want ErrInvalidData", err)
+				}
+			}
 			upgraded, err := NewRepositoryManagerWithVotes(
 				context.Background(),
 				relationaldb.NewConfig().WithConnectionString(dsn),
@@ -519,12 +562,13 @@ func TestConcurrentMigrationStartup(t *testing.T) {
 		err     error
 	}
 	results := make(chan result, 2)
-	for range 2 {
+	for _, name := range []string{"A", "B"} {
 		go func() {
 			<-start
-			manager, err := NewRepositoryManager(
+			manager, err := NewRepositoryManagerWithVotes(
 				context.Background(),
 				relationaldb.NewConfig().WithConnectionString(dsn),
+				[]relationaldb.AmendmentVoteRecord{{Amendment: strings.Repeat(name, 64), Name: name}},
 			)
 			results <- result{manager: manager, err: err}
 		}()
@@ -563,6 +607,10 @@ func TestConcurrentMigrationStartup(t *testing.T) {
 	}
 	if firstFingerprint != secondFingerprint {
 		t.Fatal("concurrent startup produced different repository identities")
+	}
+	votes, err := managers[0].Amendment().LoadAmendmentVotes(t.Context())
+	if err != nil || len(votes) != 1 {
+		t.Fatalf("concurrent startup must import only the first configuration: votes=%v error=%v", votes, err)
 	}
 }
 

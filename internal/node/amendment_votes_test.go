@@ -15,6 +15,7 @@ import (
 	"github.com/LeJamon/go-xrpl/keylet"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
 	"github.com/LeJamon/go-xrpl/protocol"
+	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -95,6 +96,55 @@ func TestAmendmentVoteRestart(t *testing.T) {
 			checkFeatureVotes(t, services, seeded)
 		})
 	})
+}
+
+func TestStoredAmendmentVoteNamesAndEligibility(t *testing.T) {
+	ctx := t.Context()
+	cfg := &config.Config{DatabasePath: t.TempDir()}
+	_, repo, err := setupStorage(ctx, cfg, xrpllog.Discard(), nil)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, repo.Close()) }()
+
+	up, down := amendment.FeatureDID, amendment.FeatureFixBatchV1_2
+	obsolete, unsupported := amendment.FeatureXChainBridge, amendment.FeatureFixNFTokenDirV1
+	unknown := [32]byte{1}
+	for _, vote := range []relationaldb.AmendmentVoteRecord{
+		{Amendment: protocol.Hash256Hex(up), Name: "StoredUp"},
+		{Amendment: protocol.Hash256Hex(down), Name: "StoredDown", Vetoed: true},
+		{Amendment: protocol.Hash256Hex(obsolete), Name: "StoredObsolete"},
+		{Amendment: protocol.Hash256Hex(unsupported), Name: "Ignored", Vetoed: true},
+		{Amendment: protocol.Hash256Hex(unknown), Name: "Historical"},
+	} {
+		require.NoError(t, repo.Amendment().SaveAmendmentVote(ctx, vote))
+	}
+	load := func() *amendment.Table {
+		t.Helper()
+		table, err := buildTable(ctx, cfg.Amendments, repo, xrpllog.Discard())
+		require.NoError(t, err)
+		for id, want := range map[[32]byte]string{
+			up: "StoredUp", down: "StoredDown", obsolete: "StoredObsolete", unknown: "Historical",
+		} {
+			name, found := table.EntryName(id)
+			require.True(t, found)
+			require.Equal(t, want, name)
+		}
+		require.NotContains(t, table.EntryIDs(), unsupported)
+		require.False(t, table.IsVetoed(unsupported))
+		require.False(t, table.IsUpVoted(obsolete))
+		require.True(t, table.IsUpVoted(unknown))
+		require.NotContains(t, table.Desired(), unknown)
+		return table
+	}
+	table := load()
+	require.Contains(t, table.Desired(), up)
+	require.NotContains(t, table.Desired(), down)
+	svc, err := service.New(service.Config{Table: table, RelationalDB: repo})
+	require.NoError(t, err)
+	require.NoError(t, svc.SetAmendmentVote(ctx, up, true))
+	require.NoError(t, svc.SetAmendmentVote(ctx, down, false))
+	table = load()
+	require.NotContains(t, table.Desired(), up)
+	require.Contains(t, table.Desired(), down)
 }
 
 func TestAmendmentVoteLoadFailure(t *testing.T) {

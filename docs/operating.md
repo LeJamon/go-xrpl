@@ -594,7 +594,8 @@ omit one to use rippled's `TxQ::Setup` default, or set it explicitly
   An amendment must not appear in both lists. With SQLite or PostgreSQL, the
   node imports these preferences when it creates the vote table. Once that
   table exists, even if empty, use the admin `feature` RPC to change votes.
-  Without a relational database, the node reads these lists on every startup.
+  The CLI requires `database_path`. Only programmatic callers that omit the
+  relational database read these lists on every startup.
 
 Before deploying to a public network, manually compare that network's amendment
 state with this build's registry:

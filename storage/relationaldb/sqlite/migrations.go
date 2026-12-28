@@ -62,9 +62,12 @@ func migrate(ctx context.Context, db migrationDB, migrations []migration, initia
 		if err != nil {
 			return err
 		}
-		err = migration.apply(ctx, tx)
-		if err == nil && migration.createsVoteTable {
-			err = sqlutil.SeedAmendmentVotes(ctx, tx, initialVotes)
+		if migration.createsVoteTable {
+			err = sqlutil.MigrateAmendmentVotes(ctx, tx, `SELECT EXISTS (
+				SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = 'feature_votes' COLLATE NOCASE
+			)`, migration.apply, initialVotes)
+		} else {
+			err = migration.apply(ctx, tx)
 		}
 		if err != nil {
 			_ = tx.Rollback()
@@ -140,7 +143,7 @@ var ledgerMigrations = []migration{
 		)
 	}},
 	{version: 3, createsVoteTable: true, apply: func(ctx context.Context, tx *sql.Tx) error {
-		return execAll(ctx, tx, `CREATE TABLE IF NOT EXISTS feature_votes (
+		return execAll(ctx, tx, `CREATE TABLE feature_votes (
 			amendment TEXT PRIMARY KEY,
 			name TEXT NOT NULL,
 			vetoed INTEGER NOT NULL

@@ -3,10 +3,12 @@ package service
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -72,6 +74,54 @@ func TestService_SetAmendmentVote(t *testing.T) {
 	var s2 Service
 	require.Error(t, s2.SetAmendmentVote(context.Background(), id, true),
 		"no table configured must error")
+}
+
+type blockingVoteStore struct {
+	relationaldb.RepositoryManager
+	relationaldb.AmendmentVoteRepository
+	release chan struct{}
+	saved   []bool
+}
+
+func (s *blockingVoteStore) Amendment() relationaldb.AmendmentVoteRepository {
+	return s
+}
+
+func (s *blockingVoteStore) SaveAmendmentVote(_ context.Context, vote relationaldb.AmendmentVoteRecord) error {
+	if vote.Vetoed {
+		<-s.release
+	}
+	s.saved = append(s.saved, vote.Vetoed)
+	return nil
+}
+
+func TestConcurrentAmendmentVotesPersistInOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &blockingVoteStore{release: make(chan struct{})}
+		table := amendment.NewTable()
+		svc, err := New(Config{Table: table, RelationalDB: store})
+		require.NoError(t, err)
+		id := amendment.FeatureFixBatchV1_2
+		done := make(chan error, 2)
+		go func() { done <- svc.SetAmendmentVote(context.Background(), id, true) }()
+		synctest.Wait()
+		go func() { done <- svc.SetAmendmentVote(context.Background(), id, false) }()
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(context.Background())
+		canceled := make(chan error, 1)
+		go func() { canceled <- svc.SetAmendmentVote(ctx, id, false) }()
+		synctest.Wait()
+		cancel()
+		cancelErr := <-canceled
+		stillVetoed := table.IsVetoed(id)
+		close(store.release)
+		require.NoError(t, <-done)
+		require.NoError(t, <-done)
+		require.ErrorIs(t, cancelErr, context.Canceled)
+		require.True(t, stillVetoed)
+		require.True(t, table.IsUpVoted(id))
+		require.Equal(t, []bool{true, false}, store.saved)
+	})
 }
 
 // TestService_NilTable verifies the accessors are safe when no table
