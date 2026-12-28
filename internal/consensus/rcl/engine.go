@@ -1873,9 +1873,13 @@ func (e *Engine) closeLedger() {
 		}
 	}
 
-	// Seed disputes against every peer position whose tx set we hold, and
-	// acquire the rest — needed because OnProposal isn't re-fired for replayed
-	// proposals.
+	e.comparePeerPositionsLocked()
+
+	e.setPhase(consensus.PhaseEstablish)
+}
+
+// comparePeerPositionsLocked covers replayed proposals, which never reach OnProposal again.
+func (e *Engine) comparePeerPositionsLocked() {
 	e.pruneUntrustedProposalsLocked()
 	requested := make(map[consensus.TxSetID]struct{})
 	trusted := e.trustedPredicate()
@@ -1902,6 +1906,4 @@ func (e *Engine) closeLedger() {
 		requested[p.TxSet] = struct{}{}
 		e.adaptor.RequestTxSet(p.TxSet)
 	}
-
-	e.setPhase(consensus.PhaseEstablish)
 }

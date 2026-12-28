@@ -352,11 +352,10 @@ func (e *Engine) preferredSwitchEligibleLocked(id consensus.LedgerID, ledger con
 	return exactRecoveryTarget || validatedCandidate || networkPreferred
 }
 
-// resetWrongLedgerStateLocked clears round-scoped positions before a held
-// wrong-ledger target is adopted. Relays are deferred so no network callback
-// runs under Engine.mu.
+// resetWrongLedgerStateLocked clears round-scoped positions and replays those
+// for target. Relays are deferred so no network callback runs under Engine.mu.
 func (e *Engine) resetWrongLedgerStateLocked(target consensus.LedgerID) {
-	if e.prevLedger == nil || target == e.prevLedger.ID() {
+	if e.prevLedger == nil {
 		return
 	}
 	e.purgePendingTrustLocked()
