@@ -198,6 +198,40 @@ func (t *Table) EntryName(featureID [32]byte) (string, bool) {
 	return name, ok
 }
 
+// FindEntry resolves a live table name. A stored name replaces the registry
+// name, even when the amendment is supported by this build.
+func (t *Table) FindEntry(name string) [32]byte {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	var match [32]byte
+	found := false
+	consider := func(id [32]byte) {
+		entry := t.entries[id]
+		if f := features[id]; entry == "" && f != nil && f.Supported == SupportedYes {
+			entry = f.Name
+		}
+		// Use a stable order when several entries have the same name.
+		if entry == name && (!found || bytes.Compare(id[:], match[:]) < 0) {
+			match, found = id, true
+		}
+	}
+	if f := featuresByName[name]; f != nil && f.Supported == SupportedYes {
+		consider(f.ID)
+	}
+	for id := range t.entries {
+		consider(id)
+	}
+	if name == "" {
+		for id := range t.enabled {
+			consider(id)
+		}
+		for id := range t.upVoted {
+			consider(id)
+		}
+	}
+	return match
+}
+
 // EntryIDs returns the amendments added by AddEntry or upvoted.
 func (t *Table) EntryIDs() [][32]byte {
 	t.mu.RLock()

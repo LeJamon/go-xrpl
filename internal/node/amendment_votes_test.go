@@ -151,6 +151,23 @@ func TestStoredAmendmentVoteNamesAndEligibility(t *testing.T) {
 	ledger := voteLedger{adapter.NewLedgerServiceAdapter(svc)}
 	services := types.NewTestServiceGraph(types.NewServiceContainer(ledger))
 	rpcCtx := &types.RpcContext{Context: ctx, Services: services, Role: types.RoleAdmin, ApiVersion: types.ApiVersion1}
+	method := &handlers.FeatureMethod{}
+	for id, name := range map[[32]byte]string{
+		up: "StoredUp", down: "StoredDown", obsolete: "StoredObsolete", unknown: "Historical",
+	} {
+		hash := protocol.Hash256Hex(id)
+		byName, rpcErr := method.Handle(rpcCtx, json.RawMessage(fmt.Sprintf(`{"feature":%q}`, name)))
+		require.Nil(t, rpcErr)
+		byID, rpcErr := method.Handle(rpcCtx, json.RawMessage(fmt.Sprintf(`{"feature":%q}`, hash)))
+		require.Nil(t, rpcErr)
+		require.Equal(t, byName, byID)
+		require.Equal(t, name, byName.(map[string]any)[hash].(map[string]any)["name"])
+	}
+	for _, name := range []string{"DID", "fixBatchV1_2", "XChainBridge", "Ignored", "storedup"} {
+		_, rpcErr := method.Handle(rpcCtx, json.RawMessage(fmt.Sprintf(`{"feature":%q}`, name)))
+		require.NotNil(t, rpcErr)
+		require.Equal(t, rpcerrors.RpcBAD_FEATURE, rpcErr.Code)
+	}
 	vote := func(id [32]byte, vetoed bool) {
 		t.Helper()
 		params := json.RawMessage(fmt.Sprintf(`{"feature":%q,"vetoed":%t}`, protocol.Hash256Hex(id), vetoed))
@@ -165,6 +182,39 @@ func TestStoredAmendmentVoteNamesAndEligibility(t *testing.T) {
 	table = load()
 	require.NotContains(t, table.Desired(), up)
 	require.Contains(t, table.Desired(), down)
+}
+
+func TestStoredVoteSelectorPrecedence(t *testing.T) {
+	for _, name := range []string{"0", protocol.Hash256Hex(amendment.FeatureFixBatchV1_2)} {
+		t.Run(name, func(t *testing.T) {
+			cfg := &config.Config{DatabasePath: t.TempDir()}
+			_, repo, err := setupStorage(t.Context(), cfg, xrpllog.Discard(), nil)
+			require.NoError(t, err)
+			hash := protocol.Hash256Hex(amendment.FeatureDID)
+			require.NoError(t, repo.Amendment().SaveAmendmentVote(t.Context(), relationaldb.AmendmentVoteRecord{
+				Amendment: hash, Name: name,
+			}))
+			require.NoError(t, repo.Close())
+
+			withVoteLedger(t, cfg.DatabasePath, cfg.Amendments, func(services *types.ServiceGraph) {
+				ctx := &types.RpcContext{Context: t.Context(), Services: services, Role: types.RoleAdmin}
+				params := fmt.Sprintf(`{"feature":%q,"Feature":"fixBatchV1_2","vetoed":true,"VETOED":false}`, name)
+				result, rpcErr := (&handlers.FeatureMethod{}).Handle(ctx, json.RawMessage(params))
+				require.Nil(t, rpcErr)
+				require.Contains(t, result, hash)
+				require.True(t, services.Ledger().(voteLedger).Table().IsVetoed(amendment.FeatureDID))
+			})
+			withVoteLedger(t, cfg.DatabasePath, cfg.Amendments, func(services *types.ServiceGraph) {
+				ctx := &types.RpcContext{Context: t.Context(), Services: services, Role: types.RoleAdmin}
+				result, rpcErr := (&handlers.FeatureMethod{}).Handle(ctx, json.RawMessage(fmt.Sprintf(`{"feature":%q}`, name)))
+				require.Nil(t, rpcErr)
+				require.Equal(t, map[string]any{
+					"name": name, "supported": true, "enabled": false, "vetoed": true,
+				}, result.(map[string]any)[hash])
+				require.False(t, services.Ledger().(voteLedger).Table().IsVetoed(amendment.FeatureFixBatchV1_2))
+			})
+		})
+	}
 }
 
 type blockingVoteStore struct {
