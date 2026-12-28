@@ -581,6 +581,14 @@ func (e *Engine) isCurrentPreferredLCLLocked(ledger consensus.Ledger) bool {
 	return !ok || id == ledger.ID()
 }
 
+// workingLedgerIDLocked is the ledger the round should build on, held or not.
+func (e *Engine) workingLedgerIDLocked() consensus.LedgerID {
+	if e.mode == consensus.ModeWrongLedger {
+		return e.wrongLedgerID
+	}
+	return e.prevLedger.ID()
+}
+
 // resolveTargetLedger returns the locally-held ledger for id (by-hash
 // store, then the just-adopted LCL), or nil if not held yet.
 func (e *Engine) resolveTargetLedger(id consensus.LedgerID) consensus.Ledger {
