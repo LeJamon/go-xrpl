@@ -135,16 +135,6 @@ func ExecuteStrand(
 			if !ok {
 				panic(r)
 			}
-			// Keep unconditional ("perm") removals even on a flow exception —
-			// rippled's permToRemove survives "even if the strand is not
-			// applied". Reference: rippled OfferStream.h permToRemove_.
-			for _, step := range strand {
-				if bs, ok := step.(*BookStep); ok {
-					for k := range bs.PermRemovals() {
-						ofrsToRm[k] = true
-					}
-				}
-			}
 			result = StrandResult{
 				Success:     false,
 				In:          ZeroXRPEitherAmount(),
@@ -161,34 +151,11 @@ func ExecuteStrand(
 		}
 	}()
 
-	// restorePermRemovals unions every BookStep's unconditional ("perm")
-	// removals back into ofrsToRm. These are rippled's FlowOfferStream
-	// permToRemove offers (self-crossed, authorization-failed, expired,
-	// deep-frozen, domain-removed, found-unfunded, found-tiny) which survive "even
-	// if the strand is not applied" and are never rolled back by a limiting-step
-	// reset. It guarantees ofrsToRm carries the full perm set on the failure and
-	// success exits even though the per-step writes already accumulate it, matching
-	// rippled's monotonic permToRemove. Reference: rippled OfferStream.h
-	// permToRemove_; StrandFlow.h (ofrsToRm is passed by reference into every
-	// rev/fwd and never reset).
-	restorePermRemovals := func() {
-		for _, step := range strand {
-			bs, ok := step.(*BookStep)
-			if !ok {
-				continue
-			}
-			for k := range bs.PermRemovals() {
-				ofrsToRm[k] = true
-			}
-		}
-	}
-
 	// failStrand returns the failed-strand result rippled produces when it
 	// returns Result{strand, ofrsToRm}: success=false, zero in/out, the
 	// offers-to-remove and the underlying steps' inactivity preserved. Used for dry strands and for
 	// the re-execution consistency guards below.
 	failStrand := func() StrandResult {
-		restorePermRemovals()
 		return StrandResult{
 			Success:    false,
 			In:         ZeroXRPEitherAmount(),
@@ -223,8 +190,7 @@ func ExecuteStrand(
 	// Reference: rippled StrandFlow.h lines 138-221
 	stepOut := requestedOut
 
-	// ofrsToRm now holds only perm removals (rippled's permToRemove_): every offer
-	// the grooming rule adds here is paired with recordPermRm, while a BECAME
+	// ofrsToRm now holds only perm removals (rippled's permToRemove_): a BECAME
 	// removal is a working-sandbox delete that the sb.Reset() below rolls back on a
 	// limiting step. So, like rippled's monotonic permToRemove_, this set is never
 	// discarded on a reset — a perm removal an over-walk produced is genuinely
@@ -335,8 +301,6 @@ func ExecuteStrand(
 	if strandIn == nil || strandOut == nil {
 		return failStrand()
 	}
-
-	restorePermRemovals()
 
 	return StrandResult{
 		Success:    true,

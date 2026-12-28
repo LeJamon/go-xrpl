@@ -32,11 +32,11 @@ func (e *offerCleanupError) Unwrap() error {
 // as counter_.step() returning false ends OfferStream::step. The synthetic AMM
 // offer is generated outside this walk, so it never flows through here and is
 // never counted toward offersUsed.
-func (s *BookStep) stepOfferCounter() bool {
-	if s.offersUsed >= s.maxOffersToConsume {
+func (c *bookOfferCursor) stepOfferCounter(limit uint32) bool {
+	if c.offersUsed >= limit {
 		return false
 	}
-	s.offersUsed++
+	c.offersUsed++
 	return true
 }
 
@@ -56,7 +56,7 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 		}
 		// A reset restores the book. Each pass must count and classify its
 		// own tips even when an earlier pass marked them for removal.
-		if !s.stepOfferCounter() {
+		if !cursor.stepOfferCounter(s.maxOffersToConsume) {
 			cursor.done = true
 			return nil, [32]byte{}, nil
 		}
@@ -169,10 +169,7 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 			if err := s.removeExpiredOffer(sb, offer, offerKey); err != nil {
 				return nil, [32]byte{}, &offerCleanupError{cause: err}
 			}
-			if ofrsToRm != nil {
-				ofrsToRm[offerKey] = true
-			}
-			s.recordPermRm(offerKey)
+			ofrsToRm[offerKey] = true
 			continue
 		}
 
@@ -388,7 +385,7 @@ func (s *BookStep) offerOutOfDomain(sb *PaymentSandbox, offer *state.LedgerOffer
 // unfunded or holds only a tiny/increased-quality residue, classifying the
 // removal by one comparison against the pristine afView:
 //   - FOUND (also unfunded/tiny in afView → this flow did not touch the owner):
-//     a permanent removal recorded in ofrsToRm/permRm, which survives a
+//     a permanent removal recorded in ofrsToRm, which survives a
 //     limiting-step reset and is erased from both views regardless of TER.
 //   - BECAME (funded in afView → this flow's crossing drained the owner): a plain
 //     working-sandbox delete via dropBecameOffer, which rides the sandbox
@@ -443,7 +440,6 @@ func (s *BookStep) groomUnfundedOffer(sb, afView *PaymentSandbox, offer *state.L
 // unlink those pages in a different order (testnet ledger 22465396).
 func (s *BookStep) removeSteppedOffer(sb *PaymentSandbox, offer *state.LedgerOffer, offerKey [32]byte, owner [20]byte, ofrsToRm map[[32]byte]bool) {
 	ofrsToRm[offerKey] = true
-	s.recordPermRm(offerKey)
 	_ = s.deleteOffer(sb, offer, owner)
 }
 

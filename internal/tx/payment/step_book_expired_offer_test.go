@@ -261,7 +261,6 @@ func TestExpiredOfferCleanupSuccessAndRetry(t *testing.T) {
 	removals, err = fixture.walk()
 	require.NoError(t, err)
 	require.True(t, removals[fixture.offerKey])
-	require.True(t, fixture.step.PermRemovals()[fixture.offerKey])
 	requireExpiredOfferState(t, fixture, false, 0)
 
 	require.NoError(t, offerDeleteInSandbox(fixture.sandbox, fixture.offerKey))
@@ -299,7 +298,6 @@ func TestSponsoredExpiredOfferCleanupAdjustsReserveCounts(t *testing.T) {
 	removals, err = fixture.walk()
 	require.NoError(t, err)
 	require.True(t, removals[fixture.offerKey])
-	require.True(t, fixture.step.PermRemovals()[fixture.offerKey])
 	requireExpiredOfferState(t, fixture, false, 0)
 	requireAccountOwnerCounts(t, fixture.sandbox, fixture.owner, tx.OwnerCounts{})
 	requireAccountOwnerCounts(t, fixture.sandbox, fixture.sponsor, tx.OwnerCounts{})
