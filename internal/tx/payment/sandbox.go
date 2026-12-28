@@ -12,6 +12,9 @@ import (
 	"github.com/LeJamon/go-xrpl/keylet"
 )
 
+// maxEncodedDrops is the largest amount a serialized native amount can hold.
+const maxEncodedDrops = 1<<61 - 1
+
 // PaymentSandbox provides isolated, reversible state changes for payment processing.
 // It wraps a LedgerView and tracks modifications without immediately applying them.
 // Credits made during payment execution are tracked via DeferredCredits to prevent
@@ -55,6 +58,9 @@ type PaymentSandbox struct {
 
 	// tab holds deferred credits for balance adjustments
 	tab *DeferredCredits
+
+	// wideBalances holds the XRP balances that do not fit an encoded AccountRoot.
+	wideBalances map[[20]byte]uint64
 
 	// dropsDestroyed tracks XRP destroyed during this sandbox's operations
 	dropsDestroyed drops.XRPAmount
@@ -465,6 +471,49 @@ func (s *PaymentSandbox) getDeletedFinalState(key [32]byte) []byte {
 		return nil
 	}
 	return s.deletedFinalStates[key]
+}
+
+// readXRPAccount reads an AccountRoot with the balance last set by
+// updateXRPBalance, even when its encoding cannot hold it.
+func (s *PaymentSandbox) readXRPAccount(accountID [20]byte) (*state.AccountRoot, error) {
+	account, err := tx.ReadAccountRoot(s, accountID)
+	if err != nil || account == nil {
+		return nil, err
+	}
+	if balance, ok := s.wideBalances[accountID]; ok {
+		account.Balance = balance
+	}
+	return account, nil
+}
+
+func (s *PaymentSandbox) updateXRPBalance(accountID [20]byte, account *state.AccountRoot, balance uint64) error {
+	account.Balance = min(balance, maxEncodedDrops)
+	data, err := state.SerializeAccountRoot(account)
+	if err != nil {
+		return err
+	}
+	if err := s.Update(keylet.Account(accountID), data); err != nil {
+		return err
+	}
+	if balance <= maxEncodedDrops {
+		delete(s.wideBalances, accountID)
+		return nil
+	}
+	if s.wideBalances == nil {
+		s.wideBalances = make(map[[20]byte]uint64)
+	}
+	s.wideBalances[accountID] = balance
+	return nil
+}
+
+func (s *PaymentSandbox) creditXRP(accountID [20]byte, account *state.AccountRoot, drops int64) error {
+	balance, err := tx.NewXRPAmount(int64(account.Balance)).AddWithNumberContext(
+		tx.NewXRPAmount(drops), s.NumberContext(), state.RoundToNearest,
+	)
+	if err != nil {
+		return err
+	}
+	return s.updateXRPBalance(accountID, account, uint64(balance.Drops()))
 }
 
 // AdjustDropsDestroyed records XRP that has been destroyed
@@ -1007,6 +1056,9 @@ func (s *PaymentSandbox) Apply(to *PaymentSandbox) error {
 	if s.parent != to {
 		return errors.New("PaymentSandbox.Apply: parent mismatch")
 	}
+	if len(s.wideBalances) > 0 {
+		return errXRPBalanceOutOfRange
+	}
 
 	var reinserted map[[32]byte]bool
 	for key := range s.insertions {
@@ -1127,6 +1179,9 @@ func (s *PaymentSandbox) ApplyToView(view tx.LedgerView) error {
 	if s.parent != nil {
 		return errors.New("PaymentSandbox.ApplyToView: not a root sandbox")
 	}
+	if len(s.wideBalances) > 0 {
+		return errXRPBalanceOutOfRange
+	}
 
 	// Apply deletions - but first apply any final state modifications
 	for key := range s.deletions {
@@ -1184,6 +1239,7 @@ func (s *PaymentSandbox) Reset() {
 	s.deletedFinalStates = make(map[[32]byte][]byte)
 	s.replaced = nil
 	s.tab = newDeferredCredits()
+	s.wideBalances = nil
 	s.dropsDestroyed = drops.XRPAmount(0)
 }
 

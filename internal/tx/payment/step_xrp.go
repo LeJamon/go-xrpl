@@ -1,9 +1,6 @@
 package payment
 
 import (
-	"errors"
-
-	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -93,7 +90,7 @@ func (s *XRPEndpointStep) Rev(
 
 	// The account is read once for the liquidity check and the transfer;
 	// nothing writes it in between.
-	account, readErr := tx.ReadAccountRoot(sb, s.account)
+	account, readErr := sb.readXRPAccount(s.account)
 	balance := s.liquidOf(sb, account)
 
 	var result int64
@@ -105,25 +102,8 @@ func (s *XRPEndpointStep) Rev(
 		result = min(balance, out.XRP)
 	}
 
-	// Execute the transfer. rippled's revImp credits regardless of isLast_ and
-	// returns {0,0} on any non-tesSUCCESS accountSend, so a genuine failure must
-	// dry the strand in both directions.
-	//
-	// The one accommodation is the destination endpoint when the credit pushes
-	// its balance above the serializable range (e.g. a receive-max / sell-flag
-	// deliver): rippled's STAmount tolerates such transient over-range values
-	// during the reverse pass, but our binary codec does not. That credit never
-	// has to persist — the limiting BookStep resets this sandbox and the forward
-	// pass re-credits a bounded amount — so we treat that specific error as the
-	// expected codec artifact (accountSend reports it via errXRPBalanceOutOfRange)
-	// and cache the result as rippled would, while any other (genuine) credit
-	// failure still dries the strand.
-	err := s.accountSend(sb, result, account, readErr)
-	if err != nil {
-		if !s.isLast || !errors.Is(err, errXRPBalanceOutOfRange) {
-			return ZeroXRPEitherAmount(), ZeroXRPEitherAmount()
-		}
-		sb.CreditHook([20]byte{}, s.account, tx.NewXRPAmount(result), tx.NewXRPAmount(-int64(account.Balance)))
+	if err := s.accountSend(sb, result, account, readErr); err != nil {
+		return ZeroXRPEitherAmount(), ZeroXRPEitherAmount()
 	}
 
 	s.cache = &result
@@ -142,7 +122,7 @@ func (s *XRPEndpointStep) Fwd(
 		return ZeroXRPEitherAmount(), ZeroXRPEitherAmount()
 	}
 
-	account, readErr := tx.ReadAccountRoot(sb, s.account)
+	account, readErr := sb.readXRPAccount(s.account)
 	balance := s.liquidOf(sb, account)
 
 	var result int64
@@ -309,28 +289,21 @@ func (s *XRPEndpointStep) accountSend(sb *PaymentSandbox, amount int64, account 
 	}
 
 	var sender, receiver [20]byte
+	var err error
 	preCreditBalance := int64(account.Balance)
 	if s.isLast {
 		receiver = s.account
 		preCreditBalance = -preCreditBalance
-		if account.Balance+uint64(amount) > uint64(drops.MaxDrops) {
-			return errXRPBalanceOutOfRange
-		}
-		account.Balance += uint64(amount)
+		err = sb.creditXRP(s.account, account, amount)
 	} else {
 		sender = s.account
 		if account.Balance < uint64(amount) {
 			sb.markFundsFailure()
 			return errInsufficientFunds
 		}
-		account.Balance -= uint64(amount)
+		err = sb.updateXRPBalance(s.account, account, account.Balance-uint64(amount))
 	}
-
-	data, err := state.SerializeAccountRoot(account)
 	if err != nil {
-		return err
-	}
-	if err := sb.Update(keylet.Account(s.account), data); err != nil {
 		return err
 	}
 	sb.CreditHook(sender, receiver, tx.NewXRPAmount(amount), tx.NewXRPAmount(preCreditBalance))
