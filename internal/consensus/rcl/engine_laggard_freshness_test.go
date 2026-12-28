@@ -187,6 +187,36 @@ type laggardValidator struct {
 func (a *laggardValidator) HasValidatorKeys() bool          { return a.configured }
 func (a *laggardValidator) GetValidatedLedgerIndex() uint32 { return a.validated }
 
+type installingValidator struct {
+	*laggardValidator
+}
+
+func (a *installingValidator) GetTrustedValidatorsAndQuorum() ([]consensus.NodeID, int) {
+	a.validated = 99
+	return a.mockAdaptor.GetTrustedValidatorsAndQuorum()
+}
+
+func TestFirstValidationDuringPauseDecision(t *testing.T) {
+	a := &installingValidator{&laggardValidator{mockAdaptor: newMockAdaptor(), configured: true}}
+	a.now = time.Unix(1_800_000_000, 0).UTC()
+	a.quorum = 2
+	peers := []consensus.NodeID{{1}, {2}, {3}}
+	a.setTrusted(peers)
+	e := NewEngine(a, DefaultConfig())
+	e.prevLedger = a.lastLCL
+	e.validationTracker = NewValidationTracker(a.quorum)
+	e.validationTracker.SetNow(a.Now)
+	e.validationTracker.setTrusted(peers)
+	for i, seq := range []uint32{99, 100, 100} {
+		require.True(t, e.validationTracker.Add(makeTrustedValidation(peers[i], consensus.LedgerID{byte(seq)}, seq, a.now)))
+	}
+
+	require.Zero(t, a.validated)
+	require.True(t, e.shouldPause(time.Second))
+	require.EqualValues(t, 99, a.validated)
+	require.False(t, e.shouldPause(time.Second))
+}
+
 func TestLaggardPauseCountsLocalValidator(t *testing.T) {
 	for _, tc := range []struct {
 		name              string

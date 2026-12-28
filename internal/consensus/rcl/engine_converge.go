@@ -115,8 +115,10 @@ func (e *Engine) shouldPause(roundTime time.Duration) bool {
 	totalValidators := len(trusted)
 	// The scan also expires stale support needed by the next consensus check.
 	laggards, offline := e.countLaggardsAndOfflineLocked(prevSeq, trusted)
-	if !e.validatorConfigured() || validatedSeq == 0 || validatedSeq >= prevSeq ||
-		laggards == 0 || totalValidators == 0 {
+	// The first validated ledger can arrive during the scan. Only the phase
+	// uses the earlier sequence.
+	if validatedSeq >= prevSeq || laggards == 0 || totalValidators == 0 ||
+		!e.validatorConfigured() || e.validatedSeqLocked() == 0 {
 		return false
 	}
 	if e.timing.LedgerMaxConsensus > 0 && roundTime.Truncate(time.Millisecond) > e.timing.LedgerMaxConsensus {
