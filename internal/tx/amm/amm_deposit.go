@@ -161,13 +161,6 @@ func (a *AMMDeposit) Validate() error {
 		}
 	}
 
-	// MPTokensV2 makes EPrice issue-agnostic; its value is still validated here.
-	if hasAmount && hasEPrice {
-		if err := validateAMMAmount(*a.EPrice); err != nil {
-			return err
-		}
-	}
-
 	// Reference: rippled AMMDeposit.cpp lines 156-160
 	if a.TradingFee != nil && *a.TradingFee > tradingFeeThreshold {
 		return ter.Errorf(ter.TemBAD_FEE, "TradingFee must be 0-1000")
@@ -177,11 +170,14 @@ func (a *AMMDeposit) Validate() error {
 }
 
 func (a *AMMDeposit) PreflightRules(rules *amendment.Rules) error {
-	if a.Amount == nil || a.EPrice == nil || rules.Enabled(amendment.FeatureMPTokensV2) {
+	if a.Amount == nil || a.EPrice == nil {
 		return nil
 	}
-	amountAsset := amountAsset(*a.Amount)
-	return validateAMMAmountWithPair(*a.EPrice, &amountAsset, &amountAsset, false)
+	if rules.Enabled(amendment.FeatureMPTokensV2) {
+		return validateAMMAmount(*a.EPrice)
+	}
+	asset := amountAsset(*a.Amount)
+	return validateAMMAmountWithPair(*a.EPrice, &asset, &asset, false)
 }
 
 func (a *AMMDeposit) Flatten() (map[string]any, error) {
