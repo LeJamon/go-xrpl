@@ -441,6 +441,17 @@ func TestFeatureValidatedMajority(t *testing.T) {
 				list, rpcErr := method.Handle(ctx, nil)
 				require.Nil(t, rpcErr)
 				entries := list.(map[string]any)["features"].(map[string]any)
+				if tc.validated == nil {
+					const key = "303ACB16CF8DBD3B5C34F131A9D19A7DE01AE05F480A8A682B869D1B4AAC8CFC"
+					require.Equal(t, map[string]any{"name": "fixCleanup3_1_3", "enabled": false, "supported": true}, entries[key])
+					admin := *ctx
+					admin.Role = types.RoleAdmin
+					result, err := method.Handle(&admin, json.RawMessage(`{"feature":"fixCleanup3_1_3"}`))
+					require.Nil(t, err)
+					require.Equal(t, map[string]any{
+						key: map[string]any{"name": "fixCleanup3_1_3", "enabled": false, "supported": true, "vetoed": false},
+					}, result)
+				}
 				single, rpcErr := method.Handle(ctx, json.RawMessage(`{"feature":"DID"}`))
 				require.Nil(t, rpcErr)
 				response := single.(map[string]any)

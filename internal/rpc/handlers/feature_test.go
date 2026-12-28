@@ -185,6 +185,25 @@ func (*voteRecordingController) GetClosedLedgerView() (types.LedgerStateView, er
 	return nil, nil
 }
 
+func TestFeatureWithoutValidatedView(t *testing.T) {
+	ctrl := &voteRecordingController{table: amendment.NewTable()}
+	ctx := &types.RpcContext{
+		Context:  t.Context(),
+		Role:     types.RoleAdmin,
+		Services: types.NewTestServiceGraph(&types.ServiceContainer{Ledger: ctrl}),
+	}
+	ctrl.table.Enable(amendment.FeatureDID)
+	ctrl.table.Enable(amendment.FeatureMPTokensV2)
+	result, err := (&FeatureMethod{}).Handle(ctx, nil)
+	require.Nil(t, err)
+	entries := result.(map[string]any)["features"].(map[string]any)
+	require.Equal(t, map[string]any{"name": "DID", "enabled": true, "supported": true}, entries[featureHex(amendment.FeatureDID)])
+	require.Equal(t, map[string]any{"enabled": true, "supported": false}, entries[featureHex(amendment.FeatureMPTokensV2)])
+	require.Equal(t, map[string]any{
+		"name": "fixCleanup3_1_3", "enabled": false, "supported": true, "vetoed": false,
+	}, entries[featureHex(amendment.FeatureFixCleanup3_1_3)])
+}
+
 // The vetoed parameter follows rippled AmendmentTableImpl::veto / unVeto: a
 // veto only changes and persists an up vote, but adds the amendment to the
 // table; an unveto only changes and persists a down vote of a listed one.
