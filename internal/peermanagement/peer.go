@@ -1889,13 +1889,15 @@ func (p *Peer) addSquelch(validator []byte, duration time.Duration) (bool, strin
 // onDropDisconnect hook. Re-attaching releases the prior Consumer so
 // the Manager's refcount stays balanced.
 func (p *Peer) attachUsage(c *resource.Consumer, onDrop func()) {
+	// Info takes usageMu under mu, so read the key before taking usageMu.
+	publicKey := p.RemotePublicKeyEncoded()
 	p.usageMu.Lock()
 	defer p.usageMu.Unlock()
 	if p.usage != nil {
 		p.usage.Release()
 	}
 	if c != nil {
-		c.SetPublicKey(p.RemotePublicKeyEncoded())
+		c.SetPublicKey(publicKey)
 	}
 	p.usage = c
 	p.usageReleased = false
