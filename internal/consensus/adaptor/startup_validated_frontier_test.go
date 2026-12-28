@@ -4,8 +4,15 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/stretchr/testify/require"
 )
+
+type uncachedValidatedLedgers struct{ adaptorLedgers }
+
+func (uncachedValidatedLedgers) GetCachedLedgerByHash([32]byte) (*ledger.Ledger, bool) {
+	return nil, false
+}
 
 func TestFreshNonStandaloneValidatedFrontierAdvancesAtQuorum(t *testing.T) {
 	svc := adg_newNonStandaloneService(t)
@@ -25,4 +32,11 @@ func TestFreshNonStandaloneValidatedFrontierAdvancesAtQuorum(t *testing.T) {
 	require.Equal(t, closed.Hash(), validated.Hash())
 	require.Equal(t, consensus.LedgerID(closed.Hash()), a.GetValidatedLedgerHash())
 	require.Equal(t, closed.Sequence(), a.GetValidatedLedgerIndex())
+
+	uncached := New(Config{LedgerService: uncachedValidatedLedgers{svc}})
+	id := uncached.GetValidatedLedgerHash()
+	require.Equal(t, consensus.LedgerID(closed.Hash()), id)
+	_, err := uncached.GetLedger(id)
+	require.ErrorIs(t, err, errLedgerNotFound)
+	require.Equal(t, closed.Sequence(), uncached.GetValidatedLedgerIndex())
 }
