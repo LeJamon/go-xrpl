@@ -107,75 +107,63 @@ func (e *Engine) shouldPause(roundTime time.Duration) bool {
 	if e.prevLedger == nil {
 		return false
 	}
-	// Early-out: not a validator, no validation history, nothing ahead, or
-	// past the hard timeout. Skipping with no prior validation lets bootstrap
-	// rounds run — pause guards ongoing drift, not startup.
-	if !e.adaptor.IsValidator() {
-		return false
-	}
-	if e.ourLastValidatedSeq == 0 {
-		return false
-	}
-	if e.timing.LedgerMaxConsensus > 0 && roundTime > e.timing.LedgerMaxConsensus {
-		return false
-	}
-
 	prevSeq := e.prevLedger.Seq()
 	validatedSeq := e.validatedSeqLocked()
-	if validatedSeq >= prevSeq {
+	trusted, quorum := e.adaptor.GetTrustedValidatorsAndQuorum()
+	totalValidators := len(trusted)
+	// The scan also expires stale support needed by the next consensus check.
+	laggards, offline := e.countLaggardsAndOfflineLocked(prevSeq, trusted)
+	// The first validated ledger can arrive during the scan. Only the phase
+	// uses the earlier sequence.
+	if validatedSeq >= prevSeq || laggards == 0 || totalValidators == 0 ||
+		!e.validatorConfigured() || e.validatedSeqLocked() == 0 {
+		return false
+	}
+	if e.timing.LedgerMaxConsensus > 0 && roundTime.Truncate(time.Millisecond) > e.timing.LedgerMaxConsensus {
 		return false
 	}
 	ahead := prevSeq - validatedSeq
-	if ahead == 0 {
-		return false
-	}
 
-	trusted, quorum := e.adaptor.GetTrustedValidatorsAndQuorum()
-	totalValidators := len(trusted)
-	if totalValidators == 0 {
-		return false
-	}
-	if quorum == 0 {
-		return false
-	}
-
-	laggards, offline := e.countLaggardsAndOfflineLocked(prevSeq, trusted)
-	if laggards == 0 {
-		return false
-	}
-
-	// Phase-progressive threshold: each ledger we're ahead cycles through 5
-	// phases of increasing strictness — phase 0 pauses on a single laggard,
-	// maxPausePhase pauses unconditionally.
+	// Each ledger ahead advances the threshold from quorum to unanimity.
 	const maxPausePhase = 4
 	phase := int(ahead-1) % (maxPausePhase + 1)
 
 	switch phase {
 	case 0:
-		// Pause when laggards+offline exceed quorum slack.
-		if laggards+offline > totalValidators-quorum {
+		// An unavailable quorum exceeds the trusted count, so its unsigned slack wraps.
+		if quorum <= totalValidators && laggards+offline > totalValidators-quorum {
 			return logPauseLocked(e, ahead, laggards, offline, totalValidators, quorum, phase)
 		}
 	case maxPausePhase:
 		// No tolerance — strictest phase.
 		return logPauseLocked(e, ahead, laggards, offline, totalValidators, quorum, phase)
 	default:
-		// Intermediate: require the non-laggard ratio to clear quorum + a
-		// linear share of slack.
-		nonLaggards := float64(totalValidators - laggards - offline)
-		quorumRatio := float64(quorum) / float64(totalValidators)
+		// Round the product separately to preserve the single-precision pause threshold.
+		total := float32(totalValidators)
+		nonLaggards := float32(totalValidators - laggards - offline)
+		quorumRatio := float32(quorum) / total
 		allowedDissent := 1.0 - quorumRatio
-		phaseFactor := float64(phase) / float64(maxPausePhase)
-		if nonLaggards/float64(totalValidators) < quorumRatio+(allowedDissent*phaseFactor) {
+		phaseFactor := float32(phase) / maxPausePhase
+		threshold := quorumRatio + float32(allowedDissent*phaseFactor)
+		if nonLaggards/total < threshold {
 			return logPauseLocked(e, ahead, laggards, offline, totalValidators, quorum, phase)
 		}
 	}
 	return false
 }
 
-// validatedSeqLocked returns the most-recently fully-validated seq (0 if
-// none), from the adaptor's validated hash+ledger. Caller must hold e.mu.
+func (e *Engine) validatorConfigured() bool {
+	if source, ok := e.adaptor.(interface{ HasValidatorKeys() bool }); ok {
+		return source.HasValidatorKeys()
+	}
+	return e.adaptor.IsValidator()
+}
+
+// The installed validated ledger can outlive its entry in the history cache.
 func (e *Engine) validatedSeqLocked() uint32 {
+	if source, ok := e.adaptor.(interface{ GetValidatedLedgerIndex() uint32 }); ok {
+		return source.GetValidatedLedgerIndex()
+	}
 	vh := e.adaptor.GetValidatedLedgerHash()
 	if vh == (consensus.LedgerID{}) {
 		return 0
@@ -342,12 +330,10 @@ func (e *Engine) canBeCurrentLocked(candidate consensus.Ledger) bool {
 	return true
 }
 
-// validationLaggardFreshness (20s): a validation older than this counts
-// the peer as offline, not a laggard. Shorter than the 3m/5m isCurrent
-// windows — laggard accounting wants "validated in the last interval".
+// The pause uses a shorter freshness window than validation admission.
 const validationLaggardFreshness = 20 * time.Second
 
-// countLaggardsAndOfflineLocked partitions trusted validators (except us)
+// countLaggardsAndOfflineLocked partitions all trusted validators
 // by their latest fresh validation: laggards have a fresh validation at
 // seq < prevSeq (haven't advanced past our prev); offline have none or
 // only a stale one. seq >= prevSeq counts as neither. Caller must hold e.mu.
@@ -355,29 +341,27 @@ func (e *Engine) countLaggardsAndOfflineLocked(prevSeq uint32, trusted []consens
 	if e.validationTracker == nil {
 		return 0, 0
 	}
-	self, _ := e.adaptor.GetValidatorKey()
-	now := e.adaptor.Now()
-	for _, k := range trusted {
-		if k == self {
-			continue
+	vt := e.validationTracker
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
+	pending := make(map[consensus.NodeID]struct{}, len(trusted))
+	for _, id := range trusted {
+		pending[id] = struct{}{}
+	}
+	// The admission cutoff is fixed, but freshness can expire during the scan.
+	vt.visitCurrentLocked(e.adaptor.Now().Truncate(time.Second), func(id consensus.NodeID, v *consensus.Validation) {
+		if e.adaptor.Now().Unix() >= v.SeenTime.Add(validationLaggardFreshness).Unix() {
+			return
 		}
-		v := e.validationTracker.latestValidation(k)
-		if v == nil {
-			offline++
-			continue
+		if _, ok := pending[id]; !ok {
+			return
 		}
-		seen := v.SeenTime
-		if seen.IsZero() {
-			seen = v.SignTime
-		}
-		if !seen.IsZero() && now.Sub(seen) > validationLaggardFreshness {
-			offline++
-			continue
-		}
+		delete(pending, id)
 		if v.LedgerSeq < prevSeq {
 			laggards++
 		}
-	}
+	})
+	offline = len(pending)
 	return laggards, offline
 }
 
@@ -462,7 +446,7 @@ func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
 	agree, disagree := e.countAgreement()
 	total := agree + disagree
 
-	state := e.checkConsensusState(roundTime, agree, total)
+	state, finished := e.checkConsensusState(roundTime, agree, total)
 
 	if state == consensusStateNo {
 		return
@@ -518,10 +502,6 @@ func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
 			e.acceptLedger(consensus.ResultSuccess)
 		})
 	case consensusStateMovedOn:
-		finished := 0
-		if e.validationTracker != nil && e.prevLedger != nil {
-			finished = e.validationTracker.proposersFinished(e.prevLedger)
-		}
 		slog.Info("consensus moved on, accepting",
 			"t", "consensus",
 			"event", "moved-on",
@@ -611,9 +591,14 @@ func (e *Engine) reproposeCurrentLocked() {
 //  6. else                                                     → No
 //
 // "stalled" requires haveCloseTimeConsensus and every dispute Stalled.
-func (e *Engine) checkConsensusState(roundTime time.Duration, agree, currentProposers int) consensusState {
+func (e *Engine) checkConsensusState(roundTime time.Duration, agree, currentProposers int) (consensusState, int) {
+	// Counting successors also expires stale support, even when agreement wins.
+	finished := 0
+	if e.prevLedger != nil && e.validationTracker != nil {
+		finished = e.validationTracker.proposersFinished(e.prevLedger)
+	}
 	if roundTime <= e.timing.LedgerMinConsensus {
-		return consensusStateNo
+		return consensusStateNo, finished
 	}
 
 	// 3/4 prev-proposers pause: with fewer than 3/4 of last round's proposers
@@ -621,7 +606,7 @@ func (e *Engine) checkConsensusState(roundTime time.Duration, agree, currentProp
 	// Skipped at prevProposers==0 so a 1-node soak can't freeze.
 	if e.prevProposers > 0 && currentProposers < (e.prevProposers*3/4) {
 		if roundTime < (e.prevRoundTime + e.timing.LedgerMinConsensus) {
-			return consensusStateNo
+			return consensusStateNo, finished
 		}
 	}
 
@@ -639,23 +624,22 @@ func (e *Engine) checkConsensusState(roundTime time.Duration, agree, currentProp
 		stalled = e.disputeTracker.allStalled(e.parms, proposing, e.peerUnchangedCounter)
 	}
 	if checkConsensusReached(agree, currentProposers, proposing, e.thresholds.MinConsensusPct, reachedMax, stalled) {
-		return consensusStateYes
+		return consensusStateYes, finished
 	}
 
 	// MovedOn denominator is current-round proposers (not prevProposers):
 	// peers stop proposing for our round as they advance.
 	if e.prevLedger != nil && e.validationTracker != nil {
-		finished := e.validationTracker.proposersFinished(e.prevLedger)
 		if checkConsensusReached(finished, currentProposers, false, e.thresholds.MinConsensusPct, reachedMax, false) {
-			return consensusStateMovedOn
+			return consensusStateMovedOn, finished
 		}
 	}
 
 	if e.timing.LedgerAbandonConsensus > 0 && e.abandonDeadlineExceeded(roundTime) {
-		return consensusStateExpired
+		return consensusStateExpired, finished
 	}
 
-	return consensusStateNo
+	return consensusStateNo, finished
 }
 
 // checkConsensusReached: true when agreeing/total meets minPct. Empty set
