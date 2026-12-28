@@ -507,15 +507,9 @@ func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
 		e.leaveConsensusLocked()
 	}
 
-	// Close-time consensus gates every accept path. Re-try once here in case
-	// the caller (OnProposal/OnTxSet) skipped phaseEstablish.
+	// A revised local position first counts on the next establish tick.
 	if !e.closeTime.haveConsensus {
-		e.recordHeartbeatStageLocked(stages, "close-time-consensus", func() {
-			e.updateCloseTimePosition()
-		})
-		if !e.closeTime.haveConsensus {
-			return
-		}
+		return
 	}
 
 	switch state {
