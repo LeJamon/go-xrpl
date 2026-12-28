@@ -64,3 +64,43 @@ func TestIOUEscrow_CreatePrecisionLossBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestIOUEscrow_FinishDeliversAmountMinusFee(t *testing.T) {
+	tests := []struct {
+		mantissa      int64
+		exponent      int
+		wantDelivered int64
+	}{
+		{mantissa: 4_000_000_000_000_000, exponent: -15, wantDelivered: 3_200_000_000_000_000},
+		{mantissa: 6_000_000_000_000_000, exponent: -96, wantDelivered: 4_800_000_000_000_000},
+		{mantissa: 4_000_000_000_000_000, exponent: -96, wantDelivered: 4_000_000_000_000_000},
+	}
+	for _, largeMantissa := range []bool{false, true} {
+		for _, tt := range tests {
+			for _, submitter := range []string{"alice", "bob"} {
+				t.Run(fmt.Sprintf("largeMantissa=%t/amount=%de%d/submitter=%s", largeMantissa, tt.mantissa, tt.exponent, submitter), func(t *testing.T) {
+					env, gw, alice, bob := newIOURoundingEnv(t, largeMantissa)
+					env.SetTransferRate(gw, 1_250_000_000)
+					env.Close()
+					amount := tx.NewIssuedAmount(tt.mantissa, tt.exponent, "USD", gw.Address)
+					jtx.RequireTxSuccess(t, env.Submit(payment.PayIssued(gw, alice, amount).Build()))
+					env.Close()
+
+					sequence := env.Seq(alice)
+					jtx.RequireTxSuccess(t, env.Submit(escrow.EscrowCreate(alice, bob, 0).
+						IOUAmount(amount).FinishTime(env.Now().Add(time.Second)).Build()))
+					env.Close()
+
+					finisher := map[string]*jtx.Account{"alice": alice, "bob": bob}[submitter]
+					jtx.RequireTxSuccess(t, env.Submit(escrow.EscrowFinish(finisher, alice, sequence).Build()))
+					env.Close()
+
+					want := tx.NewIssuedAmount(tt.wantDelivered, tt.exponent, "USD", gw.Address)
+					require.Equal(t, want, *env.IOUBalance(bob, gw, "USD"))
+					require.True(t, env.IOUBalance(alice, gw, "USD").IsZero())
+					require.False(t, env.LedgerEntryExists(keylet.Escrow(alice.ID, sequence)))
+				})
+			}
+		}
+	}
+}

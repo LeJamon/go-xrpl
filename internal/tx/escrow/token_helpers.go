@@ -529,9 +529,19 @@ func escrowUnlockIOU(
 	// Compute final amount after transfer fee
 	finalAmt := amount
 	if !senderIsIssuer && !receiverIsIssuer && effectiveRate != parityRate {
-		// fee = amount - divideRound(amount, rate, issue, true)
-		// finalAmt = amount - fee = divideRound(amount, rate, issue, true)
-		finalAmt = divideAmountByRate(amount, effectiveRate, numberContext)
+		// amount - fee and the quotient differ next to the smallest IOU value.
+		fee, err := amount.SubWithNumberContext(
+			divideAmountByRate(amount, effectiveRate, numberContext),
+			numberContext,
+			state.RoundToNearest,
+		)
+		if err != nil {
+			return ter.TefINTERNAL
+		}
+		finalAmt, err = amount.SubWithNumberContext(fee, numberContext, state.RoundToNearest)
+		if err != nil {
+			return ter.TefINTERNAL
+		}
 	}
 
 	// Validate the line limit if the receiver is not creating a new trust line
