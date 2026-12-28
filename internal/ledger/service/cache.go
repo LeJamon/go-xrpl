@@ -89,7 +89,7 @@ func (s *Service) trackValidatedPersistence(seq uint32, hash [32]byte, recoverab
 	s.completeMu.Lock()
 	defer s.completeMu.Unlock()
 	s.ensureCompleteLedgerStateLocked()
-	if failed := s.failedValidatedLedgers[seq]; failed != nil && failed.Hash() != hash {
+	if failed := s.failedValidatedLedgers[seq].tree; failed != nil && failed.Hash() != hash {
 		delete(s.failedValidatedLedgers, seq)
 	}
 	s.nextCompleteLedgerToken++
@@ -138,14 +138,15 @@ func (s *Service) recordValidatedPersistenceForLedger(seq uint32, token uint64, 
 		return
 	}
 	if !success || seq < s.completeLedgerFloor {
+		historyOnly := s.historyOnlyLedgers.contains(seq)
 		s.removeCoverageLocked(seq)
 		if seq < s.completeLedgerFloor {
 			delete(s.failedValidatedLedgers, seq)
 		} else if l != nil {
 			if s.failedValidatedLedgers == nil {
-				s.failedValidatedLedgers = make(map[uint32]*ledger.Ledger)
+				s.failedValidatedLedgers = make(map[uint32]failedValidatedLedger)
 			}
-			s.failedValidatedLedgers[seq] = l
+			s.failedValidatedLedgers[seq] = failedValidatedLedger{tree: l, historyOnly: historyOnly}
 			s.pruneFailedValidatedLedgersLocked(seq)
 		}
 		return
@@ -183,8 +184,12 @@ func (s *Service) evictLedgerWrite(l *ledger.Ledger) {
 	if tracked && trackedHash != hash {
 		return
 	}
-	if failed := s.failedValidatedLedgers[seq]; failed != nil && failed.Hash() == hash {
-		return
+	if failed := s.failedValidatedLedgers[seq]; failed.tree != nil && failed.tree.Hash() == hash {
+		if s.nodeStore != nil && s.shamapFamily != nil {
+			return
+		}
+		failed.historyOnly = true
+		s.failedValidatedLedgers[seq] = failed
 	}
 	_, pending := s.completeLedgerTokens[seq]
 	complete := s.completedLedgers != nil && s.completedLedgers.contains(seq)
@@ -226,7 +231,7 @@ func (s *Service) invalidateCompleteLedgerHash(seq uint32, hash [32]byte) {
 	}
 	s.completeMu.Lock()
 	s.ensureCompleteLedgerStateLocked()
-	if failed := s.failedValidatedLedgers[seq]; failed != nil && failed.Hash() == hash {
+	if failed := s.failedValidatedLedgers[seq].tree; failed != nil && failed.Hash() == hash {
 		delete(s.failedValidatedLedgers, seq)
 	}
 	if s.completeLedgerHashes[seq] == hash {

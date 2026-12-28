@@ -54,6 +54,11 @@ type eventPublisher struct {
 	serverStatusCallback    ServerStatusCallback
 }
 
+type failedValidatedLedger struct {
+	tree        *ledger.Ledger
+	historyOnly bool
+}
+
 type historyComponent struct {
 	// mu owns ledger history, hash/cache indexes, and transaction indexes.
 	// Operations that also change the open/closed/validated frontier take
@@ -78,7 +83,7 @@ type historyComponent struct {
 	// persistence failed after they left the completion set. History eviction
 	// may remove their normal lookup entry, but a local retry still owns these
 	// trees until they are repaired, invalidated, or cross the retention floor.
-	failedValidatedLedgers map[uint32]*ledger.Ledger
+	failedValidatedLedgers map[uint32]failedValidatedLedger
 	// persistFailures counts consecutive failed validated-ledger persists;
 	// completeMu guards it and lastFailedPersist.
 	persistFailures   uint32

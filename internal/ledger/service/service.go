@@ -632,7 +632,7 @@ func New(cfg Config) (*Service, error) {
 			completedLedgers:       newCompleteLedgerSet(),
 			completeLedgerHashes:   make(map[uint32][32]byte),
 			completeLedgerTokens:   make(map[uint32]uint64),
-			failedValidatedLedgers: make(map[uint32]*ledger.Ledger),
+			failedValidatedLedgers: make(map[uint32]failedValidatedLedger),
 			sweepInterval:          sweepInterval,
 		},
 		pendingValidation:    make(map[[32]byte]*LedgerAcceptedEvent),

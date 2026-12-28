@@ -467,8 +467,8 @@ func (s *Service) stateRetentionLedgersLocked() []*ledger.Ledger {
 		add(l)
 	}
 	s.completeMu.RLock()
-	for _, l := range s.failedValidatedLedgers {
-		add(l)
+	for _, failed := range s.failedValidatedLedgers {
+		add(failed.tree)
 	}
 	s.completeMu.RUnlock()
 	for _, job := range s.persistQueue {

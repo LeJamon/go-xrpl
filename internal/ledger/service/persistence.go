@@ -151,9 +151,9 @@ func (s *Service) retryFailedValidatedLedgersAfterPersist(seq uint32) {
 	window := s.ledgerCacheSize()
 	var failed []*ledger.Ledger
 	s.completeMu.RLock()
-	for candidate, l := range s.failedValidatedLedgers {
+	for candidate, entry := range s.failedValidatedLedgers {
 		if candidate < seq && seq-candidate <= window && candidate >= s.completeLedgerFloor {
-			failed = append(failed, l)
+			failed = append(failed, entry.tree)
 		}
 	}
 	s.completeMu.RUnlock()
@@ -188,12 +188,14 @@ func (p *persistenceWorker) enqueueLedgerPersist(l *ledger.Ledger, kind ledgerPe
 	seq := l.Sequence()
 	validated := kind != persistNodeData
 	updatesTip := kind == persistValidatedTip
+	recoverable := true
 	p.persistMu.Lock()
 	if kind == retryValidatedHistory {
 		s.completeMu.RLock()
-		stillFailed := s.failedValidatedLedgers[seq] == l
+		failed := s.failedValidatedLedgers[seq]
 		s.completeMu.RUnlock()
-		if !stillFailed {
+		recoverable = !failed.historyOnly
+		if failed.tree != l {
 			p.persistMu.Unlock()
 			return
 		}
@@ -233,7 +235,7 @@ func (p *persistenceWorker) enqueueLedgerPersist(l *ledger.Ledger, kind ledgerPe
 		if kind != persistAcquiredHistory && s.hasCompleteLedger(l) {
 			job.tipOnly = true
 		} else if l.IsValidated() {
-			job.completionToken = s.trackValidatedPersistence(seq, l.Hash(), !l.HasResidentOnlyState())
+			job.completionToken = s.trackValidatedPersistence(seq, l.Hash(), recoverable && !l.HasResidentOnlyState())
 		}
 		p.validatedPersistJobs[seq] = job
 	}
@@ -706,7 +708,7 @@ func (s *Service) enqueueFailedValidatedTipOnShutdown() {
 	}
 
 	s.completeMu.RLock()
-	failed := s.failedValidatedLedgers[tip.Sequence()]
+	failed := s.failedValidatedLedgers[tip.Sequence()].tree
 	s.completeMu.RUnlock()
 	if failed == nil || failed.Hash() != tip.Hash() {
 		return
