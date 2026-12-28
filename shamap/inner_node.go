@@ -396,7 +396,9 @@ func parseCompressedInnerNode(data []byte) (*innerNode, error) {
 
 		// Set the hash at the specified position
 		node.hashes[position] = hash
-		node.isBranch |= 1 << position
+		if !isZeroHash(hash) {
+			node.isBranch |= 1 << position
+		}
 	}
 
 	// Update the node's own hash
