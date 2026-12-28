@@ -281,16 +281,17 @@ func startPreRoundPeerSwitch(t *testing.T) (*Engine, *preRoundRecoveryAdaptor, <
 	base.peerLCLs = []consensus.LedgerID{child.ID(), child.ID()}
 	base.setTrusted([]consensus.NodeID{base.nodeID})
 	switched := make(chan consensus.Ledger, 1)
+	notify := func(l consensus.Ledger) {
+		if len(base.proposalsRelayed) != 0 {
+			t.Error("relayed a buffered proposal before notifying the switch")
+		}
+		switched <- l
+	}
 	a := &preRoundRecoveryAdaptor{preferredRecoveryTestAdaptor: &preferredRecoveryTestAdaptor{
 		mockAdaptor:     base,
 		prepareStarted:  make(chan struct{}),
 		prepareRelease:  make(chan struct{}),
-		preferredNotify: func(l consensus.Ledger) {
-			if len(base.proposalsRelayed) != 0 {
-				t.Error("relayed a buffered proposal before notifying the switch")
-			}
-			switched <- l
-		},
+		preferredNotify: notify,
 	}}
 	cfg := DefaultConfig()
 	cfg.ManualTick, cfg.Clock = true, a.Now
