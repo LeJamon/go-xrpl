@@ -48,6 +48,9 @@ type LedgerSource interface {
 	// Family is the content-addressed node store the trees are walked against.
 	Family() shamap.Family
 
+	// ClearLedger removes a damaged ledger from the completed set.
+	ClearLedger(seq uint32)
+
 	// Reacquire requests the ledger from peers after an incomplete or failed
 	// verification. The cleaner retries the same sequence after the request.
 	Reacquire(ctx context.Context, seq uint32) error
@@ -360,6 +363,9 @@ func (c *Cleaner) run() {
 			pendingRepair.needed = false
 		}
 		if failed && runCtx.Err() == nil && (reacquire || missing != 0) {
+			if missing != 0 {
+				c.src.ClearLedger(seq)
+			}
 			reacquireErr := c.src.Reacquire(runCtx, seq)
 			if err == nil {
 				err = errIncompleteLedger
@@ -453,6 +459,13 @@ func (c *Cleaner) cleanLedger(
 	deep, fixTxns bool,
 	rememberRepair func(),
 ) (nodes, missing uint64, reacquire bool, err error) {
+	canonicalHash, ok, err := c.src.CanonicalHash(ctx, seq)
+	if err != nil {
+		return 0, 0, true, err
+	}
+	if !ok {
+		return 0, 0, true, fmt.Errorf("ledger_cleaner: canonical hash unavailable for ledger %d", seq)
+	}
 	info, ok, err := c.src.Ledger(ctx, seq)
 	if err != nil {
 		return 0, 0, true, err
@@ -466,13 +479,6 @@ func (c *Cleaner) cleanLedger(
 			info.Sequence,
 			seq,
 		)
-	}
-	canonicalHash, ok, err := c.src.CanonicalHash(ctx, seq)
-	if err != nil {
-		return 0, 0, true, err
-	}
-	if !ok {
-		return 0, 0, true, fmt.Errorf("ledger_cleaner: canonical hash unavailable for ledger %d", seq)
 	}
 	if info.Hash != canonicalHash {
 		return 0, 0, true, fmt.Errorf("ledger_cleaner: ledger %d hash does not match validated chain", seq)

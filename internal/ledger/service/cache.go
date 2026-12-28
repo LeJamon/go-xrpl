@@ -212,6 +212,17 @@ func (s *Service) invalidateCompleteLedgerHash(seq uint32, hash [32]byte) {
 	s.invalidatePersistedValidatedTipHash(seq, hash)
 }
 
+// ClearCompleteLedger drops seq from the completed set unless its save is pending.
+func (s *Service) ClearCompleteLedger(seq uint32) {
+	s.completeMu.Lock()
+	defer s.completeMu.Unlock()
+	if _, pending := s.completeLedgerTokens[seq]; pending {
+		return
+	}
+	delete(s.completeLedgerHashes, seq)
+	s.completedLedgers.remove(seq)
+}
+
 func (s *Service) invalidateCompleteLedgerRange(start, end uint32) {
 	if start > end {
 		return

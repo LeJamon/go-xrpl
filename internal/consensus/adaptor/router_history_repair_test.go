@@ -347,6 +347,38 @@ func TestHistoryBackfillAcquiresEvictedHole(t *testing.T) {
 	require.Equal(t, hole, calls[0].seq)
 }
 
+func TestHistoryBackfillRestoresClearedLedger(t *testing.T) {
+	const cleared = 4
+	kv := memorydb.New()
+	db, err := nodestore.NewKVDatabase(kv, nodestore.DatabaseConfig{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, rm := newHistoryRepairStores(t)
+	svc := startHistoryRepairService(t, service.Config{
+		Standalone: true, LedgerCacheSize: 2, NodeStore: db, RelationalDB: rm,
+	})
+	acceptUntil(t, svc, cleared)
+	root := svc.GetValidatedLedger().Header().AccountHash
+	acceptUntil(t, svc, 10)
+	encodedRoot, err := kv.Get(root[:])
+	require.NoError(t, err)
+	batch, err := kv.NewBatch()
+	require.NoError(t, err)
+	require.NoError(t, batch.Delete(root[:]))
+	require.NoError(t, batch.Write())
+	require.NoError(t, batch.Close())
+
+	svc.ClearCompleteLedger(cleared)
+	r, _ := newHistoryRepairRouter(t, svc, 8)
+	r.catchupReplay.armHistoryBackfill()
+	svc.FlushPersists()
+	require.Equal(t, "2-3,5-10", svc.GetServerInfo().CompleteLedgers)
+
+	require.NoError(t, kv.Put(root[:], encodedRoot))
+	runHistoryBackfill(svc, r, func() bool { return svc.HasCompleteLedger(cleared) })
+	require.Equal(t, "2-10", svc.GetServerInfo().CompleteLedgers)
+}
+
 func TestHistoryBackfillReindexesHoleAfterRestart(t *testing.T) {
 	ctx := context.Background()
 	db, rm := newHistoryRepairStores(t)
