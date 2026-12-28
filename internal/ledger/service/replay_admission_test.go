@@ -9,6 +9,8 @@ import (
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
+	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/shamap/backend"
 	"github.com/stretchr/testify/require"
@@ -251,6 +253,77 @@ func replayAdmissionPathDescendantHash(
 		current = child
 	}
 	return current
+}
+
+func TestReplayAdmissionLastMajorityLoss(t *testing.T) {
+	ctx := t.Context()
+	family := newReplayAdmissionFamily(t)
+	svc, err := New(Config{SHAMapFamily: family})
+	require.NoError(t, err)
+	state, err := shamap.NewBacked(shamap.TypeState, family)
+	require.NoError(t, err)
+	key := keylet.Amendments().Key
+	sibling := key
+	sibling[0] ^= 0x80
+	require.NoError(t, state.Put(sibling, []byte("another state entry")))
+	majority, err := pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{
+		Majorities: []pseudo.MajorityEntry{{Amendment: [32]byte{1}, CloseTime: 123}},
+	})
+	require.NoError(t, err)
+	empty, err := pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{})
+	require.NoError(t, err)
+	require.Len(t, empty, 8)
+	makeLedger := func(seq uint32, parent [32]byte, entry []byte) *ledger.Ledger {
+		t.Helper()
+		if entry != nil {
+			require.NoError(t, state.Put(key, entry))
+		}
+		root, err := state.Hash()
+		require.NoError(t, err)
+		h := header.LedgerHeader{LedgerIndex: seq, ParentHash: parent, AccountHash: root}
+		h.Hash = header.CalculateHash(h)
+		return replayAdmissionLedger(t, seq, h.Hash, parent, state, shamap.New(shamap.TypeTransaction))
+	}
+
+	parent := makeLedger(512, [32]byte{1}, majority)
+	svc.genesisLedger = parent
+	var loss *ledger.Ledger
+	for i, entry := range [][]byte{empty, nil, majority} {
+		proof, err := svc.PrepareReplayParent(ctx, parent)
+		require.NoError(t, err)
+		require.Equal(t, i == 0, proof.reusable)
+		state, err = parent.StateMapSnapshotContext(ctx)
+		require.NoError(t, err)
+		child := makeLedger(parent.Sequence()+1, parent.Hash(), entry)
+		prepared, err := svc.PrepareReplayLedger(ctx, child, proof)
+		proof.Release()
+		require.NoError(t, err)
+		if i == 0 {
+			loss = child
+		}
+		require.NoError(t, svc.VerifyDetachedLedger(ctx, child))
+		if i < 2 {
+			require.Nil(t, svc.replayPersistenceProof(child.Header()))
+		}
+		_, err = svc.BootstrapPreparedLedger(ctx, prepared)
+		require.NoError(t, err)
+		require.Equal(t, i == 2, svc.lookupReplayProof(child.Header(), family.fingerprint, false))
+		prepared.Release()
+		parent = child
+	}
+
+	root := loss.Header().AccountHash
+	for _, candidate := range [][32]byte{sibling, key} {
+		missing := replayAdmissionPathDescendantHash(t, family, root, candidate, 1)
+		family.hide(missing)
+		_, err = svc.PrepareReplayParent(ctx, loss)
+		require.ErrorIs(t, err, shamap.ErrNodeNotInStore)
+		require.ErrorIs(t, svc.VerifyDetachedLedger(ctx, loss), shamap.ErrNodeNotInStore)
+		family.mu.Lock()
+		delete(family.hidden, missing)
+		family.fingerprint[0]++
+		family.mu.Unlock()
+	}
 }
 
 func TestReplayAdmissionUsesGenerationBoundParentProofAfterCacheEviction(t *testing.T) {

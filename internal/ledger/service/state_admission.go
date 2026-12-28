@@ -117,6 +117,14 @@ func (s *Service) verifyDetachedLedgerStats(ctx context.Context, l *ledger.Ledge
 		return stats, err
 	}
 	stats.GenerationPinned = true
+	if stateMap.HasResidentOnlyLeaves() {
+		defer pin.Release()
+		stats.State, err = s.verifyDetachedMapStats(ctx, "state", stateMap)
+		if err == nil {
+			stats.Transactions, err = s.verifyDetachedMapStats(ctx, "transaction", txMap)
+		}
+		return stats, err
+	}
 	s.logReplayVerificationDecision(h, pin.fingerprint, "miss", s.replayVerificationMissReason(h, pin.fingerprint, txMap.IsBacked()), true)
 	key := replayVerificationKey{
 		sequence:             h.LedgerIndex,
@@ -266,6 +274,13 @@ func (s *Service) verifyDetachedSnapshotStats(ctx context.Context, name string, 
 		stats.Elapsed = time.Since(startedAt)
 		stats.TraversalElapsed = stats.Elapsed
 	}()
+	if snapshot.IsBacked() && snapshot.HasResidentOnlyLeaves() && s.hasDurableFamily() {
+		walk, err := snapshot.VerifyResidentState(ctx, s.durableAdmissionFamily())
+		stats.NodesLoaded = walk.TraversalDiscoveries
+		stats.DurableReads = walk.DurableReads
+		stats.Workers = 1
+		return stats, err
+	}
 	mapToVerify, err := s.coldDetachedMap(ctx, snapshot)
 	if err != nil {
 		return stats, fmt.Errorf("state admission: load %s root: %w", name, err)
@@ -321,14 +336,17 @@ func (s *Service) coldDetachedMap(ctx context.Context, source *shamap.SHAMap) (*
 	if root == ([32]byte{}) {
 		return source, nil
 	}
-	family := durableAdmissionFamily{Family: s.shamapFamily}
-	durable, ok := s.shamapFamily.(interface {
-		FetchDurable(context.Context, [32]byte) ([]byte, error)
-	})
-	if !ok {
+	if !s.hasDurableFamily() {
 		return source, nil
 	}
-	family.durable = durable
+	return shamap.NewFromRootHashContext(ctx, source.Type(), root, s.durableAdmissionFamily())
+}
+
+func (s *Service) durableAdmissionFamily() durableAdmissionFamily {
+	family := durableAdmissionFamily{Family: s.shamapFamily}
+	family.durable = s.shamapFamily.(interface {
+		FetchDurable(context.Context, [32]byte) ([]byte, error)
+	})
 	if snapshot, ok := s.shamapFamily.(interface {
 		AcquireDurableSnapshot(context.Context) ([32]byte, func(), error)
 	}); ok {
@@ -339,7 +357,7 @@ func (s *Service) coldDetachedMap(ctx context.Context, source *shamap.SHAMap) (*
 	}); ok {
 		family.cache = provider.FullBelowCache()
 	}
-	return shamap.NewFromRootHashContext(ctx, source.Type(), root, family)
+	return family
 }
 
 type durableAdmissionFamily struct {

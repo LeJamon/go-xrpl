@@ -70,7 +70,7 @@ func (s *Service) verifyReplaySnapshot(
 			}, nil
 		}
 	}
-	if baseRoot == ([32]byte{}) && snapshot.IsBacked() && s.hasDurableFamily() {
+	if baseRoot == ([32]byte{}) && snapshot.IsBacked() && s.hasDurableFamily() && !snapshot.HasResidentOnlyLeaves() {
 		root, err := snapshot.Hash()
 		if err != nil {
 			return ReplayAdmissionMapStats{}, fmt.Errorf("state admission: hash %s root: %w", name, err)

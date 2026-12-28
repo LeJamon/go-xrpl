@@ -1,6 +1,9 @@
 package shamap
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 // HasResidentOnlyLeaves reports whether the live tree holds leaves that cannot
 // be reloaded from their stored prefix encoding.
@@ -11,6 +14,34 @@ func (sm *SHAMap) HasResidentOnlyLeaves() bool {
 	sm.tree.mu.RLock()
 	defer sm.tree.mu.RUnlock()
 	return sm.tree.root != nil && needsResidency(sm.tree.root)
+}
+
+// VerifyResidentState checks the stored tree against a live snapshot without
+// sharing completeness hints with readers that must decode it from disk.
+func (sm *SHAMap) VerifyResidentState(ctx context.Context, family Family) (BackedWalkStats, error) {
+	sm.tree.mu.RLock()
+	root := sm.tree.root
+	sm.tree.mu.RUnlock()
+	if root == nil || !needsResidency(root) || sm.Type() != TypeState {
+		return BackedWalkStats{}, errInvalidState
+	}
+	walk, err := NewFromRootHashContext(ctx, TypeState, root.Hash(), family)
+	if err != nil {
+		return BackedWalkStats{}, err
+	}
+	walk.acquisition.residentRoot = root
+	walk.backing.fullBelow = NewFullBelowCache()
+	if err := walk.StartSync(); err != nil {
+		return BackedWalkStats{}, err
+	}
+	missing, err := walk.GetMissingNodesContext(ctx, 1, nil)
+	if err == nil && len(missing) != 0 {
+		err = &MissingNodeError{Hash: missing[0].Hash}
+	}
+	if err == nil {
+		err = walk.FinishSyncContext(ctx)
+	}
+	return walk.BackedWalkStats(), err
 }
 
 // CleanResidencyRelease is a one-shot proof that a particular backed-map root
