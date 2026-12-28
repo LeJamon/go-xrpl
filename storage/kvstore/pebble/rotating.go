@@ -1463,9 +1463,10 @@ func (r *RotatingStore) cleanupOrphans() error {
 	if err != nil {
 		return err
 	}
-	prefix := "." + filepath.Base(r.basePath) + "-generation-"
+	base := filepath.Base(r.basePath)
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), prefix) {
+		retiredBase := entry.Name() == base && entry.IsDir()
+		if !retiredBase && !strings.HasPrefix(entry.Name(), "."+base+"-generation-") {
 			continue
 		}
 		path := filepath.Join(parent, entry.Name())
@@ -1475,7 +1476,14 @@ func (r *RotatingStore) cleanupOrphans() error {
 		if entry.Type()&os.ModeSymlink != 0 {
 			return fmt.Errorf("kvstore/pebble: orphan generation %s must not be a symlink", path)
 		}
-		if err := r.removeOwnedGeneration(path); err != nil && !errors.Is(err, errGenerationNotOwned) {
+		err := r.removeOwnedGeneration(path)
+		if errors.Is(err, errGenerationNotOwned) {
+			if r.options.Logger != nil {
+				r.options.Logger.Infof("leaving unused storage directory %s: it has no ownership marker of this store", path)
+			}
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("kvstore/pebble: remove orphan generation %s: %w", path, err)
 		}
 	}
@@ -1689,6 +1697,19 @@ func (r *RotatingStore) removeOwnedGeneration(path string) error {
 	}
 	if err := r.verifyOwnedGeneration(path); err != nil {
 		return errors.Join(errGenerationNotOwned, err)
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return err
+	}
+	// The marker goes last so that an interrupted removal can be resumed.
+	for _, entry := range entries {
+		if entry.Name() == generationMarkerName {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(path, entry.Name())); err != nil {
+			return err
+		}
 	}
 	return os.RemoveAll(path)
 }
