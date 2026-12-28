@@ -32,6 +32,16 @@ func (m *PeersMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any
 	if cluster == nil {
 		cluster = map[string]any{}
 	}
+	if ctx.ApiVersion == types.ApiVersion1 {
+		for _, peer := range peers {
+			switch peer["track"] {
+			case "diverged":
+				peer["sanity"] = "insane"
+			case "unknown":
+				peer["sanity"] = "unknown"
+			}
+		}
+	}
 	return map[string]any{
 		"peers":   peers,
 		"cluster": cluster,

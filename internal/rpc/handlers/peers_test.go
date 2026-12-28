@@ -98,3 +98,28 @@ func TestPeersMethod_RelaysClusterMap(t *testing.T) {
 	mate := cluster["nMate1"].(map[string]any)
 	assert.Equal(t, "mate-name", mate["tag"])
 }
+
+func TestPeersMethod_SanityOnlyOnVersion1(t *testing.T) {
+	for _, tc := range []struct {
+		version int
+		want    []any
+	}{
+		{types.ApiVersion1, []any{"insane", "unknown", nil}},
+		{types.ApiVersion2, []any{nil, nil, nil}},
+	} {
+		ctx := &types.RpcContext{
+			Context:    context.Background(),
+			Role:       types.RoleAdmin,
+			ApiVersion: tc.version,
+			PeerSource: &fakePeerSource{peers: []map[string]any{{"track": "diverged"}, {"track": "unknown"}, {}}},
+		}
+		result, rpcErr := (&handlers.PeersMethod{}).Handle(ctx, nil)
+		require.Nil(t, rpcErr)
+		peers := result.(map[string]any)["peers"].([]map[string]any)
+		got := make([]any, len(peers))
+		for i, peer := range peers {
+			got[i] = peer["sanity"]
+		}
+		assert.Equal(t, tc.want, got, "api_version %d", tc.version)
+	}
+}
