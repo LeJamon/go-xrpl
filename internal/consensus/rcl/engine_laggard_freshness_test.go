@@ -148,7 +148,13 @@ func TestPeerExpiryKeepsLocalLaggard(t *testing.T) {
 	require.Equal(t, 1, offline)
 }
 
-func TestPauseExpiresStaleSuccessorBeforeCheckingConsensus(t *testing.T) {
+func TestStaleSuccessorSupport(t *testing.T) {
+	t.Run("expires before pause", func(t *testing.T) { checkSuccessorExpiry(t, true) })
+	t.Run("expires after pause", func(t *testing.T) { checkSuccessorExpiry(t, false) })
+}
+
+func checkSuccessorExpiry(t *testing.T, beforePause bool) {
+	t.Helper()
 	a := newMockAdaptor()
 	a.now = time.Unix(1_800_000_000, 0).UTC()
 	peer := consensus.NodeID{2}
@@ -173,9 +179,18 @@ func TestPauseExpiresStaleSuccessorBeforeCheckingConsensus(t *testing.T) {
 	tracker.flushStale()
 	require.Equal(t, 1, tracker.proposersFinished(parent))
 
-	a.now = a.now.Add(time.Second)
 	e := &Engine{adaptor: a, validationTracker: tracker, prevLedger: parent, ourLastValidatedSeq: parent.Seq()}
+	if beforePause {
+		a.now = a.now.Add(time.Second)
+	}
 	require.False(t, e.shouldPause(time.Second))
+	if beforePause {
+		require.Nil(t, tracker.latestValidation(peer))
+	} else {
+		require.NotNil(t, tracker.latestValidation(peer))
+		a.now = a.now.Add(time.Second)
+	}
+	require.Zero(t, tracker.proposersFinished(parent))
 	require.Nil(t, tracker.latestValidation(peer))
 	lagging, offline := e.countLaggardsAndOfflineLocked(parent.Seq(), []consensus.NodeID{peer})
 	require.Zero(t, lagging)

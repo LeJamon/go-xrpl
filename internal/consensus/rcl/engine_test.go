@@ -3314,6 +3314,8 @@ func TestCheckConsensusState(t *testing.T) {
 		prev := &mockLedger{id: consensus.LedgerID{0x10}, seq: 100}
 		e.prevLedger = prev
 		vt := NewValidationTracker(3)
+		now := time.Unix(1_800_000_000, 0).UTC()
+		vt.SetNow(func() time.Time { return now })
 		for i := range 4 {
 			nodeID := consensus.NodeID{byte(0xA0 + i)}
 			vt.trusted[nodeID] = true
@@ -3321,6 +3323,8 @@ func TestCheckConsensusState(t *testing.T) {
 				NodeID:    nodeID,
 				LedgerSeq: prev.Seq() + 1,
 				Full:      true,
+				SignTime:  now,
+				SeenTime:  now,
 			}
 		}
 		e.validationTracker = vt

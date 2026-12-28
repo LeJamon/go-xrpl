@@ -1197,6 +1197,10 @@ func (vt *ValidationTracker) proposersFinished(prev consensus.Ledger) int {
 	if prev == nil {
 		return 0
 	}
+	// Support can expire between the pause decision and the successor query.
+	vt.mu.Lock()
+	vt.expireCurrentLocked(vt.now().Truncate(time.Second))
+	vt.mu.Unlock()
 	prevID := prev.ID()
 	prevSeq := prev.Seq()
 	for attempt := 0; attempt < 2; attempt++ {

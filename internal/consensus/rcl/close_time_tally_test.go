@@ -139,12 +139,14 @@ func TestCloseTimeTallyWithoutTxAgreement(t *testing.T) {
 			eng.prevRoundTime = 5 * time.Minute
 			eng.establishCounter = eng.parms.AvalancheCutoffCount() * eng.parms.MinRounds
 			eng.validationTracker = NewValidationTracker(len(peers))
+			eng.validationTracker.SetNow(a.Now)
 			for id, p := range eng.proposalTracker.proposals {
 				p.TxSet[0] ^= 1
 				if tc.state == consensusStateMovedOn {
 					eng.validationTracker.trusted[id] = true
 					eng.validationTracker.byNode[id] = &consensus.Validation{
 						NodeID: id, LedgerSeq: eng.prevLedger.Seq() + 1, Full: true,
+						SignTime: a.now, SeenTime: a.now,
 					}
 				}
 			}
