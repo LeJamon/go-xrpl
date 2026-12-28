@@ -22,12 +22,8 @@ import (
 // Reference: rippled Feature1.cpp
 type FeatureMethod struct{ baseHandler }
 
-// amendmentVoteController is the optional capability the live ledger-service
-// adapter implements to expose the amendment table and accept vote mutations.
-// Test mocks don't implement it, so handlers degrade gracefully.
 type amendmentVoteController interface {
-	Table() *amendment.Table
-	SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool) error
+	SetAmendmentVoteIf(ctx context.Context, id [32]byte, vetoed bool, eligible func() bool) error
 }
 
 func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
@@ -40,10 +36,9 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 	}
 
 	enabledSet, majorities := m.getAmendmentState(ctx.Services)
-	ctrl := amendmentController(ctx.Services)
 	var tbl *amendment.Table
-	if ctrl != nil {
-		tbl = ctrl.Table()
+	if source, ok := ctx.Services.Ledger().(interface{ Table() *amendment.Table }); ok {
+		tbl = source.Table()
 	}
 	var lastVote *amendment.LastVote
 	if tbl != nil {
@@ -78,24 +73,22 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 		if !request.Vetoed.isBool {
 			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 		}
-		if ctrl == nil || tbl == nil {
+		ctrl, ok := ctx.Services.Ledger().(amendmentVoteController)
+		if !ok || tbl == nil {
 			return nil, rpcerrors.RpcErrorNotSupported("amendment voting is not available on this server")
 		}
-		listed := featureListed(id, enabledSet, majorities, tbl)
-		vote := featureVote(id, tbl)
-		if request.Vetoed.value {
-			if knownFeature(id) == nil {
-				tbl.AddEntry(id, "")
-			}
-			if vote == featureVoteUp {
-				if err := ctrl.SetAmendmentVote(ctx.Context, id, true); err != nil {
-					return nil, rpcInternalError("feature: recording amendment vote failed", err)
+		eligible := func() bool {
+			if request.Vetoed.value {
+				if knownFeature(id) == nil {
+					tbl.AddEntry(id, "")
 				}
+				return featureVote(id, tbl) == featureVoteUp
 			}
-		} else if listed && vote == featureVoteDown {
-			if err := ctrl.SetAmendmentVote(ctx.Context, id, false); err != nil {
-				return nil, rpcInternalError("feature: recording amendment vote failed", err)
-			}
+			return featureListed(id, enabledSet, majorities, tbl) && featureVote(id, tbl) == featureVoteDown
+		}
+		if err := ctrl.SetAmendmentVoteIf(ctx.Context, id, request.Vetoed.value, eligible); err != nil {
+			logRpcError("feature: recording amendment vote failed", err)
+			return nil, rpcerrors.RpcErrorHandlerException()
 		}
 	}
 
@@ -203,18 +196,6 @@ func resolveFeatureID(feature string, tbl *amendment.Table) ([32]byte, bool) {
 	}
 	copy(id[:], idBytes)
 	return id, true
-}
-
-// amendmentController returns the live amendment-vote controller if the wired
-// ledger service exposes one, else nil (e.g. test mocks).
-func amendmentController(services *types.ServiceGraph) amendmentVoteController {
-	if services == nil || services.Ledger() == nil {
-		return nil
-	}
-	if c, ok := services.Ledger().(amendmentVoteController); ok {
-		return c
-	}
-	return nil
 }
 
 // getAmendmentState reads the Amendments SLE from the closed ledger and returns

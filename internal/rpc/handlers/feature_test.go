@@ -172,7 +172,10 @@ type voteRecordingController struct {
 }
 
 func (c *voteRecordingController) Table() *amendment.Table { return c.table }
-func (c *voteRecordingController) SetAmendmentVote(_ context.Context, id [32]byte, vetoed bool) error {
+func (c *voteRecordingController) SetAmendmentVoteIf(_ context.Context, id [32]byte, vetoed bool, eligible func() bool) error {
+	if !eligible() {
+		return nil
+	}
 	c.persisted++
 	if vetoed {
 		c.table.Veto(id)

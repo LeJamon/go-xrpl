@@ -710,10 +710,15 @@ func (s *Service) Table() *amendment.Table {
 // SetAmendmentVote records an operator veto or upvote. Once applied, a vote
 // remains live even if the storage write fails.
 func (s *Service) SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool) error {
+	return s.SetAmendmentVoteIf(ctx, id, vetoed, nil)
+}
+
+// SetAmendmentVoteIf evaluates the RPC's vote transition after earlier
+// writes complete, including requests that turn out to be no-ops.
+func (s *Service) SetAmendmentVoteIf(ctx context.Context, id [32]byte, vetoed bool, eligible func() bool) error {
 	if s.amendmentTable == nil {
 		return errors.New("amendment table not configured")
 	}
-	// Keep live changes and durable writes in the same order across RPCs.
 	select {
 	case s.voteWriteGate <- struct{}{}:
 		defer func() { <-s.voteWriteGate }()
@@ -723,16 +728,12 @@ func (s *Service) SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool
 	case <-ctx.Done():
 		return context.Cause(ctx)
 	}
-	// Another RPC may have applied the same vote while this one waited.
+	if eligible != nil && !eligible() {
+		return nil
+	}
 	if vetoed {
-		if s.amendmentTable.IsVetoed(id) {
-			return nil
-		}
 		s.amendmentTable.Veto(id)
 	} else {
-		if s.amendmentTable.IsUpVoted(id) {
-			return nil
-		}
 		s.amendmentTable.UpVote(id)
 	}
 	if s.relationalDB == nil || s.relationalDB.Amendment() == nil {

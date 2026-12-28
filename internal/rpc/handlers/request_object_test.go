@@ -26,7 +26,7 @@ type requestRejectAmendmentController struct {
 }
 
 func (c *requestRejectAmendmentController) Table() *amendment.Table { return c.table }
-func (c *requestRejectAmendmentController) SetAmendmentVote(context.Context, [32]byte, bool) error {
+func (c *requestRejectAmendmentController) SetAmendmentVoteIf(context.Context, [32]byte, bool, func() bool) error {
 	c.setCalls++
 	return nil
 }

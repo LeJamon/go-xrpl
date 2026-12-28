@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/synctest"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/config"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/rpc"
 	"github.com/LeJamon/go-xrpl/internal/rpc/adapter"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -143,8 +148,20 @@ func TestStoredAmendmentVoteNamesAndEligibility(t *testing.T) {
 	require.NotContains(t, table.Desired(), down)
 	svc, err := service.New(service.Config{Table: table, RelationalDB: repo})
 	require.NoError(t, err)
-	require.NoError(t, svc.SetAmendmentVote(ctx, up, true))
-	require.NoError(t, svc.SetAmendmentVote(ctx, down, false))
+	ledger := voteLedger{adapter.NewLedgerServiceAdapter(svc)}
+	services := types.NewTestServiceGraph(types.NewServiceContainer(ledger))
+	rpcCtx := &types.RpcContext{Context: ctx, Services: services, Role: types.RoleAdmin, ApiVersion: types.ApiVersion1}
+	vote := func(id [32]byte, vetoed bool) {
+		t.Helper()
+		params := json.RawMessage(fmt.Sprintf(`{"feature":%q,"vetoed":%t}`, protocol.Hash256Hex(id), vetoed))
+		_, rpcErr := (&handlers.FeatureMethod{}).Handle(rpcCtx, params)
+		require.Nil(t, rpcErr)
+		require.Equal(t, vetoed, table.IsVetoed(id))
+	}
+	vote(up, true)
+	vote(down, false)
+	vote(unknown, true)
+	vote(unknown, false)
 	table = load()
 	require.NotContains(t, table.Desired(), up)
 	require.Contains(t, table.Desired(), down)
@@ -178,18 +195,20 @@ func TestConcurrentAmendmentVotesPersistInOrder(t *testing.T) {
 		ledger := voteLedger{adapter.NewLedgerServiceAdapter(svc)}
 		services := types.NewTestServiceGraph(types.NewServiceContainer(ledger))
 		id := amendment.FeatureFixBatchV1_2
-		done := make(chan error, 1)
-		go func() { done <- svc.SetAmendmentVote(context.Background(), id, true) }()
-		synctest.Wait()
-
-		// Both RPCs see the veto before either can write the new vote.
-		var rpcErrs [2]*rpcerrors.RpcError
-		for i := range rpcErrs {
-			go func() {
-				ctx := &types.RpcContext{Context: context.Background(), Services: services, Role: types.RoleAdmin, ApiVersion: types.ApiVersion1}
-				_, rpcErrs[i] = (&handlers.FeatureMethod{}).Handle(ctx, json.RawMessage(`{"feature":"fixBatchV1_2","vetoed":false}`))
-			}()
+		done := make(chan *rpcerrors.RpcError, 4)
+		request := func(vetoed bool) {
+			ctx := &types.RpcContext{Context: context.Background(), Services: services, Role: types.RoleAdmin, ApiVersion: types.ApiVersion1}
+			params := json.RawMessage(fmt.Sprintf(`{"feature":"fixBatchV1_2","vetoed":%t}`, vetoed))
+			_, rpcErr := (&handlers.FeatureMethod{}).Handle(ctx, params)
+			done <- rpcErr
 		}
+		go request(true)
+		synctest.Wait()
+		// Even a duplicate veto waits for the first write to finish.
+		go request(true)
+		synctest.Wait()
+		go request(false)
+		go request(false)
 		synctest.Wait()
 		ctx, cancel := context.WithCancel(context.Background())
 		canceled := make(chan error, 1)
@@ -198,13 +217,12 @@ func TestConcurrentAmendmentVotesPersistInOrder(t *testing.T) {
 		cancel()
 		cancelErr := <-canceled
 		stillVetoed := table.IsVetoed(id)
+		completed := len(done)
 		close(store.release)
-		synctest.Wait()
-
-		require.NoError(t, <-done)
-		for _, rpcErr := range rpcErrs {
-			require.Nil(t, rpcErr)
+		for range 4 {
+			require.Nil(t, <-done)
 		}
+		require.Zero(t, completed)
 		require.ErrorIs(t, cancelErr, context.Canceled)
 		require.True(t, stillVetoed)
 		require.True(t, table.IsUpVoted(id))
@@ -222,6 +240,40 @@ func TestAmendmentVoteLoadFailure(t *testing.T) {
 	table, err := buildTable(t.Context(), cfg.Amendments, repo, xrpllog.Discard())
 	require.Error(t, err)
 	require.Nil(t, table)
+}
+
+func TestAmendmentVoteWriteFailure(t *testing.T) {
+	cfg := &config.Config{DatabasePath: t.TempDir()}
+	_, repo, err := setupStorage(t.Context(), cfg, xrpllog.Discard(), nil)
+	require.NoError(t, err)
+	require.NoError(t, repo.Close())
+	table := amendment.NewTable()
+	svc, err := service.New(service.Config{Table: table, RelationalDB: repo})
+	require.NoError(t, err)
+	services := types.NewServiceContainer(voteLedger{adapter.NewLedgerServiceAdapter(svc)})
+	services.RPCDiagnostics = rpc.NewRPCDiagnostics()
+	server := rpc.NewServer(rpc.ServerOptions{Services: types.NewTestServiceGraph(services), Timeout: rpcDispatchTimeout})
+
+	_, loopback, err := net.ParseCIDR("127.0.0.1/32")
+	require.NoError(t, err)
+	ctx := rpc.WithPortContext(t.Context(), &rpc.PortContext{AdminNets: []net.IPNet{*loopback}})
+	body := `{"method":"feature","params":[{"feature":"fixBatchV1_2","vetoed":true}]}`
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(body))
+	req.RemoteAddr = "127.0.0.1:12345"
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, req)
+
+	var reply struct {
+		Result map[string]any `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &reply))
+	require.Equal(t, "internal", reply.Result["error"])
+	require.Equal(t, float64(73), reply.Result["error_code"])
+	require.Equal(t, "Internal error.", reply.Result["error_message"])
+	stats := services.RPCDiagnostics.Snapshot().Methods["feature"]
+	require.Equal(t, uint64(1), stats.Errored)
+	require.Zero(t, stats.Finished)
+	require.True(t, table.IsVetoed(amendment.FeatureFixBatchV1_2))
 }
 
 type expectedVotes struct {
