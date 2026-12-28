@@ -114,6 +114,7 @@ func (l *Ledger) ApplyAtomically(apply func(Writer) error) error {
 		stateMap:       stateMap,
 		txMap:          l.txMap,
 		header:         l.header,
+		parentRoots:    l.parentRoots,
 		fees:           l.fees,
 		state:          l.state,
 		writable:       true,

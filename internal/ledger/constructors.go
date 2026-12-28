@@ -123,6 +123,7 @@ func newOpenContext(ctx context.Context, parent *Ledger, closeTime time.Time, bu
 		stateMap:       stateMap,
 		txMap:          txMap,
 		header:         newHeader,
+		parentRoots:    &ledgerRoots{tx: parentHeader.TxHash, state: parentHeader.AccountHash},
 		fees:           parentFees,
 		state:          StateOpen,
 		writable:       true,
