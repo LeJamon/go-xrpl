@@ -1077,10 +1077,10 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		!belowFloor &&
 		!e.adaptor.IsAmendmentBlocked() &&
 		!bowedOut)
-	preferredLCL := e.isCurrentPreferredLCLLocked(e.prevLedger)
+	preferredLCL, peerTarget := e.roundPreferenceLocked(e.prevLedger)
 	if e.adaptor.GetOperatingMode() == consensus.OpModeFull && !preferredLCL {
 		e.adaptor.SetOperatingMode(consensus.OpModeConnected)
-		slog.Info("Observing: trusted validations prefer another LCL",
+		slog.Info("Observing: another LCL is preferred",
 			"t", "consensus",
 			"event", "preferred-lcl-observe",
 			"round_seq", round.Seq,
@@ -1139,6 +1139,11 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	e.roundStartTime = e.now()
 
 	e.setPhase(consensus.PhaseOpen)
+	if !recovering && peerTarget != (consensus.LedgerID{}) {
+		e.roundGeneration++
+		e.handleWrongLedger(peerTarget, nil)
+		return nil
+	}
 
 	e.eventBus.Publish(&consensus.RoundStartedEvent{
 		Round:     round,

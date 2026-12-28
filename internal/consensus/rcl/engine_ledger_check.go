@@ -503,6 +503,10 @@ func (e *Engine) getNetworkLedger() consensus.LedgerID {
 		return ourID
 	}
 
+	return e.peerPreferredLedger(ourID)
+}
+
+func (e *Engine) peerPreferredLedger(ourID consensus.LedgerID) consensus.LedgerID {
 	counts := map[consensus.LedgerID]uint32{ourID: 0}
 	if e.adaptor.GetOperatingMode() >= consensus.OpModeTracking {
 		counts[ourID]++
@@ -537,9 +541,10 @@ func (e *Engine) validationPreferredForLedgerLocked(ledger consensus.Ledger) (co
 		return consensus.LedgerID{}, false
 	}
 	minSeq := e.validatedSeqLocked()
+	e.validationTracker.flushStale()
 	pref, ok := e.validationTracker.GetPreferred(e.ourLastValidatedSeq)
 	if !ok {
-		pref.ID, pref.Seq, ok = e.validationTracker.PreferredFromValidations(minSeq)
+		pref.ID, pref.Seq, ok = e.validationTracker.PreferredFromValidations(0)
 	}
 	if !ok {
 		return consensus.LedgerID{}, false
@@ -566,18 +571,28 @@ func (e *Engine) validationPreferredForLedgerLocked(ledger consensus.Ledger) (co
 	return ourID, true
 }
 
-// A validated child may be the ledger we're about to build. Larger gaps
-// require recovery even if trusted validations no longer indicate a tip.
-func (e *Engine) isCurrentPreferredLCLLocked(ledger consensus.Ledger) bool {
+// A validated child may be the ledger we're about to build. Without a trusted
+// preference, check peer reports before replay can close on the older parent.
+func (e *Engine) roundPreferenceLocked(ledger consensus.Ledger) (current bool, peerTarget consensus.LedgerID) {
 	if ledger == nil {
-		return true
+		return true, peerTarget
 	}
 	validated, seq := e.validatedSeqLocked(), ledger.Seq()
 	if validated > seq && validated-seq > 1 {
-		return false
+		return false, peerTarget
 	}
-	id, ok := e.validationPreferredForLedgerLocked(ledger)
-	return !ok || id == ledger.ID()
+	if id, ok := e.validationPreferredForLedgerLocked(ledger); ok {
+		return id == ledger.ID(), peerTarget
+	}
+	if validated > seq && e.adaptor.GetOperatingMode() == consensus.OpModeFull {
+		id := e.peerPreferredLedger(ledger.ID())
+		if id != ledger.ID() && id != ledger.ParentID() {
+			if target := e.resolveTargetLedger(id); target == nil || e.canSwitchToLedgerLocked(target) {
+				return false, id
+			}
+		}
+	}
+	return true, peerTarget
 }
 
 // ancestorFromLedgerLocked resolves ledger's chain ID at targetSeq by walking

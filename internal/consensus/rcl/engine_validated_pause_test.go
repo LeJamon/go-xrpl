@@ -32,7 +32,8 @@ func TestValidatedIndexWithoutCachedLedger(t *testing.T) {
 	e := NewEngine(a, DefaultConfig())
 	current := a.lastLCL
 	require.Equal(t, uint32(100), current.Seq())
-	require.False(t, e.isCurrentPreferredLCLLocked(current))
+	eligible, _ := e.roundPreferenceLocked(current)
+	require.False(t, eligible)
 
 	peer := consensus.NodeID{2}
 	e.validationTracker = NewValidationTracker(1)
@@ -112,6 +113,73 @@ func TestStartRoundWithValidatedTipOneAhead(t *testing.T) {
 			require.Equal(t, consensus.ModeProposing, e.Mode())
 			require.Len(t, a.proposalsBroadcast, 1)
 			require.Equal(t, round, a.proposalsBroadcast[0].Round)
+			require.Equal(t, parent.ID(), a.proposalsBroadcast[0].PreviousLedger)
+		})
+	}
+}
+
+func TestPeerPreferenceBeforeBufferedClose(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		reports  []consensus.LedgerID
+		trusted  bool
+		older    bool
+		expired  bool
+		switched bool
+	}{
+		{name: "no reports"},
+		{name: "peer majority", reports: []consensus.LedgerID{{101}, {101}}, switched: true},
+		{name: "higher hash wins tie", reports: []consensus.LedgerID{{101}}, switched: true},
+		{name: "our parent", reports: []consensus.LedgerID{{99}, {99}}},
+		{name: "incompatible fork", reports: []consensus.LedgerID{{102}, {102}}},
+		{name: "trusted child", reports: []consensus.LedgerID{{101}, {101}}, trusted: true},
+		{name: "support below validated index", reports: []consensus.LedgerID{{101}, {101}}, older: true},
+		{name: "expired support", reports: []consensus.LedgerID{{101}, {101}}, expired: true, switched: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &pauseLedgerAdaptor{mockAdaptor: newMockAdaptor(), validated: 101}
+			a.now = time.Unix(1_800_000_000, 0).UTC()
+			peer := consensus.NodeID{2}
+			a.setTrusted([]consensus.NodeID{a.nodeID, peer})
+			parent := &mockLedger{id: consensus.LedgerID{100}, parentID: consensus.LedgerID{99}, seq: 100, closeTime: a.now}
+			child := &mockLedger{id: consensus.LedgerID{101}, parentID: parent.ID(), seq: 101, closeTime: a.now}
+			fork := &mockLedger{id: consensus.LedgerID{102}, parentID: parent.ID(), seq: 101, closeTime: a.now}
+			a.lastLCL, a.ledgers[parent.ID()] = parent, parent
+			a.ledgers[child.ID()], a.ledgers[fork.ID()] = child, fork
+			a.validatedLedgerHashOverride = child.ID()
+			a.peerLCLs = tc.reports
+
+			cfg := DefaultConfig()
+			cfg.ManualTick, cfg.Clock = true, a.Now
+			e := NewEngine(a, cfg)
+			require.NoError(t, e.Start(t.Context()))
+			t.Cleanup(func() { require.NoError(t, e.Stop()) })
+			if tc.older {
+				require.True(t, e.validationTracker.Add(makeTrustedValidation(peer, parent.ID(), parent.Seq(), a.now)))
+			}
+			if tc.trusted || tc.expired {
+				validation := makeTrustedValidation(peer, child.ID(), child.Seq(), a.now)
+				validation.SignTime = a.now
+				require.True(t, e.validationTracker.Add(validation))
+				if tc.expired {
+					a.now = a.now.Add(validationCurrentEarly)
+				}
+			}
+			round := consensus.RoundID{Seq: 101, ParentHash: parent.ID()}
+			require.NoError(t, e.OnProposal(&consensus.Proposal{
+				Round: round, NodeID: peer, PreviousLedger: parent.ID(), CloseTime: a.now, Timestamp: a.now,
+			}, 2))
+			require.NoError(t, e.StartRound(round, true))
+			if tc.switched {
+				require.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
+				require.Equal(t, []consensus.Ledger{child}, a.switchedLedgers)
+				require.Equal(t, child.ID(), e.prevLedger.ID())
+				require.Empty(t, a.proposalsBroadcast)
+				return
+			}
+			require.Empty(t, a.switchedLedgers)
+			require.Equal(t, consensus.PhaseEstablish, e.Phase())
+			require.Len(t, a.proposalsBroadcast, 1)
 			require.Equal(t, parent.ID(), a.proposalsBroadcast[0].PreviousLedger)
 		})
 	}

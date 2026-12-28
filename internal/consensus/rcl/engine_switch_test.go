@@ -380,7 +380,7 @@ func TestEngine_CurrentPreferredLCL_RejectsValidatedTipAhead(t *testing.T) {
 	a.validatedLedgerHashOverride = validated.ID()
 
 	e.mu.Lock()
-	preferred := e.isCurrentPreferredLCLLocked(current)
+	preferred, _ := e.roundPreferenceLocked(current)
 	e.mu.Unlock()
 	if preferred {
 		t.Fatal("a consensus parent behind the validated frontier must not be eligible for Full participation")
