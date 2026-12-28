@@ -24,6 +24,8 @@ type pathFindRefreshView struct {
 
 func (v *pathFindRefreshView) Exists(keylet.Keylet) (bool, error) { return true, nil }
 
+func (v *pathFindRefreshView) LedgerSeq() uint32 { return 1 }
+
 func newPathFindRefreshTestServer(t *testing.T, count int) (*WebSocketServer, []*websocketConnection) {
 	t.Helper()
 	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: time.Second})

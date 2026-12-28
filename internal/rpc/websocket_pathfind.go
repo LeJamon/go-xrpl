@@ -127,30 +127,40 @@ func pathFindCommandResult(event *PathFindEvent) (any, *rpcerrors.RpcError) {
 // asynchronous refresh generation. The ledger-close callback must not perform
 // ledger-view acquisition or path computation itself.
 func (ws *WebSocketServer) UpdatePathFindSessions(getView func() (types.LedgerStateView, error)) {
-	ws.queuePathFindSessions(getView, nil)
+	ws.ensurePathFindRefreshManager().enqueue(getView, ws.pathFindTargets(nil))
 }
 
-func (ws *WebSocketServer) queuePathFindSessions(getView func() (types.LedgerStateView, error), additional *websocketConnection) {
-	manager := ws.ensurePathFindRefreshManager()
+func (ws *WebSocketServer) queuePathFindSessions(getView func() (types.LedgerStateView, error), created *websocketConnection) {
+	view, err := getPathFindRefreshView(getView)
+	if err != nil {
+		wsLog().Error("Failed to get ledger view for path_find create", "err", err)
+		return
+	}
+	if view == nil {
+		return
+	}
+	ws.ensurePathFindRefreshManager().enqueueUnserved(view, ws.pathFindTargets(created))
+}
+
+func (ws *WebSocketServer) pathFindTargets(first *websocketConnection) []pathFindUpdateTarget {
 	ws.connectionsMutex.RLock()
+	defer ws.connectionsMutex.RUnlock()
 	var targets []pathFindUpdateTarget
-	seen := make(map[*websocketConnection]struct{}, len(ws.connections)+1)
-	for _, conn := range ws.connections {
-		seen[conn] = struct{}{}
+	add := func(conn *websocketConnection) {
 		ws.bindPathFindRefreshManager(conn)
 		if target, ok := conn.snapshotPathFindUpdate(); ok {
 			targets = append(targets, target)
 		}
 	}
-	ws.connectionsMutex.RUnlock()
-	if _, exists := seen[additional]; additional != nil && !exists {
-		ws.bindPathFindRefreshManager(additional)
-		if target, ok := additional.snapshotPathFindUpdate(); ok {
-			targets = append(targets, target)
+	if first != nil {
+		add(first)
+	}
+	for _, conn := range ws.connections {
+		if conn != first {
+			add(conn)
 		}
 	}
-
-	manager.enqueue(getView, targets)
+	return targets
 }
 
 func currentPathFindView(services *types.ServiceGraph) func() (types.LedgerStateView, error) {
