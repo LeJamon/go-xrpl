@@ -811,12 +811,14 @@ func (a *AMMWithdraw) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 	if isSingleAssetWithdraw {
 		sendCount = 1
 	}
+	// An XRP payout changes the live balance used to reconstruct PriorBalance.
+	options := withdrawalOptions{priorBalance: ctx.PriorBalance()}
 	for _, send := range sends[:sendCount] {
 		if isXRPAsset(send.asset) {
 			drops := uint64(send.amount.Drops())
 			ammAccount.Balance -= drops
 			ctx.Account.Balance += drops
-		} else if result := withdrawAssetToAccount(ctx, accountID, ammAccountID, send.asset, send.amount, withdrawalOptions{}); result != ter.TesSUCCESS {
+		} else if result := withdrawAssetToAccount(ctx, accountID, ammAccountID, send.asset, send.amount, options); result != ter.TesSUCCESS {
 			return result
 		}
 	}
@@ -882,6 +884,7 @@ func (a *AMMWithdraw) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 }
 
 type withdrawalOptions struct {
+	priorBalance   uint64
 	clawbackIssuer *[20]byte
 }
 
@@ -925,11 +928,12 @@ func checkWithdrawalReserve(ctx *tx.ApplyContext, accountID [20]byte, options wi
 	}
 
 	reserve := ctx.AccountReserveFor(account, tx.ConfineOwnerCount(account.OwnerCount, 1))
-	balance := account.Balance
-	if prior := ctx.PriorBalance(); prior > balance {
-		balance = prior
+	prior := options.priorBalance
+	if options.clawbackIssuer != nil {
+		// In a clawback the holder receives the payout, leaving the issuer's balance unchanged.
+		prior = ctx.PriorBalance()
 	}
-	if balance < reserve {
+	if max(prior, account.Balance) < reserve {
 		return ter.TecINSUFFICIENT_RESERVE
 	}
 	return ter.TesSUCCESS
