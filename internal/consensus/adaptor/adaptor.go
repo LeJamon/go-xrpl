@@ -811,7 +811,11 @@ func (a *Adaptor) GetParentLedgerForReplay(seq uint32) *ledger.Ledger {
 	if seq <= 1 || a.ledgerService == nil {
 		return nil
 	}
-	parent, err := a.ledgerService.GetLedgerBySequence(seq - 1)
+	lookup := a.ledgerService.GetLedgerBySequence
+	if seq-1 > a.ledgerService.GetValidatedLedgerIndex() {
+		lookup = a.ledgerService.AdoptedLedgerBySequence
+	}
+	parent, err := lookup(seq - 1)
 	if err != nil || parent == nil {
 		return nil
 	}

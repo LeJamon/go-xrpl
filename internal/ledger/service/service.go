@@ -1714,6 +1714,12 @@ func (s *Service) lookupLedgerBySequenceContext(ctx context.Context, seq uint32)
 	s.mu.RLock()
 	s.historyComponent.mu.RLock()
 	history = s.ledgerHistory[seq]
+	if (history == nil || !history.IsValidated()) && (s.validatedLedger == nil || seq > s.validatedLedger.Sequence()) {
+		history = nil
+		if s.closedLedger != nil && s.closedLedger.Sequence() == seq {
+			history = s.closedLedger
+		}
+	}
 	if current := s.currentOpenLedgerLocked(); current != nil && current.Sequence() == seq {
 		open = current
 	}

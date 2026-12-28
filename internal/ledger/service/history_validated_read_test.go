@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/stretchr/testify/require"
 )
 
@@ -67,4 +68,43 @@ func TestHistoricalSkipListProvesResidentAncestorForReads(t *testing.T) {
 	require.Equal(t, predecessor.Hash(), got.Hash())
 	require.True(t, got.IsValidated())
 	require.False(t, predecessor.IsValidated())
+}
+
+func TestLedgerIndexAboveValidatedServesOnlyClosedAndOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		validated bool
+	}{
+		{name: "validated tip", validated: true},
+		{name: "no validated ledger"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newConsensusParentGuardService(t)
+			first := closeConsensusLedger(t, svc)
+			if tc.validated {
+				svc.SetValidatedLedger(first.Sequence(), first.Hash())
+			}
+			between := closeConsensusLedger(t, svc)
+			closed := closeConsensusLedger(t, svc)
+
+			_, err := svc.GetLedgerBySequence(between.Sequence())
+			require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
+			byHash, err := svc.GetLedgerByHash(between.Hash())
+			require.NoError(t, err)
+			require.Same(t, between, byHash)
+
+			got, err := svc.GetLedgerBySequence(closed.Sequence())
+			require.NoError(t, err)
+			require.Same(t, closed, got)
+			got, err = svc.GetLedgerBySequence(closed.Sequence() + 1)
+			require.NoError(t, err)
+			require.True(t, got.IsOpen())
+
+			svc.SetValidatedLedger(closed.Sequence(), closed.Hash())
+			got, err = svc.GetLedgerBySequence(between.Sequence())
+			require.NoError(t, err)
+			require.Equal(t, between.Hash(), got.Hash())
+			require.True(t, got.IsValidated())
+		})
+	}
 }

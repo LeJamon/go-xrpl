@@ -269,13 +269,9 @@ func (c *catchupReplayCoordinator) reconcilePeerSeqHash(seq uint32) {
 }
 
 func (c *catchupReplayCoordinator) preferredPeerParent(seq uint32, support map[[32]byte]int) ([32]byte, bool) {
-	if seq > 1 && c.adaptor != nil {
-		if svc := c.ledgers; svc != nil {
-			if parent, err := svc.GetLedgerBySequence(seq - 1); err == nil && parent != nil {
-				if support[parent.Hash()] > 0 {
-					return parent.Hash(), true
-				}
-			}
+	if c.adaptor != nil {
+		if parent := c.adaptor.GetParentLedgerForReplay(seq); parent != nil && support[parent.Hash()] > 0 {
+			return parent.Hash(), true
 		}
 	}
 	if len(support) == 1 {
