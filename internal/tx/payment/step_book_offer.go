@@ -108,6 +108,13 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 								if err != nil {
 									return nil, [32]byte{}, err
 								}
+								if !groomable {
+									authorized, authErr := s.ownerAuthorizedForLPTokens(sb, afView, ownerID)
+									if authErr != nil {
+										return nil, [32]byte{}, authErr
+									}
+									groomable = !authorized
+								}
 							}
 						}
 						if !groomable && s.offerDomainMismatch(sb, probeOffer) {
@@ -198,6 +205,14 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 			return nil, [32]byte{}, err
 		}
 		if deepFrozen {
+			s.removeSteppedOffer(sb, offer, offerKey, offerOwner, ofrsToRm)
+			continue
+		}
+		authorized, err := s.ownerAuthorizedForLPTokens(sb, afView, offerOwner)
+		if err != nil {
+			return nil, [32]byte{}, err
+		}
+		if !authorized {
 			s.removeSteppedOffer(sb, offer, offerKey, offerOwner, ofrsToRm)
 			continue
 		}
@@ -603,14 +618,28 @@ func (s *BookStep) offerOwnerMayHoldIn(sb, afView *PaymentSandbox, owner [20]byt
 			}
 		}
 	}
-	if rules := sb.Rules(); rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
-		for _, issue := range [...]Issue{s.book.In, s.book.Out} {
-			if !issue.IsXRP() && !issue.IsMPT && mptutil.CheckLPTokenAuthorization(afView, owner, issue.Issuer, issue.Currency, s.parentCloseTime) != ter.TesSUCCESS {
-				return false, nil
-			}
+	return s.checkMPTDEX(sb, owner), nil
+}
+
+// ownerAuthorizedForLPTokens reports whether the offer owner is authorized for
+// the pool assets behind each LPToken of the book.
+func (s *BookStep) ownerAuthorizedForLPTokens(sb, afView *PaymentSandbox, owner [20]byte) (bool, error) {
+	if rules := sb.Rules(); rules == nil || !rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+		return true, nil
+	}
+	for _, issue := range [...]Issue{s.book.In, s.book.Out} {
+		if issue.IsXRP() || issue.IsMPT {
+			continue
+		}
+		switch result := mptutil.CheckLPTokenAuthorization(afView, owner, issue.Issuer, issue.Currency, s.parentCloseTime); result {
+		case ter.TesSUCCESS:
+		case ter.TefINTERNAL:
+			return false, ter.Errorf(result, "reading LPToken authorization")
+		default:
+			return false, nil
 		}
 	}
-	return s.checkMPTDEX(sb, owner), nil
+	return true, nil
 }
 
 func (s *BookStep) isDeepFrozenIssue(sb *PaymentSandbox, account [20]byte, issue Issue) (bool, error) {
