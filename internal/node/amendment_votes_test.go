@@ -185,6 +185,13 @@ func TestStoredAmendmentVoteNamesAndEligibility(t *testing.T) {
 		require.Nil(t, rpcErr)
 		require.Equal(t, vetoed, table.IsVetoed(id))
 	}
+	for _, vetoed := range []bool{false, true} {
+		result, rpcErr := method.Handle(rpcCtx, json.RawMessage(fmt.Sprintf(`{"feature":"StoredObsolete","vetoed":%t}`, vetoed)))
+		require.Nil(t, rpcErr)
+		require.Equal(t, "Obsolete", result.(map[string]any)[protocol.Hash256Hex(obsolete)].(map[string]any)["vetoed"])
+		require.False(t, table.IsUpVoted(obsolete))
+		require.False(t, table.IsVetoed(obsolete))
+	}
 	vote(up, true)
 	vote(down, false)
 	vote(unknown, true)
@@ -254,10 +261,25 @@ func TestVoteForRetainedMajority(t *testing.T) {
 		require.False(t, v.Table().IsUpVoted(id))
 
 		v.validated, v.closed = v.closed, emptyAmendmentsView{}
+		list, rpcErr := method.Handle(ctx, nil)
+		require.Nil(t, rpcErr)
+		require.Equal(t, map[string]any{"majority": uint32(123)}, list.(map[string]any)["features"].(map[string]any)[hash])
+		_, rpcErr = method.Handle(ctx, byID)
+		require.NotNil(t, rpcErr)
+		require.Equal(t, rpcerrors.RpcBAD_FEATURE, rpcErr.Code)
+		require.False(t, v.Table().IsUpVoted(id))
+
 		v.Table().DoValidatedLedger(257, nil, map[[32]byte]uint32{id: 123})
+		v.Table().SetLastVote(&amendment.LastVote{
+			TrustedValidations: 5, Threshold: 4, Votes: map[[32]byte]int{id: 4},
+		})
 		result, rpcErr := method.Handle(ctx, json.RawMessage(`{"feature":""}`))
 		require.Nil(t, rpcErr)
 		require.Equal(t, uint32(123), result.(map[string]any)["majority"])
+		require.Equal(t, map[string]any{
+			"enabled": false, "supported": false, "vetoed": true,
+			"count": 4, "validations": 5, "threshold": 4,
+		}, result.(map[string]any)[hash])
 		v.validated = voteState{data: []byte{0xff}}
 		_, rpcErr = method.Handle(ctx, byID)
 		require.NotNil(t, rpcErr)

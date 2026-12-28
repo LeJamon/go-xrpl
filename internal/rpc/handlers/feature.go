@@ -52,26 +52,21 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 	if source, ok := ctx.Services.Ledger().(interface{ Table() *amendment.Table }); ok {
 		tbl = source.Table()
 	}
-	var lastVote *amendment.LastVote
-	if tbl != nil {
-		lastVote = tbl.LastVote()
-		if enabledSet == nil {
-			enabledSet = make(map[[32]byte]bool)
-		}
-		for _, id := range tbl.EnabledIDs() {
-			enabledSet[id] = true
-		}
-	}
 	isAdmin := ctx.Role.IsAdmin()
 
 	if !hasFeature {
+		tbl, enabledSet, lastVote := featureSnapshot(tbl, enabledSet)
 		features := make(map[string]any)
 		for _, id := range listedFeatureIDs(enabledSet, majorities, tbl) {
-			info := buildFeatureInfo(id, enabledSet, tbl, lastVote, isAdmin)
-			if ct, ok := majorities[id]; ok {
-				info["majority"] = ct
+			features[featureHex(id)] = buildFeatureInfo(id, enabledSet, tbl, lastVote, isAdmin)
+		}
+		// The validated ledger may be published before the table catches up.
+		for id, ct := range majorities {
+			key := featureHex(id)
+			if _, ok := features[key]; !ok {
+				features[key] = make(map[string]any)
 			}
-			features[featureHex(id)] = info
+			features[key].(map[string]any)["majority"] = ct
 		}
 		return map[string]any{
 			"features": features,
@@ -111,6 +106,7 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 		}
 	}
 
+	tbl, enabledSet, lastVote := featureSnapshot(tbl, enabledSet)
 	if !featureListed(id, enabledSet, majorities, tbl) {
 		return nil, rpcerrors.RpcErrorBadFeature(badFeatureMessage)
 	}
@@ -122,6 +118,18 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 		response["majority"] = ct
 	}
 	return response, nil
+}
+
+func featureSnapshot(tbl *amendment.Table, fallback map[[32]byte]bool) (*amendment.Table, map[[32]byte]bool, *amendment.LastVote) {
+	if tbl == nil {
+		return nil, fallback, nil
+	}
+	view := tbl.Clone()
+	enabled := make(map[[32]byte]bool)
+	for _, id := range view.EnabledIDs() {
+		enabled[id] = true
+	}
+	return view, enabled, view.LastVote()
 }
 
 const badFeatureMessage = "Feature unknown or invalid."
@@ -141,18 +149,17 @@ func knownFeature(id [32]byte) *amendment.Feature {
 	return f
 }
 
-// featureListed reports whether rippled's amendment table holds an entry for
-// the amendment: every supported amendment, plus any enabled or holding a
-// majority on the ledger, upvoted by the operator, or named by a veto request.
+// When a live table is available, only its entries are eligible for votes.
 func featureListed(id [32]byte, enabledSet map[[32]byte]bool, majorities map[[32]byte]uint32, tbl *amendment.Table) bool {
-	if knownFeature(id) != nil || enabledSet[id] {
-		return true
-	}
-	if _, ok := majorities[id]; ok {
+	if knownFeature(id) != nil {
 		return true
 	}
 	if tbl == nil {
-		return false
+		_, majority := majorities[id]
+		return enabledSet[id] || majority
+	}
+	if tbl.IsEnabled(id) {
+		return true
 	}
 	_, named := tbl.EntryName(id)
 	return named || tbl.IsUpVoted(id)

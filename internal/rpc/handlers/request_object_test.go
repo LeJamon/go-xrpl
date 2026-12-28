@@ -53,6 +53,11 @@ func TestStrictRequestObjects(t *testing.T) {
 	}{
 		{name: "feature malformed", handler: &FeatureMethod{}, params: json.RawMessage(`{"feature":`)},
 		{name: "feature array", handler: &FeatureMethod{}, params: json.RawMessage(`[]`)},
+		{name: "feature null selector", handler: &FeatureMethod{}, params: json.RawMessage(`{"feature":null}`)},
+		{name: "feature float selector", handler: &FeatureMethod{}, params: json.RawMessage(`{"feature":0.5}`)},
+		{name: "feature bool selector", handler: &FeatureMethod{}, params: json.RawMessage(`{"feature":false}`)},
+		{name: "feature object selector", handler: &FeatureMethod{}, params: json.RawMessage(`{"feature":{}}`)},
+		{name: "feature array selector", handler: &FeatureMethod{}, params: json.RawMessage(`{"feature":[]}`)},
 		{name: "feature wrong field", handler: &FeatureMethod{}, params: json.RawMessage(`{"feature":1}`)},
 		{name: "fetch info malformed", handler: &FetchInfoMethod{}, params: json.RawMessage(`{"clear":`)},
 		{name: "fetch info null", handler: &FetchInfoMethod{}, params: json.RawMessage(`null`)},
