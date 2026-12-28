@@ -9,7 +9,7 @@ import (
 )
 
 func (s *Service) completeLedgersString() string {
-	live, _ := s.liveLedgerCoverage()
+	live, _, _ := s.ledgerCoverage()
 	return live.String()
 }
 
@@ -127,12 +127,12 @@ func TestEvictionKeepsPendingIndexedHistory(t *testing.T) {
 	require.Nil(t, svc.historyComponent.ledgerBySequence(seq))
 	require.False(t, job.canceled.Load())
 	info := svc.GetServerInfo()
-	require.Equal(t, "511-514", info.CompleteLedgers)
+	require.Equal(t, "511-512,514", info.CompleteLedgers)
 	require.EqualValues(t, 511, info.ValidatedRangeMin)
 	require.EqualValues(t, 512, info.ValidatedRangeMax)
 	svc.runPersistJob(job)
 	info = svc.GetServerInfo()
-	require.Equal(t, "511-514", info.CompleteLedgers)
+	require.Equal(t, "511-512,514", info.CompleteLedgers)
 	require.EqualValues(t, 511, info.ValidatedRangeMin)
 	require.EqualValues(t, 514, info.ValidatedRangeMax)
 	require.False(t, svc.HasCompleteLedgerHash(seq, hash))
@@ -142,9 +142,11 @@ func TestEvictionKeepsPendingIndexedHistory(t *testing.T) {
 	require.EqualValues(t, seq, prev)
 
 	svc.invalidateCompleteLedgerHash(seq, [32]byte{2})
-	require.Equal(t, "511-514", svc.completeLedgersString())
+	require.Equal(t, "511-512,514", svc.completeLedgersString())
+	require.EqualValues(t, 511, svc.GetServerInfo().ValidatedRangeMin)
 	svc.invalidateCompleteLedgerHash(seq, hash)
 	require.Equal(t, "511-512,514", svc.completeLedgersString())
+	require.EqualValues(t, 514, svc.GetServerInfo().ValidatedRangeMin)
 	token := svc.trackValidatedPersistence(seq, hash, false)
 	svc.recordValidatedPersistence(seq, token, false)
 	require.Equal(t, "511-512,514", svc.completeLedgersString())

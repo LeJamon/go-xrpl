@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 	"time"
@@ -11,11 +12,15 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
+	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/protocol"
+	"github.com/LeJamon/go-xrpl/shamap/backend"
+	"github.com/LeJamon/go-xrpl/storage/kvstore/memorydb"
+	"github.com/LeJamon/go-xrpl/storage/nodestore"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 	sqlitedb "github.com/LeJamon/go-xrpl/storage/relationaldb/sqlite"
 	"github.com/stretchr/testify/require"
@@ -97,12 +102,25 @@ func TestAccountTxStandalonePublication(t *testing.T) {
 }
 
 func TestAccountTxAfterLastMajorityEviction(t *testing.T) {
+	t.Run("SQL only", func(t *testing.T) { testAccountTxAfterLastMajorityEviction(t, false) })
+	t.Run("backed", func(t *testing.T) { testAccountTxAfterLastMajorityEviction(t, true) })
+}
+
+func testAccountTxAfterLastMajorityEviction(t *testing.T, backed bool) {
 	db, err := sqlitedb.NewRepositoryManager(t.Context(), t.TempDir(), sqlitedb.Settings{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	svc, err := service.New(service.Config{
+	cfg := service.Config{
 		Standalone: true, GenesisConfig: genesis.DefaultConfig(), RelationalDB: db, LedgerCacheSize: 1,
-	})
+	}
+	if backed {
+		nodes, err := nodestore.NewKVDatabase(memorydb.New(), nodestore.DatabaseConfig{})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, nodes.Close()) })
+		cfg.NodeStore = nodes
+		cfg.SHAMapFamily = backend.New(nodes)
+	}
+	svc, err := service.New(cfg)
 	require.NoError(t, err)
 	require.NoError(t, svc.Start())
 	t.Cleanup(svc.Stop)
@@ -120,9 +138,11 @@ func TestAccountTxAfterLastMajorityEviction(t *testing.T) {
 	paymentSeq, err := svc.AcceptLedger(t.Context())
 	require.NoError(t, err)
 	svc.FlushPersists()
+	paymentHash := svc.GetValidatedLedger().Hash()
 
 	id := amendment.FeatureFixBatchV1_2
-	for _, gain := range []bool{true, false} {
+	vote := func(gain bool) {
+		t.Helper()
 		parent := svc.GetClosedLedger()
 		in := amendmentvote.Inputs{UpcomingSeq: parent.Sequence() + 1, TrustedValidations: 1}
 		if gain {
@@ -141,6 +161,8 @@ func TestAccountTxAfterLastMajorityEviction(t *testing.T) {
 		svc.FlushPersists()
 		require.Equal(t, seq, svc.GetValidatedLedgerIndex())
 	}
+	vote(true)
+	vote(false)
 	loss := svc.GetValidatedLedger()
 	require.True(t, loss.HasResidentOnlyState())
 	tip, err := svc.AcceptLedger(t.Context())
@@ -167,6 +189,44 @@ func TestAccountTxAfterLastMajorityEviction(t *testing.T) {
 	row := rows[0].(map[string]any)
 	require.EqualValues(t, paymentSeq, row["ledger_index"])
 	require.Equal(t, protocol.UpperHex(blob), row["tx_blob"])
+	if !backed {
+		return
+	}
+
+	method := &handlers.AccountTxMethod{}
+	want := handleSuccess(t, method, ctx, map[string]any{
+		"account": master.Address, "ledger_index_min": loss.Sequence(), "ledger_index_max": loss.Sequence(),
+	})
+	selectors := []map[string]any{
+		{"account": master.Address, "ledger_index": loss.Sequence()},
+		{"account": master.Address, "ledger_hash": protocol.Hash256Hex(loss.Hash())},
+	}
+	evictLoss := func() {
+		t.Helper()
+		_, err := svc.GetLedgerByHash(paymentHash)
+		require.NoError(t, err)
+		_, cached := svc.GetCachedLedgerByHash(loss.Hash())
+		require.False(t, cached)
+	}
+	for _, params := range selectors {
+		evictLoss()
+		require.Equal(t, want, handleSuccess(t, method, ctx, params))
+		reopened, err := svc.GetLedgerByHash(loss.Hash())
+		require.NoError(t, err)
+		require.True(t, reopened.HasResidentOnlyState())
+		require.False(t, svc.HasCompleteLedgerHash(loss.Sequence(), loss.Hash()))
+	}
+
+	vote(true)
+	require.False(t, svc.GetValidatedLedger().HasResidentOnlyState())
+	evictLoss()
+	for _, params := range selectors {
+		raw, err := json.Marshal(params)
+		require.NoError(t, err)
+		_, rpcErr := method.Handle(ctx, raw)
+		require.NotNil(t, rpcErr)
+		require.Equal(t, rpcerrors.RpcLGR_NOT_FOUND, rpcErr.Code)
+	}
 }
 
 func newAccountTxHistory(t *testing.T) (*sqlitedb.RepositoryManager, *accountTxMock) {

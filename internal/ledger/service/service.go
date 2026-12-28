@@ -2002,6 +2002,22 @@ func (s *Service) lookupLedgerHistoryByHash(ctx context.Context, hash [32]byte) 
 	return s.validatedLedgerRead(ctx, loaded)
 }
 
+func (s *Service) residentHistoryState() *shamap.ResidentNode {
+	s.historyComponent.mu.RLock()
+	defer s.historyComponent.mu.RUnlock()
+	for _, l := range s.ledgerHistory {
+		if root := l.ResidentStateRoot(s.shamapFamily); root != nil {
+			return root
+		}
+	}
+	for _, l := range s.persistedLedgers {
+		if root := l.ResidentStateRoot(s.shamapFamily); root != nil {
+			return root
+		}
+	}
+	return nil
+}
+
 func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -2023,6 +2039,11 @@ func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) 
 		return nil, err
 	}
 	loaded, err := s.loadStoredLedgerByHash(ctx, hash)
+	if errors.Is(err, shamap.ErrInvalidNodeData) && ctx.Err() == nil {
+		if resident := s.residentHistoryState(); resident != nil {
+			loaded, err = s.loadStoredLedger(ctx, hash, resident)
+		}
+	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -2096,7 +2117,7 @@ func (s *Service) AvailableLedgerRange() (min, max uint32, ok bool) {
 	if !havePublished {
 		return 0, 0, false
 	}
-	live, _ := s.liveLedgerCoverage()
+	live, _, _ := s.ledgerCoverage()
 	return live.publishedRange(published)
 }
 
@@ -2317,10 +2338,10 @@ func (s *Service) GetServerInfo() query.ServerInfo {
 	if minimumOnlineFunc != nil {
 		s.AdvanceMinimumOnlineFloor(minimumOnlineFunc())
 	}
-	live, pending := s.liveLedgerCoverage()
+	live, indexed, pending := s.ledgerCoverage()
 	info.CompleteLedgers = live.String()
 	info.PersistFailures, info.LastFailedPersist = s.ValidatedPersistFailures()
-	if min, max, ok := live.publishedRange(info.PublishedLedgerSeq); info.HavePublished && ok {
+	if min, max, ok := indexed.publishedRange(info.PublishedLedgerSeq); info.HavePublished && ok {
 		info.HaveValidatedRange = true
 		info.ValidatedRangeMin, info.ValidatedRangeMax = trimPendingValidatedRange(min, max, pending)
 	}

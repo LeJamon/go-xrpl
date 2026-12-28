@@ -8,6 +8,20 @@ import (
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
+// ResidentStateRoot returns live state only for the same backing family.
+func (l *Ledger) ResidentStateRoot(family shamap.Family) *shamap.ResidentNode {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if !l.residentOnlyState || !reflect.ValueOf(family).Comparable() {
+		return nil
+	}
+	root, source := l.stateMap.ResidentStateRoot()
+	if source != family {
+		return nil
+	}
+	return root
+}
+
 // PrepareCleanResidencyRelease captures the maps before persistence. Invoke the
 // returned function only after both node and header writes have been synced.
 // A nil function means the family cannot be compared with the map binding.

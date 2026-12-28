@@ -14,6 +14,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/storage/kvstore"
 	"github.com/LeJamon/go-xrpl/storage/nodestore"
@@ -176,6 +177,10 @@ func (s *Service) verifyFastLoadStrictState(
 }
 
 func (s *Service) loadStoredLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
+	return s.loadStoredLedger(ctx, hash, nil)
+}
+
+func (s *Service) loadStoredLedger(ctx context.Context, hash [32]byte, resident *shamap.ResidentNode) (*ledger.Ledger, error) {
 	if s.nodeStore == nil || s.shamapFamily == nil {
 		return nil, nil
 	}
@@ -184,7 +189,12 @@ func (s *Service) loadStoredLedgerByHash(ctx context.Context, hash [32]byte) (*l
 		return nil, err
 	}
 
-	stateMap, err := shamap.NewFromRootHashContext(ctx, shamap.TypeState, h.AccountHash, s.shamapFamily)
+	var stateMap *shamap.SHAMap
+	if resident != nil {
+		stateMap, err = resident.ReopenState(ctx, h.AccountHash, s.shamapFamily, keylet.Amendments().Key)
+	} else {
+		stateMap, err = shamap.NewFromRootHashContext(ctx, shamap.TypeState, h.AccountHash, s.shamapFamily)
+	}
 	if err != nil {
 		if isUnavailableSHAMapNode(err) {
 			return nil, fmt.Errorf("%w: state root: %w", errStoredLedgerUnavailable, err)

@@ -406,12 +406,12 @@ func (s *Service) HasCompleteLedgerHash(seq uint32, hash [32]byte) bool {
 // NewestMissingLedger skips pending and saved history so backfill can
 // reach older gaps even when an intervening tree cannot be reloaded.
 func (s *Service) NewestMissingLedger(below uint32) (uint32, bool) {
-	history, _ := s.liveLedgerCoverage()
+	_, history, _ := s.ledgerCoverage()
 	return history.prevMissing(below, 1)
 }
 
 func (s *Service) CompleteLedgerBelow(seq uint32) (uint32, bool) {
-	history, _ := s.liveLedgerCoverage()
+	_, history, _ := s.ledgerCoverage()
 	return history.prevPresent(seq)
 }
 
@@ -423,33 +423,38 @@ func (s *Service) ValidatedPersistFailures() (consecutive, lastFailed uint32) {
 	return s.persistFailures, s.lastFailedPersist
 }
 
-// History coverage includes indexed writes even when their trees cannot
-// be loaded. A memory-only service can only serve the exact tree it holds.
-func (s *Service) liveLedgerCoverage() (completeLedgerSet, []uint32) {
+// A SQL-only service keeps transaction history after the last in-memory
+// copy of a ledger is evicted. Only the indexed range includes those rows.
+func (s *Service) ledgerCoverage() (live, indexed completeLedgerSet, pending []uint32) {
 	s.historyComponent.mu.RLock()
 	defer s.historyComponent.mu.RUnlock()
 	s.completeMu.RLock()
 	defer s.completeMu.RUnlock()
-	var live completeLedgerSet
 	if s.completedLedgers != nil {
 		live.ranges = slices.Clone(s.completedLedgers.ranges)
 	}
-	if s.relationalDB != nil || (s.nodeStore != nil && s.shamapFamily != nil) {
-		for _, span := range s.historyOnlyLedgers.ranges {
-			live.addRange(span.start, span.end)
-		}
-	} else if len(s.historyOnlyLedgers.ranges) != 0 {
+	backed := s.nodeStore != nil && s.shamapFamily != nil
+	if !backed && len(s.historyOnlyLedgers.ranges) != 0 {
 		for seq, l := range s.ledgerHistory {
 			if s.historyOnlyLedgers.contains(seq) && s.hasHistoryWriteLocked(l) {
 				live.add(seq)
 			}
 		}
 	}
-	pending := make([]uint32, 0, len(s.completeLedgerTokens))
+	indexed = live
+	if backed || s.relationalDB != nil {
+		for _, span := range s.historyOnlyLedgers.ranges {
+			indexed.addRange(span.start, span.end)
+		}
+	}
+	if backed {
+		live = indexed
+	}
+	pending = make([]uint32, 0, len(s.completeLedgerTokens))
 	for seq := range s.completeLedgerTokens {
 		pending = append(pending, seq)
 	}
-	return live, pending
+	return live, indexed, pending
 }
 
 // evictOldHistoryLocked drops ledgerHistory + tx-index entries outside the
