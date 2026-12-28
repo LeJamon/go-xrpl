@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -93,7 +94,8 @@ func TestAccountTxStandalonePublication(t *testing.T) {
 	}
 }
 
-func TestAccountTxMarkerWithPendingRange(t *testing.T) {
+func newAccountTxHistory(t *testing.T) (*sqlitedb.RepositoryManager, *accountTxMock) {
+	t.Helper()
 	db, err := sqlitedb.NewRepositoryManager(t.Context(), t.TempDir(), sqlitedb.Settings{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
@@ -103,6 +105,113 @@ func TestAccountTxMarkerWithPendingRange(t *testing.T) {
 	mock := newAccountTxMock()
 	mock.getAccountTransactionsFn = adapter.GetAccountTransactions
 	mock.getAccountTransactionsWithDelegateFn = adapter.GetAccountTransactionsWithDelegate
+	return db, mock
+}
+
+func TestAccountTxPageLimits(t *testing.T) {
+	db, mock := newAccountTxHistory(t)
+	mock.serverInfo.ValidatedRangeMax = 512
+	master := jtx.MasterAccount()
+	delegate := jtx.NewAccount("page-limit-delegate")
+	rows := make([]relationaldb.TransactionInfo, mock.serverInfo.ValidatedRangeMax)
+	for i := range rows {
+		seq := uint32(i + 1)
+		rows[i] = relationaldb.TransactionInfo{
+			Hash:      relationaldb.Hash{byte(seq >> 8), byte(seq)},
+			LedgerSeq: relationaldb.LedgerIndex(seq),
+			Status:    "V",
+			RawTxn: encodeSyntheticRPCObject(t, map[string]any{
+				"TransactionType": "AccountSet", "Account": master.Address,
+				"Delegate": delegate.Address, "Sequence": seq,
+			}),
+			TxnMeta: []byte{1},
+		}
+	}
+	err := db.WithTransaction(t.Context(), func(repos relationaldb.TransactionRepositories) error {
+		for _, row := range rows {
+			if err := repos.Transaction().SaveTransaction(t.Context(), row); err != nil {
+				return err
+			}
+			if err := repos.AccountTransaction().SaveAccountTransaction(t.Context(), relationaldb.AccountID(master.ID), row); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name      string
+		role      types.Role
+		binary    bool
+		delegated bool
+		limit     uint32
+		echo      uint32
+		pageSize  int
+	}{
+		{"default binary", types.RoleGuest, true, false, 0, 200, 200},
+		{"guest JSON", types.RoleGuest, false, false, 300, 300, 200},
+		{"guest binary", types.RoleGuest, true, false, 300, 300, 300},
+		{"guest clamped", types.RoleGuest, true, false, math.MaxUint32, 400, 400},
+		{"admin JSON", types.RoleAdmin, false, false, 300, 300, 300},
+		{"identified binary", types.RoleIdentified, true, false, 510, 510, 510},
+		{"admin maximum JSON", types.RoleAdmin, false, false, math.MaxUint32, math.MaxUint32, 200},
+		{"admin maximum binary", types.RoleAdmin, true, false, math.MaxUint32, math.MaxUint32, 500},
+		{"guest delegated", types.RoleGuest, false, true, 300, 300, 200},
+		{"admin delegated", types.RoleAdmin, false, true, 300, 300, 300},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := &types.RpcContext{
+				Context: t.Context(), Role: tc.role, ApiVersion: types.ApiVersion2,
+				Services: newTestServicesAccountTx(mock),
+			}
+			params := map[string]any{"account": master.Address, "binary": tc.binary, "forward": true}
+			if tc.limit != 0 {
+				params["limit"] = tc.limit
+			}
+			marker := map[string]any{"ledger": float64(tc.pageSize + 1), "seq": float64(0)}
+			if tc.delegated {
+				params["delegate"] = map[string]string{"delegate_filter": "actor"}
+				marker["delegate"] = true
+				marker["ledger"] = float64(tc.pageSize)
+			}
+			page := func() map[string]any {
+				t.Helper()
+				out := resultToMapData(t, handleSuccess(t, &handlers.AccountTxMethod{}, ctx, params))
+				require.EqualValues(t, tc.echo, out["limit"])
+				return out
+			}
+			first := page()
+			require.Len(t, first["transactions"], tc.pageSize)
+			require.Equal(t, marker, first["marker"])
+			params["marker"] = first["marker"]
+			next := page()["transactions"].([]any)
+			require.NotEmpty(t, next)
+			require.EqualValues(t, tc.pageSize+1, next[0].(map[string]any)["ledger_index"])
+		})
+	}
+
+	t.Run("filtered rows advance the scan", func(t *testing.T) {
+		ctx := &types.RpcContext{
+			Context: t.Context(), Role: types.RoleGuest, ApiVersion: types.ApiVersion2,
+			Services: newTestServicesAccountTx(mock),
+		}
+		params := map[string]any{
+			"account": master.Address, "limit": 300,
+			"delegate": map[string]string{"delegate_filter": "authorizer"},
+		}
+		for _, ledger := range []uint32{312, 112} {
+			out := handleSuccess(t, &handlers.AccountTxMethod{}, ctx, params).(map[string]any)
+			require.Equal(t, uint32(300), out["limit"])
+			require.Empty(t, out["transactions"])
+			require.Equal(t, map[string]any{"ledger": ledger, "seq": uint32(0), "delegate": true}, out["marker"])
+			params["marker"] = out["marker"]
+		}
+	})
+}
+
+func TestAccountTxMarkerWithPendingRange(t *testing.T) {
+	db, mock := newAccountTxHistory(t)
 	ctx := &types.RpcContext{
 		Context: t.Context(), Role: types.RoleAdmin, ApiVersion: types.ApiVersion2,
 		Services: newTestServicesAccountTx(mock),

@@ -51,7 +51,8 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		}
 	}
 
-	limit, limitErr := readLimitField(params, limitAccountTx, ctx.Role.IsUnlimited())
+	unlimited := ctx.Role.IsUnlimited()
+	limit, limitErr := readLimitField(params, limitAccountTx, unlimited)
 	if limitErr != nil {
 		return nil, limitErr
 	}
@@ -106,6 +107,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	}
 
 	setLoadMedium(ctx)
+	pageSize := accountTxPageSize(limit, binary, unlimited)
 	var result *types.AccountTxResult
 	var err error
 	if delegate == nil {
@@ -114,7 +116,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 			account,
 			ledgerIndexMin,
 			ledgerIndexMax,
-			limit,
+			pageSize,
 			marker,
 			forward,
 		)
@@ -128,7 +130,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 			account,
 			ledgerIndexMin,
 			ledgerIndexMax,
-			limit,
+			pageSize,
 			marker,
 			forward,
 			delegate,
@@ -152,7 +154,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		"account":          result.Account,
 		"ledger_index_min": result.LedgerMin,
 		"ledger_index_max": result.LedgerMax,
-		"limit":            result.Limit,
+		"limit":            limit,
 		"transactions":     transactions,
 		"validated":        result.Validated,
 	}
@@ -169,6 +171,18 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	}
 
 	return response, nil
+}
+
+// The response echoes the RPC limit even when the database scans a smaller page.
+func accountTxPageSize(limit uint32, binary, unlimited bool) uint32 {
+	pageSize := uint32(200)
+	if binary {
+		pageSize = 500
+	}
+	if limit == math.MaxUint32 || (!unlimited && limit > pageSize) {
+		return pageSize
+	}
+	return limit
 }
 
 type binaryAccountTx struct {

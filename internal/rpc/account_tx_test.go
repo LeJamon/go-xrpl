@@ -1757,12 +1757,15 @@ func TestAccountTxLimitParameter(t *testing.T) {
 		require.NotNil(t, result)
 	})
 
-	t.Run("explicit limit 0 is rejected (3.1.3 readLimitField)", func(t *testing.T) {
+	t.Run("explicit limit 0 is rejected before role clamping", func(t *testing.T) {
 		paramsJSON := []byte(`{"account":"` + validAccount + `","limit":0}`)
-		_, rpcErr := method.Handle(ctx, paramsJSON)
-		require.NotNil(t, rpcErr)
-		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
-		assert.Equal(t, "Invalid field 'limit'.", rpcErr.Message)
+		for _, role := range []types.Role{types.RoleGuest, types.RoleAdmin} {
+			request := &types.RpcContext{Context: t.Context(), Services: services, Role: role, ApiVersion: types.ApiVersion1}
+			_, rpcErr := method.Handle(request, paramsJSON)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+			assert.Equal(t, "Invalid field 'limit'.", rpcErr.Message)
+		}
 	})
 
 	t.Run("malformed limit is expected_field_error", func(t *testing.T) {
