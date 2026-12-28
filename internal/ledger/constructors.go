@@ -207,6 +207,11 @@ func newFromHeaderContext(
 	if err != nil {
 		return nil, err
 	}
+	// A persisted ledger must supply native amounts. Only local closes
+	// have the parent schedule needed to resolve issued fields.
+	if settings.HasNonNativeFees() {
+		return nil, fmt.Errorf("%w: FeeSettings contains a non-native fee", state.ErrInvalidFeeSettings)
+	}
 	return trackLedger(&Ledger{
 		stateMap: immutableState,
 		txMap:    immutableTx,

@@ -277,9 +277,7 @@ func makeSetFeeRecord(t *testing.T, fees drops.Fees, result ter.Result) statecom
 	t.Helper()
 	all.RegisterAll()
 	setFee := pseudo.NewSetFee()
-	setFee.BaseFeeDrops = fees.Base.String()
-	setFee.ReserveBaseDrops = fees.Reserve.String()
-	setFee.ReserveIncrementDrops = fees.Increment.String()
+	setFee.SetXRPFees(fees.Base, fees.Reserve, fees.Increment)
 	blob, err := pseudo.EncodePseudoTx(setFee)
 	if err != nil {
 		t.Fatalf("encode SetFee: %v", err)

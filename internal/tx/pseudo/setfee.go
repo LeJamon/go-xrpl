@@ -40,15 +40,9 @@ type SetFee struct {
 	// ReserveIncrement is the owner reserve increment in drops
 	ReserveIncrement *uint32 `json:"ReserveIncrement,omitempty" xrpl:"ReserveIncrement,omitempty"`
 
-	// Modern fields (XRPFees amendment)
-	// BaseFeeDrops is the base fee in drops
-	BaseFeeDrops string `json:"BaseFeeDrops,omitempty" xrpl:"BaseFeeDrops,omitempty"`
-
-	// ReserveBaseDrops is the account reserve in drops
-	ReserveBaseDrops string `json:"ReserveBaseDrops,omitempty" xrpl:"ReserveBaseDrops,omitempty"`
-
-	// ReserveIncrementDrops is the owner reserve increment in drops
-	ReserveIncrementDrops string `json:"ReserveIncrementDrops,omitempty" xrpl:"ReserveIncrementDrops,omitempty"`
+	BaseFeeDrops          *tx.Amount `json:"BaseFeeDrops,omitempty" xrpl:"BaseFeeDrops,omitempty,amount"`
+	ReserveBaseDrops      *tx.Amount `json:"ReserveBaseDrops,omitempty" xrpl:"ReserveBaseDrops,omitempty,amount"`
+	ReserveIncrementDrops *tx.Amount `json:"ReserveIncrementDrops,omitempty" xrpl:"ReserveIncrementDrops,omitempty,amount"`
 
 	// LedgerSequence is the ledger sequence for this fee change
 	LedgerSequence *uint32 `json:"LedgerSequence,omitempty" xrpl:"LedgerSequence,omitempty"`
@@ -56,9 +50,6 @@ type SetFee struct {
 	GasLimit          *uint32 `json:"GasLimit,omitempty" xrpl:"GasLimit,omitempty"`
 	BytecodeSizeLimit *uint32 `json:"BytecodeSizeLimit,omitempty" xrpl:"BytecodeSizeLimit,omitempty"`
 	GasPrice          *uint32 `json:"GasPrice,omitempty" xrpl:"GasPrice,omitempty"`
-
-	// parsedCache memoises parseFields across Validate / PreclaimPseudo / Apply.
-	parsedCache *parsedFeeFields `json:"-" xrpl:"-"`
 }
 
 // NewSetFee creates a new SetFee pseudo-transaction.
@@ -67,6 +58,13 @@ func NewSetFee() *SetFee {
 	return &SetFee{
 		BaseTx: *tx.NewBaseTx(tx.TypeFee, protocol.ZeroAccount),
 	}
+}
+
+// SetXRPFees fills the modern schedule for a native fee vote.
+func (s *SetFee) SetXRPFees(base, reserve, increment drops.XRPAmount) {
+	s.BaseFeeDrops = new(tx.NewXRPAmount(int64(base)))
+	s.ReserveBaseDrops = new(tx.NewXRPAmount(int64(reserve)))
+	s.ReserveIncrementDrops = new(tx.NewXRPAmount(int64(increment)))
 }
 
 func (s *SetFee) TxType() tx.Type {
@@ -82,7 +80,7 @@ func (s *SetFee) Validate() error {
 	if !s.hasLegacyFields() && !s.hasModernFields() {
 		return ErrSetFeeMalformed
 	}
-	if _, err := s.parsedOrError(); err != nil {
+	if _, err := s.legacyBaseFee(); err != nil {
 		return ErrSetFeeMalformed
 	}
 	return nil
@@ -97,7 +95,7 @@ func (s *SetFee) PreclaimPseudo(rules *amendment.Rules) ter.Result {
 	xrpFees := rules != nil && rules.XRPFeesEnabled()
 
 	if xrpFees {
-		if s.BaseFeeDrops == "" || s.ReserveBaseDrops == "" || s.ReserveIncrementDrops == "" {
+		if !s.hasCompleteModernFields() {
 			return ter.TemMALFORMED
 		}
 		if s.hasLegacyFields() {
@@ -124,7 +122,7 @@ func (s *SetFee) PreclaimPseudo(rules *amendment.Rules) ter.Result {
 		return ter.TemDISABLED
 	}
 
-	if _, err := s.parsedOrError(); err != nil {
+	if _, err := s.legacyBaseFee(); err != nil {
 		return ter.TemMALFORMED
 	}
 
@@ -137,69 +135,25 @@ func (s *SetFee) hasLegacyFields() bool {
 }
 
 func (s *SetFee) hasModernFields() bool {
-	return s.BaseFeeDrops != "" || s.ReserveBaseDrops != "" ||
-		s.ReserveIncrementDrops != ""
+	return s.BaseFeeDrops != nil || s.ReserveBaseDrops != nil ||
+		s.ReserveIncrementDrops != nil
 }
 
-type parsedFeeFields struct {
-	baseFee               uint64
-	baseFeeDrops          drops.XRPAmount
-	reserveBaseDrops      drops.XRPAmount
-	reserveIncrementDrops drops.XRPAmount
+func (s *SetFee) hasCompleteModernFields() bool {
+	return s.BaseFeeDrops != nil && s.ReserveBaseDrops != nil && s.ReserveIncrementDrops != nil
 }
 
-// parsedOrError returns the memoised numeric values, parsing on first call.
-// An error from parseFields is always temMALFORMED — preclaim and Apply both
-// rely on that mapping.
-func (s *SetFee) parsedOrError() (parsedFeeFields, error) {
-	if s.parsedCache != nil {
-		return *s.parsedCache, nil
+func (s *SetFee) legacyBaseFee() (uint64, error) {
+	if s.BaseFee == "" {
+		return 0, nil
 	}
-	parsed, err := s.parseFields()
-	if err != nil {
-		return parsed, err
-	}
-	s.parsedCache = &parsed
-	return parsed, nil
+	return strconv.ParseUint(s.BaseFee, 16, 64)
 }
 
-func (s *SetFee) parseFields() (parsedFeeFields, error) {
-	var out parsedFeeFields
-	if s.BaseFee != "" {
-		v, err := parseHexUint64(s.BaseFee)
-		if err != nil {
-			return out, err
-		}
-		out.baseFee = v
-	}
-	if s.BaseFeeDrops != "" {
-		v, err := parseDropsAmount(s.BaseFeeDrops)
-		if err != nil {
-			return out, err
-		}
-		out.baseFeeDrops = v
-	}
-	if s.ReserveBaseDrops != "" {
-		v, err := parseDropsAmount(s.ReserveBaseDrops)
-		if err != nil {
-			return out, err
-		}
-		out.reserveBaseDrops = v
-	}
-	if s.ReserveIncrementDrops != "" {
-		v, err := parseDropsAmount(s.ReserveIncrementDrops)
-		if err != nil {
-			return out, err
-		}
-		out.reserveIncrementDrops = v
-	}
-	return out, nil
-}
-
-// FeeSchedule returns the complete fee schedule carried by this SetFee.
-// Consensus fee updates include every active field.
+// FeeSchedule returns a self-contained native schedule for replay.
+// Issued amounts need a parent ledger to resolve their effective value.
 func (s *SetFee) FeeSchedule() (drops.Fees, error) {
-	parsed, err := s.parsedOrError()
+	baseFee, err := s.legacyBaseFee()
 	if err != nil {
 		return drops.Fees{}, err
 	}
@@ -216,15 +170,15 @@ func (s *SetFee) FeeSchedule() (drops.Fees, error) {
 		return drops.Fees{}, ErrSetFeeMalformed
 	}
 	if modern {
-		if s.BaseFeeDrops == "" || s.ReserveBaseDrops == "" || s.ReserveIncrementDrops == "" {
+		if !s.hasCompleteModernFields() || !s.BaseFeeDrops.IsNative() || !s.ReserveBaseDrops.IsNative() || !s.ReserveIncrementDrops.IsNative() {
 			return drops.Fees{}, ErrSetFeeMalformed
 		}
 		return drops.Fees{
 			SmartEscrow:    smartFees,
 			SmartEscrowSet: s.GasLimit != nil || s.BytecodeSizeLimit != nil || s.GasPrice != nil,
-			Base:           parsed.baseFeeDrops,
-			Reserve:        parsed.reserveBaseDrops,
-			Increment:      parsed.reserveIncrementDrops,
+			Base:           drops.XRPAmount(s.BaseFeeDrops.Drops()),
+			Reserve:        drops.XRPAmount(s.ReserveBaseDrops.Drops()),
+			Increment:      drops.XRPAmount(s.ReserveIncrementDrops.Drops()),
 		}, nil
 	}
 	if s.BaseFee == "" || s.ReferenceFeeUnits == nil || s.ReserveBase == nil || s.ReserveIncrement == nil {
@@ -233,7 +187,7 @@ func (s *SetFee) FeeSchedule() (drops.Fees, error) {
 	return drops.Fees{
 		SmartEscrow:    smartFees,
 		SmartEscrowSet: s.GasLimit != nil || s.BytecodeSizeLimit != nil || s.GasPrice != nil,
-		Base:           drops.XRPAmount(parsed.baseFee),
+		Base:           drops.XRPAmount(baseFee),
 		Reserve:        drops.XRPAmount(*s.ReserveBase),
 		Increment:      drops.XRPAmount(*s.ReserveIncrement),
 	}, nil
@@ -260,11 +214,7 @@ func (s *SetFee) Apply(ctx *tx.ApplyContext) ter.Result {
 		"reserveIncrement", s.ReserveIncrement,
 	)
 
-	// PreclaimPseudo has already populated parsedCache; this call hits the
-	// cache for engine-path consumers. Apply remains self-contained for the
-	// rare callers that bypass the engine wrapper — they trigger the parse
-	// here on first access.
-	parsed, err := s.parsedOrError()
+	baseFee, err := s.legacyBaseFee()
 	if err != nil {
 		return ter.TemMALFORMED
 	}
@@ -292,9 +242,6 @@ func (s *SetFee) Apply(ctx *tx.ApplyContext) ter.Result {
 		feeSettings = &state.FeeSettings{}
 	}
 
-	xrpFeesEnabled := ctx.Config.Rules != nil && ctx.Config.Rules.XRPFeesEnabled()
-
-	feeSettings.XRPFeesMode = xrpFeesEnabled
 	if ctx.Config.Rules != nil && ctx.Config.Rules.Enabled(amendment.FeatureSmartEscrow) {
 		if s.GasLimit == nil || s.BytecodeSizeLimit == nil || s.GasPrice == nil {
 			return ter.TemMALFORMED
@@ -302,20 +249,14 @@ func (s *SetFee) Apply(ctx *tx.ApplyContext) ter.Result {
 		feeSettings.SetSmartEscrowFees(drops.SmartEscrowFees{GasLimit: *s.GasLimit, BytecodeSizeLimit: *s.BytecodeSizeLimit, GasPrice: *s.GasPrice})
 	}
 
-	if xrpFeesEnabled {
-		feeSettings.BaseFeeDrops = parsed.baseFeeDrops
-		feeSettings.ReserveBaseDrops = parsed.reserveBaseDrops
-		feeSettings.ReserveIncrementDrops = parsed.reserveIncrementDrops
-
-		// Stale legacy fields are dropped from the active mode. Serialize emits
-		// only the modern triple when XRPFeesMode is true, mirroring rippled's
-		// makeFieldAbsent calls at Change.cpp:367-371.
-		feeSettings.BaseFee = 0
-		feeSettings.ReferenceFeeUnits = 0
-		feeSettings.ReserveBase = 0
-		feeSettings.ReserveIncrement = 0
+	if ctx.Config.Rules != nil && ctx.Config.Rules.XRPFeesEnabled() {
+		if !s.hasCompleteModernFields() {
+			return ter.TemMALFORMED
+		}
+		feeSettings.SetFeeAmounts(*s.BaseFeeDrops, *s.ReserveBaseDrops, *s.ReserveIncrementDrops)
 	} else {
-		feeSettings.BaseFee = parsed.baseFee
+		feeSettings.XRPFeesMode = false
+		feeSettings.BaseFee = baseFee
 		if s.ReferenceFeeUnits != nil {
 			feeSettings.ReferenceFeeUnits = *s.ReferenceFeeUnits
 		}
@@ -350,14 +291,4 @@ func (s *SetFee) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 
 	return ter.TesSUCCESS
-}
-
-func parseDropsAmount(s string) (drops.XRPAmount, error) {
-	v, err := strconv.ParseInt(s, 10, 64)
-	return drops.XRPAmount(v), err
-}
-
-// parseHexUint64 parses a hex string to uint64.
-func parseHexUint64(s string) (uint64, error) {
-	return strconv.ParseUint(s, 16, 64)
 }

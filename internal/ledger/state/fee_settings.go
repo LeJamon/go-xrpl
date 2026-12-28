@@ -15,8 +15,8 @@ var ErrInvalidFeeSettings = errors.New("invalid FeeSettings field combination")
 // This entry stores the current network fee configuration.
 // Reference: rippled LedgerFormats.h and Fees.h
 type FeeSettings struct {
-	// Modern fee fields (XRPFees amendment). Rippled stores these as native
-	// STAmount values, so the sign is part of the persisted representation.
+	// Only native amounts supply drops. Issued amounts stay in the decoded
+	// entry and leave the corresponding inherited fee unchanged.
 	BaseFeeDrops          drops.XRPAmount // Base transaction fee in drops
 	ReserveBaseDrops      drops.XRPAmount // Account reserve base in drops
 	ReserveIncrementDrops drops.XRPAmount // Owner reserve increment in drops
@@ -27,11 +27,9 @@ type FeeSettings struct {
 	ReserveBase       uint32 // Reserve base in drops (legacy, fits in uint32 for old values)
 	ReserveIncrement  uint32 // Reserve increment in drops (legacy)
 
-	// XRPFeesMode reports whether the entry encodes the modern (post-XRPFees)
-	// field set. SerializeFeeSettings emits the matching triple/quad even when
-	// values are zero, mirroring rippled Change.cpp:362-379 which uses
-	// STObject::operator= (assignment) rather than a value-is-nonzero gate.
-	XRPFeesMode              bool
+	// XRPFeesMode includes issued amounts, even when no native fees are present.
+	XRPFeesMode bool
+	// Has*Drops indicates a native value, including explicit zero.
 	HasBaseFeeDrops          bool
 	HasReserveBaseDrops      bool
 	HasReserveIncrementDrops bool
@@ -83,24 +81,16 @@ func ParseFeeSettings(data []byte) (*FeeSettings, error) {
 	}
 	for _, amount := range []struct {
 		name    string
+		present bool
 		value   func() (ledgerfields.AmountValue, error)
 		dst     *drops.XRPAmount
-		present *bool
+		native  *bool
 	}{
-		{"BaseFeeDrops", decoded.GetBaseFeeDrops, &fee.BaseFeeDrops, &fee.HasBaseFeeDrops},
-		{"ReserveBaseDrops", decoded.GetReserveBaseDrops, &fee.ReserveBaseDrops, &fee.HasReserveBaseDrops},
-		{"ReserveIncrementDrops", decoded.GetReserveIncrementDrops, &fee.ReserveIncrementDrops, &fee.HasReserveIncrementDrops},
+		{"BaseFeeDrops", decoded.HasBaseFeeDrops(), decoded.GetBaseFeeDrops, &fee.BaseFeeDrops, &fee.HasBaseFeeDrops},
+		{"ReserveBaseDrops", decoded.HasReserveBaseDrops(), decoded.GetReserveBaseDrops, &fee.ReserveBaseDrops, &fee.HasReserveBaseDrops},
+		{"ReserveIncrementDrops", decoded.HasReserveIncrementDrops(), decoded.GetReserveIncrementDrops, &fee.ReserveIncrementDrops, &fee.HasReserveIncrementDrops},
 	} {
-		var present bool
-		switch amount.name {
-		case "BaseFeeDrops":
-			present = decoded.HasBaseFeeDrops()
-		case "ReserveBaseDrops":
-			present = decoded.HasReserveBaseDrops()
-		case "ReserveIncrementDrops":
-			present = decoded.HasReserveIncrementDrops()
-		}
-		if !present {
+		if !amount.present {
 			continue
 		}
 		amountValue, err := amount.value()
@@ -111,12 +101,10 @@ func ParseFeeSettings(data []byte) (*FeeSettings, error) {
 		if err != nil {
 			return nil, err
 		}
-		drops, err := signedNativeDrops("FeeSettings."+amount.name, decodedAmount)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidFeeSettings, err)
+		if decodedAmount.IsNative() {
+			*amount.dst = drops.XRPAmount(decodedAmount.Drops())
+			*amount.native = true
 		}
-		*amount.dst = drops
-		*amount.present = true
 	}
 	if decoded.HasPreviousTxnID() {
 		var err error
@@ -128,7 +116,7 @@ func ParseFeeSettings(data []byte) (*FeeSettings, error) {
 	if decoded.HasPreviousTxnLgrSeq() {
 		fee.PreviousTxnLgrSeq = decoded.PreviousTxnLgrSeq
 	}
-	modern := fee.HasBaseFeeDrops || fee.HasReserveBaseDrops || fee.HasReserveIncrementDrops
+	modern := decoded.HasBaseFeeDrops() || decoded.HasReserveBaseDrops() || decoded.HasReserveIncrementDrops()
 	legacy := fee.HasBaseFee || fee.HasReserveBase || fee.HasReserveIncrement
 	if modern && legacy {
 		return nil, fmt.Errorf("%w: FeeSettings mixes legacy and XRPFees fields", ErrInvalidFeeSettings)
@@ -139,17 +127,27 @@ func ParseFeeSettings(data []byte) (*FeeSettings, error) {
 	return fee, nil
 }
 
-func signedNativeDrops(field string, amount Amount) (drops.XRPAmount, error) {
-	if !amount.IsNative() {
-		return 0, fmt.Errorf("%s: expected native XRP amount", field)
-	}
-	return drops.XRPAmount(amount.Drops()), nil
+// SetFeeAmounts replaces the entire modern schedule, including any previously issued amounts.
+func (f *FeeSettings) SetFeeAmounts(base, reserve, increment Amount) {
+	f.XRPFeesMode = true
+	f.feeFieldsPresent = true
+	f.decoded.SetBaseFeeDrops(base.BinaryValue())
+	f.decoded.SetReserveBaseDrops(reserve.BinaryValue())
+	f.decoded.SetReserveIncrementDrops(increment.BinaryValue())
+	f.BaseFeeDrops, f.HasBaseFeeDrops = drops.XRPAmount(base.Drops()), base.IsNative()
+	f.ReserveBaseDrops, f.HasReserveBaseDrops = drops.XRPAmount(reserve.Drops()), reserve.IsNative()
+	f.ReserveIncrementDrops, f.HasReserveIncrementDrops = drops.XRPAmount(increment.Drops()), increment.IsNative()
+	f.HasBaseFee, f.HasReserveBase, f.HasReserveIncrement = false, false, false
 }
 
-// SerializeFeeSettings serializes a FeeSettings to binary format. The active
-// field set (modern triple under XRPFeesMode, legacy quad otherwise) is always
-// emitted, including zero-valued fields — matching rippled's `set()` /
-// `makeFieldAbsent()` semantics at Change.cpp:362-379.
+// HasNonNativeFees reports whether any stored amount needs an inherited native value.
+func (f *FeeSettings) HasNonNativeFees() bool {
+	return f != nil && f.XRPFeesMode && (f.decoded.HasBaseFeeDrops() && !f.HasBaseFeeDrops ||
+		f.decoded.HasReserveBaseDrops() && !f.HasReserveBaseDrops ||
+		f.decoded.HasReserveIncrementDrops() && !f.HasReserveIncrementDrops)
+}
+
+// SerializeFeeSettings preserves issued amounts and emits explicit zeros for native updates.
 func SerializeFeeSettings(fee *FeeSettings) ([]byte, error) {
 	// sfFlags is a soeREQUIRED common field (LedgerFormats.cpp commonFields), so
 	// rippled serializes it on every entry — present at its default 0 from the
@@ -162,14 +160,14 @@ func SerializeFeeSettings(fee *FeeSettings) ([]byte, error) {
 	}
 
 	if fee.XRPFeesMode {
-		if err := entry.SetBaseFeeDropsValue(ledgerfields.AmountValue{Value: fmt.Sprintf("%d", fee.BaseFeeDrops)}); err != nil {
-			return nil, fmt.Errorf("failed to encode FeeSettings.BaseFeeDrops: %w", err)
+		if !fee.feeFieldsPresent || fee.HasBaseFeeDrops {
+			entry.SetBaseFeeDrops(fee.BaseFeeDrops.String())
 		}
-		if err := entry.SetReserveBaseDropsValue(ledgerfields.AmountValue{Value: fmt.Sprintf("%d", fee.ReserveBaseDrops)}); err != nil {
-			return nil, fmt.Errorf("failed to encode FeeSettings.ReserveBaseDrops: %w", err)
+		if !fee.feeFieldsPresent || fee.HasReserveBaseDrops {
+			entry.SetReserveBaseDrops(fee.ReserveBaseDrops.String())
 		}
-		if err := entry.SetReserveIncrementDropsValue(ledgerfields.AmountValue{Value: fmt.Sprintf("%d", fee.ReserveIncrementDrops)}); err != nil {
-			return nil, fmt.Errorf("failed to encode FeeSettings.ReserveIncrementDrops: %w", err)
+		if !fee.feeFieldsPresent || fee.HasReserveIncrementDrops {
+			entry.SetReserveIncrementDrops(fee.ReserveIncrementDrops.String())
 		}
 		entry.ClearBaseFee()
 		entry.ClearReferenceFeeUnits()
@@ -321,6 +319,9 @@ func (f *FeeSettings) ApplyTo(fees drops.Fees) drops.Fees {
 // network defaults; parsed entries preserve explicitly serialized zero fees.
 func (f *FeeSettings) Fees() drops.Fees {
 	fees := drops.DefaultFees()
+	if f.HasNonNativeFees() {
+		return f.ApplyTo(fees)
+	}
 	if f.feeFieldsPresent || f.XRPFeesMode || f.BaseFee != 0 || f.ReferenceFeeUnits != 0 || f.ReserveBase != 0 || f.ReserveIncrement != 0 {
 		fees.Base, fees.Reserve, fees.Increment = f.GetBaseFee(), f.GetReserveBase(), f.GetReserveIncrement()
 	}
