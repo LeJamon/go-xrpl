@@ -343,6 +343,7 @@ func setupStorage(
 		if err != nil {
 			return nil, nil, err
 		}
+		pebbleOptions.Logger = pebbleLogger{log}
 		hasRotationState, err := kvpebble.HasRotationState(nodestorePath)
 		if err != nil {
 			return nil, nil, fmt.Errorf("inspect rotating storage state: %w", err)

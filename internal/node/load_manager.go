@@ -14,24 +14,27 @@ func (r *nodeRuntime) startLoadManager() {
 	if r == nil || r.ledger == nil {
 		return
 	}
+	r.stopLoadManager = startTicker(loadManagerTickInterval, r.ledger.TickLoadFee)
+}
+
+func startTicker(interval time.Duration, tick func()) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	r.stopLoadManager = func() {
-		cancel()
-		<-done
-		r.stopLoadManager = nil
-	}
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(loadManagerTickInterval)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				r.ledger.TickLoadFee()
+				tick()
 			}
 		}
 	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }

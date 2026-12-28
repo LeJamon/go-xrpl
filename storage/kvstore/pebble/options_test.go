@@ -1,11 +1,17 @@
 package pebble
 
 import (
+	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
+	"time"
 
 	cockroachpebble "github.com/cockroachdb/pebble"
+	"github.com/stretchr/testify/require"
 )
 
 func TestOptionsFromMiB(t *testing.T) {
@@ -204,5 +210,57 @@ func TestConstructorsRejectInvalidOptions(t *testing.T) {
 				t.Fatal("constructor succeeded, want error")
 			}
 		})
+	}
+}
+
+type messageLogger struct {
+	mu       sync.Mutex
+	messages []string
+	errors   chan string
+}
+
+func (l *messageLogger) Infof(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.messages = append(l.messages, fmt.Sprintf(format, args...))
+}
+
+func (l *messageLogger) Errorf(format string, args ...any) {
+	select {
+	case l.errors <- fmt.Sprintf(format, args...):
+	default:
+	}
+}
+
+func (l *messageLogger) Fatalf(format string, args ...any) { panic(fmt.Sprintf(format, args...)) }
+
+func TestBackgroundErrorsReachLogger(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nodes")
+	log := &messageLogger{errors: make(chan string, 1)}
+	options := Options{BlockCacheBytes: 16 << 20, MaxOpenFiles: 200, Logger: log}
+	store, err := New(path, options)
+	require.NoError(t, err)
+	require.NoError(t, store.Put([]byte("key"), []byte("value")))
+	require.NoError(t, store.Close())
+	store, err = New(path, options)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+	tables, err := filepath.Glob(filepath.Join(path, "*.sst"))
+	require.NoError(t, err)
+	require.NotEmpty(t, tables)
+	for _, table := range tables {
+		info, err := os.Stat(table)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(table, make([]byte, info.Size()), 0o600))
+	}
+
+	store, err = New(path, options)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, store.Close()) }()
+	select {
+	case message := <-log.errors:
+		require.Contains(t, message, "background error")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the damaged table was not reported as an error")
 	}
 }
