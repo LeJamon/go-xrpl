@@ -31,12 +31,13 @@ func (t *TrustSet) CheckDelegatePermission(pc tx.DelegatePermissionContext) ter.
 	if err != nil {
 		return ter.TerNO_DELEGATE_PERMISSION
 	}
-	issuerID, err := state.DecodeAccountID(t.LimitAmount.Issuer)
+	limit := t.GetLimitAmount()
+	issuerID, err := state.DecodeAccountID(limit.Issuer)
 	if err != nil {
 		return ter.TerNO_DELEGATE_PERMISSION
 	}
 
-	lineData, readErr := pc.View.Read(keylet.Line(accountID, issuerID, t.LimitAmount.Currency))
+	lineData, readErr := pc.View.Read(keylet.Line(accountID, issuerID, limit.Currency))
 	if readErr != nil || lineData == nil {
 		// Granular permissions cannot create a trust line.
 		return ter.TerNO_DELEGATE_PERMISSION
@@ -61,7 +62,7 @@ func (t *TrustSet) CheckDelegatePermission(pc tx.DelegatePermissionContext) ter.
 	if keylet.IsLowAccount(accountID, issuerID) {
 		curLimit = rs.LowLimit
 	}
-	if curLimit.Compare(t.LimitAmount) != 0 {
+	if curLimit.Compare(limit) != 0 {
 		return ter.TerNO_DELEGATE_PERMISSION
 	}
 	return ter.TesSUCCESS

@@ -12,12 +12,10 @@ import (
 // phaseEstablish re-evaluates convergence each heartbeat. Caller must hold e.mu.
 // A nil stage sink disables nested timer diagnostics.
 func (e *Engine) phaseEstablish(stages *[]slowHeartbeatStage) {
-	roundTime := e.now().Sub(e.roundStartTime)
-
-	// Snapshot round time and converge percent each tick (before pause/accept)
-	// so consensus_info reports meaningful values between rounds.
+	// All votes and acceptance gates use the same whole-millisecond sample.
+	roundTime := e.now().Sub(e.roundStartTime).Truncate(time.Millisecond)
 	e.currentRoundTime = roundTime
-	e.lastConvergePercent = e.convergePercent()
+	e.lastConvergePercent = e.convergePercent(roundTime)
 
 	e.establishCounter++
 	e.peerUnchangedCounter++
@@ -444,7 +442,7 @@ func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
 		return
 	}
 
-	roundTime := e.now().Sub(e.roundStartTime)
+	roundTime := e.currentRoundTime
 	agree, disagree := e.countAgreement()
 	total := agree + disagree
 
@@ -730,7 +728,7 @@ func (e *Engine) updatePosition() {
 
 	proposing := e.mode == consensus.ModeProposing
 	disputeCount := e.disputeTracker.count()
-	changed := e.disputeTracker.updateOurVote(e.convergePercent(), proposing, e.parms)
+	changed := e.disputeTracker.updateOurVote(e.lastConvergePercent, proposing, e.parms)
 
 	if disputeCount > 0 || proposing {
 		var ourSetID consensus.TxSetID
@@ -744,7 +742,7 @@ func (e *Engine) updatePosition() {
 			"event", "update-position",
 			"seq", e.state.Round.Seq,
 			"mode", e.mode.String(),
-			"converge_pct", e.convergePercent(),
+			"converge_pct", e.lastConvergePercent,
 			"disputes", disputeCount,
 			"flipped", len(changed),
 			"our_txset", fmt.Sprintf("%x", ourSetID[:8]),
