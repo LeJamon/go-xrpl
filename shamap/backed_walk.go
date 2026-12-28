@@ -211,16 +211,19 @@ func (sm *SHAMap) releaseBackedWalkCursorLocked() {
 func (sm *SHAMap) loadTraversalNode(ctx context.Context, access *familyAccess, root *innerNode, item backedWalkItem) (traversalNode, bool, bool, error) {
 	sm.acquisition.stats.durableReads.Add(1)
 	data, stored, err := access.fetchPreferDurable(ctx, item.hash)
-	if err != nil {
-		return traversalNode{}, false, false, err
-	}
-	if len(data) != 0 {
+	if err == nil && len(data) != 0 {
 		sm.backing.loads.Add(1)
-		view, err := decodeTraversalNode(data, item.hash)
-		if err != nil {
+		var view traversalNode
+		view, err = decodeTraversalNode(data, item.hash)
+		if err == nil {
+			return view, true, stored, nil
+		}
+	}
+	if err != nil {
+		if sm.acquisition.unreadable == nil || ctx.Err() != nil || errors.Is(err, ErrAcquisitionMemory) {
 			return traversalNode{}, false, false, err
 		}
-		return view, true, stored, nil
+		sm.acquisition.unreadable(item.hash, err)
 	}
 	if item.node != nil {
 		return traversalNodeFromNode(item.node), true, false, nil

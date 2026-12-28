@@ -367,6 +367,11 @@ func (l *Ledger) newSyncMap(ctx context.Context, t shamap.Type) (*shamap.SHAMap,
 		if err != nil {
 			return nil, err
 		}
+		logger := l.logger
+		m.SetUnreadableNodeHandler(func(hash [32]byte, err error) {
+			logger.Warn("inbound ledger: stored node is unreadable; acquiring it from peers",
+				"node", fmt.Sprintf("%x", hash), "error", err)
+		})
 		if l.memory != nil {
 			m.SetAcquisitionBudget(l.memory)
 		}
