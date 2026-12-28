@@ -690,6 +690,9 @@ func (e *Engine) handleWrongLedger(netLedgerID consensus.LedgerID, target consen
 	}
 	e.wrongLedgerID = netLedgerID
 	e.setMode(consensus.ModeWrongLedger)
+	if newLedger != nil {
+		e.preparePreferredSwitchLocked(netLedgerID, newLedger, false)
+	}
 }
 
 // OnLedgerAcquireFailed reports that an acquisition was invalidated by a

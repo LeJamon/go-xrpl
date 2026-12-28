@@ -156,3 +156,24 @@ func TestCloseKeepsHeldTransactionsDuringPreferredSwitch(t *testing.T) {
 		return err == nil && applied
 	}, progressTimeout, 5*time.Millisecond)
 }
+
+func TestClosedLedgerChangeDuringPreferredSwitch(t *testing.T) {
+	f := newPausedSwitchFixture(t)
+	parent := f.svc.GetClosedLedger()
+	_, child, _, _ := buildSuccessorAgainstParent(t, parent)
+	_, grandchild, _, _ := buildSuccessorAgainstParent(t, child)
+	network := storeClosedLedger(t, f.svc, child, time.Now())
+	closed := storeClosedLedger(t, f.svc, grandchild, time.Now())
+	require.NoError(t, f.svc.SwitchToPreferredLedger(closed))
+
+	f.startSwitch(t, network)
+	f.reportPeers(parent.Hash())
+	f.tick(t)
+
+	f.resume()
+	require.Eventually(t, func() bool {
+		return f.engine.Mode() == consensus.ModeSwitchedLedger &&
+			f.engine.GetJSON(false)["ledger_seq"] == closed.Sequence()+1
+	}, progressTimeout, 5*time.Millisecond)
+	require.Equal(t, closed.Hash(), f.svc.GetClosedLedger().Hash())
+}
