@@ -183,6 +183,13 @@ func DebitToPosteriorVaultScale(v *VaultLending, amount state.XRPLNumber, rules 
 	return amount.RoundToAssetScale(false, grid, state.RoundDownward)
 }
 
+// OpenLimit returns the fixed-precision ceiling in the same mantissa scale as
+// the vault and broker balances it is compared against.
+func (v *VaultLending) OpenLimit(rules *amendment.Rules) state.XRPLNumber {
+	base := VaultBaseScaleForLending(v, rules)
+	return tx.NumberContextForRules(rules).Number(9, 15+base, state.RoundToNearest)
+}
+
 // CheckOptionalVaultInflow enforces the fixed-precision base grid and open-zone
 // capacity. Callers pass the already posterior-rounded effective inflow.
 func CheckOptionalVaultInflow(v *VaultLending, rounded state.XRPLNumber, rules *amendment.Rules) ter.Result {
@@ -193,25 +200,18 @@ func CheckOptionalVaultInflow(v *VaultLending, rounded state.XRPLNumber, rules *
 	if posteriorScale(v, v.AssetsTotalNumber(rules), rounded, rules) != base {
 		return ter.TecLIMIT_EXCEEDED
 	}
-	limit := state.NewXRPLNumber(9, 15+base)
-	capacity := v.AssetsTotalNumber(rules).AddRounded(mustVaultNumber(v.YieldUnrealized, rules), state.RoundTowardsZero)
-	capacity = capacity.AddRounded(rounded, state.RoundTowardsZero)
-	if capacity.Cmp(limit) > 0 {
-		return ter.TecLIMIT_EXCEEDED
-	}
-	return ter.TesSUCCESS
+	return CheckVaultOpenZone(v, rounded, rules)
 }
 
-// CheckVaultOpenZone validates a fixed-precision loan origination's interest
-// growth. Unlike an asset inflow, interest is not cash and must be checked as
-// the exact open-zone delta.
+// CheckVaultOpenZone checks a posterior-rounded deposit or exact projected
+// loan interest against the remaining capacity of a fixed-precision vault.
 func CheckVaultOpenZone(v *VaultLending, delta state.XRPLNumber, rules *amendment.Rules) ter.Result {
 	if v == nil || !v.FixedPrecision() {
 		return ter.TesSUCCESS
 	}
 	capacity := v.AssetsTotalNumber(rules).AddRounded(mustVaultNumber(v.YieldUnrealized, rules), state.RoundTowardsZero)
 	capacity = capacity.AddRounded(delta, state.RoundTowardsZero)
-	if capacity.Cmp(state.NewXRPLNumber(9, 15+VaultBaseScaleForLending(v, rules))) > 0 {
+	if capacity.Cmp(v.OpenLimit(rules)) > 0 {
 		return ter.TecLIMIT_EXCEEDED
 	}
 	return ter.TesSUCCESS

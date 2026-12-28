@@ -69,8 +69,8 @@ func checkOptionalBrokerCoverInflow(v *vault.VaultLending, b *loanBrokerData, ro
 	if brokerCoverPosteriorScale(v, lendNumForRules(b.CoverAvailable, rules), rounded, rules) != base {
 		return ter.TecLIMIT_EXCEEDED
 	}
-	limit := state.NewXRPLNumber(9, 15+base)
-	if lendNumForRules(b.CoverAvailable, rules).AddRounded(rounded, state.RoundTowardsZero).Cmp(limit) > 0 {
+	capacity := lendNumForRules(b.CoverAvailable, rules).AddRounded(rounded, state.RoundTowardsZero)
+	if capacity.Cmp(v.OpenLimit(rules)) > 0 {
 		return ter.TecLIMIT_EXCEEDED
 	}
 	return ter.TesSUCCESS
