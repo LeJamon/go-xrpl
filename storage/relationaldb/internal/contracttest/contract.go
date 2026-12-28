@@ -765,6 +765,17 @@ func runDelegateAccountTransactionRepository(t *testing.T, factory Factory) {
 		t.Fatalf("last authorizer page marker = %+v, want nil", third.Marker)
 	}
 
+	narrowed := authorizerOptions
+	narrowed.InclusiveMarker = true
+	narrowed.MinLedger, narrowed.MaxLedger = 21, 21
+	narrowed.Marker = second.Marker
+	resumed, err := repository.GetNewestAccountTxsPage(ctx, narrowed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAccountPage(t, resumed, narrowed, transactions[1])
+	assertMarker(t, resumed.Marker, 21, 1)
+
 	reverseOptions := relationaldb.AccountTxPageOptions{
 		Account:  owner,
 		Limit:    2,
