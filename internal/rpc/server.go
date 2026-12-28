@@ -185,8 +185,9 @@ var credentialKeys = []string{
 const maskedValue = "<masked>"
 
 type methodResolution struct {
-	handler  types.MethodHandler
-	resolved bool
+	handler   types.MethodHandler
+	resolved  bool
+	rejection *rpcerrors.RpcError
 }
 
 type syncFailure uint8
