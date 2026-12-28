@@ -42,7 +42,10 @@ func offerDivRoundStrictWithNumberContext(
 	roundUp bool,
 	numberContext state.NumberContext,
 ) tx.Amount {
-	if den.IsZero() || num.IsZero() {
+	if den.IsZero() {
+		panic("division by zero")
+	}
+	if num.IsZero() {
 		if native {
 			return tx.NewXRPAmount(0)
 		}

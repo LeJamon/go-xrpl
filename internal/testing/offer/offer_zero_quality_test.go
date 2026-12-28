@@ -3,6 +3,7 @@ package offer
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -69,6 +70,50 @@ func TestOffer_ZeroQualityBookDirectory(t *testing.T) {
 			rate, present := bookExchangeRate(t, data)
 			require.True(t, present, "sfExchangeRate must stay present at value 0")
 			require.Zero(t, rate)
+		})
+	}
+}
+
+func TestOfferCreatePassiveSellZeroQualityUndoesCrossing(t *testing.T) {
+	for _, mptokensV2 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("MPTokensV2=%t", mptokensV2), func(t *testing.T) {
+			env := newEnvWithFeatures(t, []string{"fixCleanup3_5_0"})
+			if mptokensV2 {
+				env.EnableFeature("MPTokensV2")
+			} else {
+				env.DisableFeature("MPTokensV2")
+			}
+			gw, unfunded, maker, taker := jtx.NewAccount("gateway"), jtx.NewAccount("unfunded"), jtx.NewAccount("maker"), jtx.NewAccount("taker")
+			for _, account := range []*jtx.Account{gw, unfunded, maker, taker} {
+				env.FundAmount(account, uint64(jtx.XRP(100_000)))
+			}
+			env.Close()
+			for _, account := range []*jtx.Account{unfunded, maker, taker} {
+				env.Trust(account, jtx.USD(gw, 1_000))
+			}
+			env.Close()
+			for _, account := range []*jtx.Account{unfunded, maker} {
+				jtx.RequireTxSuccess(t, env.Submit(payment.PayIssued(gw, account, jtx.USD(gw, 100)).Build()))
+			}
+			staleSeq, makerSeq := env.Seq(unfunded), env.Seq(maker)
+			jtx.RequireTxSuccess(t, env.Submit(OfferCreate(unfunded, jtx.XRPTxAmountFromXRP(50), jtx.USD(gw, 100)).Build()))
+			jtx.RequireTxSuccess(t, env.Submit(OfferCreate(maker, jtx.XRPTxAmountFromXRP(100), jtx.USD(gw, 100)).Build()))
+			jtx.RequireTxSuccess(t, env.Submit(payment.PayIssued(unfunded, gw, jtx.USD(gw, 100)).Build()))
+			env.Close()
+
+			balance, seq := env.Balance(taker), env.Seq(taker)
+			takerPays := tx.NewIssuedAmount(1_000_000_000_000_000, -96, "USD", gw.Address)
+			result := env.Submit(OfferCreate(taker, takerPays, tx.NewXRPAmount(10_000_000_000_000_000)).Passive().Sell().Build())
+			env.Close()
+
+			jtx.RequireTxClaimed(t, result, jtx.TecINTERNAL)
+			require.Equal(t, balance-env.BaseFee(), env.Balance(taker))
+			require.Equal(t, seq+1, env.Seq(taker))
+			RequireOfferCount(t, env, taker, 0)
+			RequireOfferInLedger(t, env, unfunded, staleSeq)
+			RequireOfferInLedger(t, env, maker, makerSeq)
+			jtx.RequireIOUBalance(t, env, taker, gw, "USD", 0)
+			jtx.RequireIOUBalance(t, env, maker, gw, "USD", 100)
 		})
 	}
 }
