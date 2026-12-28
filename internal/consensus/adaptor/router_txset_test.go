@@ -6,6 +6,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
+	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -58,6 +59,34 @@ func TestTxSetIngress_ZeroSetAvailableWithoutNetworkRequest(t *testing.T) {
 
 	require.NoError(t, a.RequestTxSet(consensus.TxSetID{}))
 	require.Zero(t, net.count("RequestTxSet"), "the canonical zero set must never start network acquisition")
+}
+
+func TestTxSetIngress_AnnouncingPeerIsAskedForMissingRoot(t *testing.T) {
+	_, rawID, nodes := buildTxSetForTest(t, 8)
+	id := consensus.TxSetID(rawID)
+	f := newRouterFixture(t, withEngine(&mockEngine{}))
+	announce := func(peer peermanagement.PeerID) {
+		f.router.handleMessage(&peermanagement.InboundMessage{
+			PeerID:  peer,
+			Type:    message.TypeHaveSet,
+			Payload: encodePayload(t, HaveSetToMessage(id, message.TxSetStatusHave)),
+		})
+	}
+	announce(7)
+	require.Empty(t, txSetNodeRequests(f.net))
+
+	require.NoError(t, f.adaptor.RequestTxSet(id))
+	announce(8)
+	request := lastTxSetNodeRequest(t, f.net)
+	require.Equal(t, uint64(8), request.peer)
+	require.Equal(t, [32]byte(id), request.hash)
+	require.Equal(t, [][]byte{make([]byte, shamap.NodeIDSize)}, request.nodes)
+	require.False(t, request.indirect)
+
+	f.router.txSetAcquirer.HandleData(ldFromWire(rawID, nodes[:1]), 8, true)
+	asked := len(txSetNodeRequests(f.net))
+	announce(9)
+	require.Len(t, txSetNodeRequests(f.net), asked)
 }
 
 // Ledger-data dispatch charges a reply without nodes before the acquirer sees

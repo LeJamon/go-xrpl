@@ -738,6 +738,25 @@ func (a *txSetAcquirer) StillNeeded(txSetID consensus.TxSetID) {
 	_ = a.admitTxSetStillNeeded(txSetID)
 }
 
+func (a *txSetAcquirer) PeerHasSet(txSetID consensus.TxSetID, peer uint64) {
+	a.mu.Lock()
+	state, ok := a.acquires[txSetID]
+	if !ok || state.done || state.haveRoot {
+		a.mu.Unlock()
+		return
+	}
+	indirect := state.stallTicks != 0
+	a.mu.Unlock()
+
+	root := [][]byte{make([]byte, shamap.NodeIDSize)}
+	if err := a.network.RequestTxSetMissingNodesFromPeer(txSetID, root, peer, indirect); err != nil {
+		a.logger.Debug("tx-set sync: root request to announcing peer failed",
+			"t", "consensus", "event", "txset-reject",
+			"txset", fmt.Sprintf("%x", txSetID[:8]),
+			"peer", peer, "error", err)
+	}
+}
+
 // sweepStaleTxSetAcquireLocked drops entries older than txSetAcquireTTL.
 // Caller must hold a.mu.
 func (a *txSetAcquirer) sweepStaleTxSetAcquireLocked(now time.Time) {

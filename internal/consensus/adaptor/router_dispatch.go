@@ -1130,5 +1130,6 @@ func (r *Router) handleHaveSet(msg *peermanagement.InboundMessage) {
 			return
 		}
 		r.logger.Debug("peer has txset", "txset", txSetID, "peer", msg.PeerID)
+		r.txSetAcquirer.PeerHasSet(txSetID, uint64(msg.PeerID))
 	}
 }
