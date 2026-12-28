@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,17 +18,13 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/txq"
 )
 
-const detachedIngressWaitLimit = 16
-
-var errDetachedIngressBusy = errors.New("open-ledger ingress admission is full")
-
 type detachedIngressWaiter struct {
 	ready chan error
 }
 
-// detachedIngressAdmission owns the one private ingress execution slot. The
-// bounded waiter list prevents an unbounded number of callers from retaining
-// transaction blobs while a slow execution is in progress.
+// detachedIngressAdmission owns the one private ingress execution slot. Every
+// caller waits for its turn; the RPC client limit and the router workers bound
+// how many wait at once.
 type detachedIngressAdmission struct {
 	mu               sync.Mutex
 	active           bool
@@ -39,6 +36,19 @@ type detachedIngressAdmission struct {
 }
 
 func (a *detachedIngressAdmission) acquire() (func(), error) {
+	return a.enter(func(waiter *detachedIngressWaiter) {
+		a.waiters = append(a.waiters, waiter)
+	})
+}
+
+// acquireNext takes the slot ahead of the callers already waiting.
+func (a *detachedIngressAdmission) acquireNext() (func(), error) {
+	return a.enter(func(waiter *detachedIngressWaiter) {
+		a.waiters = slices.Insert(a.waiters, 0, waiter)
+	})
+}
+
+func (a *detachedIngressAdmission) enter(enqueueLocked func(*detachedIngressWaiter)) (func(), error) {
 	a.mu.Lock()
 	if a.stopped {
 		a.mu.Unlock()
@@ -53,12 +63,8 @@ func (a *detachedIngressAdmission) acquire() (func(), error) {
 		a.mu.Unlock()
 		return sync.OnceFunc(a.release), nil
 	}
-	if len(a.waiters) >= detachedIngressWaitLimit {
-		a.mu.Unlock()
-		return nil, errDetachedIngressBusy
-	}
 	waiter := &detachedIngressWaiter{ready: make(chan error, 1)}
-	a.waiters = append(a.waiters, waiter)
+	enqueueLocked(waiter)
 	a.mu.Unlock()
 	if err := <-waiter.ready; err != nil {
 		return nil, err

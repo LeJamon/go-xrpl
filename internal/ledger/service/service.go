@@ -1297,7 +1297,11 @@ func (s *Service) LearnOpenLedgerTxOwned(pending openledger.PendingTx) (openledg
 }
 
 func (s *Service) submitOpenLedgerTx(blob []byte, local bool, origin string) (openledger.SubmitOutcome, error) {
-	if origin != "held" {
+	acquire := s.detachedIngress.acquire
+	if origin == "held" {
+		// A held retry can run under the consensus lock, so it goes first.
+		acquire = s.detachedIngress.acquireNext
+	} else {
 		defer s.retryReadyHeld()
 	}
 	failure := openledger.SubmitOutcome{Class: openledger.ResultFailure}
@@ -1312,7 +1316,7 @@ func (s *Service) submitOpenLedgerTx(blob []byte, local bool, origin string) (op
 	if cfgErr != nil {
 		return failure, cfgErr
 	}
-	releaseAdmission, err := s.detachedIngress.acquire()
+	releaseAdmission, err := acquire()
 	if err != nil {
 		return failure, err
 	}
