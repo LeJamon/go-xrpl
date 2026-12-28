@@ -694,10 +694,10 @@ func (a *txSetAcquirer) fillTxSetFromLocalPool(txSetID consensus.TxSetID, state 
 	return filled
 }
 
-// admitTxSetStillNeeded records a new acquisition or revives a recoverable
-// one, leaving completed acquisitions latched. Timeout history is clamped
-// rather than reset.
-func (a *txSetAcquirer) admitTxSetStillNeeded(txSetID consensus.TxSetID) bool {
+// StillNeeded revives a recoverable acquisition or records a new one, and
+// returns true only for a new one. Completed acquisitions stay latched and
+// timeout history is clamped rather than reset.
+func (a *txSetAcquirer) StillNeeded(txSetID consensus.TxSetID) bool {
 	if txSetID == (consensus.TxSetID{}) {
 		return false
 	}
@@ -720,22 +720,17 @@ func (a *txSetAcquirer) admitTxSetStillNeeded(txSetID consensus.TxSetID) bool {
 	}
 	state.lastUpdate = now
 	if state.done && state.completed {
-		return true
+		return false
 	}
 	state.stallTicks = min(state.stallTicks, a.knobs.NormalTimeouts)
 	if !state.done {
-		return true
+		return false
 	}
 	state.done = false
 	state.dormant = false
 	state.attempts = 0
 	state.lastTick = now
-	return true
-}
-
-// StillNeeded runs on the engine goroutine whenever consensus asks for a set.
-func (a *txSetAcquirer) StillNeeded(txSetID consensus.TxSetID) {
-	_ = a.admitTxSetStillNeeded(txSetID)
+	return false
 }
 
 func (a *txSetAcquirer) PeerHasSet(txSetID consensus.TxSetID, peer uint64) {

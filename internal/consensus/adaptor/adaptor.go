@@ -745,9 +745,9 @@ func (a *Adaptor) UpdateRelaySlot(validatorKey []byte, originPeer uint64, seenPe
 
 // ledgerEvents are the router's hooks into consensus; a nil hook is skipped.
 type ledgerEvents struct {
-	// txSetRequested fires before every RequestTxSet broadcast so the router
-	// can re-arm its in-flight tx-set acquisition state.
-	txSetRequested func(consensus.TxSetID)
+	// txSetRequested reports whether the set needs a first request; a running
+	// or failed acquisition asks again on its own timer.
+	txSetRequested func(consensus.TxSetID) bool
 	// ledgerRequested turns the engine's exact wrong-LCL choice into a tracked
 	// consensus acquisition. nil keeps the direct-sender fallback used by
 	// standalone adaptors and focused tests.
@@ -775,8 +775,8 @@ func (a *Adaptor) RequestTxSet(id consensus.TxSetID) error {
 	if id == (consensus.TxSetID{}) {
 		return nil
 	}
-	if a.events.txSetRequested != nil {
-		a.events.txSetRequested(id)
+	if a.events.txSetRequested != nil && !a.events.txSetRequested(id) {
+		return nil
 	}
 	return a.sender.RequestTxSet(id)
 }

@@ -61,6 +61,51 @@ func TestTxSetIngress_ZeroSetAvailableWithoutNetworkRequest(t *testing.T) {
 	require.Zero(t, net.count("RequestTxSet"), "the canonical zero set must never start network acquisition")
 }
 
+func TestTxSetIngress_RepeatedRequestJoinsAcquisition(t *testing.T) {
+	_, rawID, nodes := buildTxSetForTest(t, 8)
+	id := consensus.TxSetID(rawID)
+	root := [][]byte{make([]byte, shamap.NodeIDSize)}
+
+	t.Run("running", func(t *testing.T) {
+		f := newRouterFixture(t, withEngine(&mockEngine{}))
+		for range 3 {
+			require.NoError(t, f.adaptor.RequestTxSet(id))
+		}
+		require.Equal(t, 1, f.net.count("RequestTxSet"))
+		require.Empty(t, txSetNodeRequests(f.net))
+	})
+
+	t.Run("revived", func(t *testing.T) {
+		f := newRouterFixture(t, withEngine(&mockEngine{}))
+		require.NoError(t, f.adaptor.RequestTxSet(id))
+		withRetryKnobs(f.router.txSetAcquirer, 0, 2, 3, func() {
+			for range 3 {
+				f.router.maintenanceTick()
+			}
+			state, _ := f.router.txSetAcquirer.state(id)
+			require.True(t, state.done)
+			asked := len(txSetNodeRequests(f.net))
+
+			require.NoError(t, f.adaptor.RequestTxSet(id))
+			require.Equal(t, 1, f.net.count("RequestTxSet"))
+			f.router.maintenanceTick()
+			require.Len(t, txSetNodeRequests(f.net), asked+1)
+			require.Equal(t, root, lastTxSetNodeRequest(t, f.net).nodes)
+		})
+	})
+
+	t.Run("completed", func(t *testing.T) {
+		engine := &mockEngine{}
+		f := newRouterFixture(t, withEngine(engine))
+		require.NoError(t, f.adaptor.RequestTxSet(id))
+		f.router.txSetAcquirer.HandleData(ldFromWire(rawID, nodes), 4, true)
+		require.Equal(t, []consensus.TxSetID{id}, recordedHaveSetTxSets(engine))
+		require.NoError(t, f.adaptor.RequestTxSet(id))
+		require.Equal(t, 1, f.net.count("RequestTxSet"))
+		require.Empty(t, txSetNodeRequests(f.net))
+	})
+}
+
 func TestTxSetIngress_AnnouncingPeerIsAskedForMissingRoot(t *testing.T) {
 	_, rawID, nodes := buildTxSetForTest(t, 8)
 	id := consensus.TxSetID(rawID)
