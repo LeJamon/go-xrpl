@@ -22,19 +22,23 @@ type ResidentNode struct {
 	node mapNode
 }
 
-// ResidentStateRoot captures the live paths and their backing for a stored walk.
+// ResidentStateRoot captures the live paths and their backing, if any.
 func (sm *SHAMap) ResidentStateRoot() (*ResidentNode, Family) {
+	if sm == nil {
+		return nil, nil
+	}
 	sm.tree.mu.RLock()
 	defer sm.tree.mu.RUnlock()
 	if sm.tree.mapType != TypeState || sm.tree.root == nil || !needsResidency(sm.tree.root) {
 		return nil, nil
 	}
+	root := &ResidentNode{node: sm.tree.root}
 	sm.backing.mu.RLock()
 	defer sm.backing.mu.RUnlock()
 	if !sm.backing.access.available() {
-		return nil, nil
+		return root, nil
 	}
-	return &ResidentNode{node: sm.tree.root}, sm.backing.access.Family
+	return root, sm.backing.access.Family
 }
 
 // Child returns nil once the walk leaves a resident path.

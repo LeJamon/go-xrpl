@@ -37,7 +37,7 @@ func LiveCount() int {
 
 func trackLedger(l *Ledger) *Ledger {
 	if l.state != StateOpen {
-		l.residentOnlyState = l.stateMap.HasResidentOnlyLeaves()
+		l.residentRoot, l.residentFamily = l.stateMap.ResidentStateRoot()
 	}
 	liveLedgers.Add(1)
 	runtime.AddCleanup(l, func(count *atomic.Int64) { count.Add(-1) }, &liveLedgers)
@@ -124,9 +124,10 @@ type Ledger struct {
 
 	writable bool
 
-	// Freeze this with the closed root so validation never waits for a
-	// persistence callback holding the state map's write lock.
-	residentOnlyState bool
+	// Historical reads and validation must not wait for a persistence
+	// callback holding the closed state map's write lock.
+	residentRoot   *shamap.ResidentNode
+	residentFamily shamap.Family
 
 	// Drops destroyed in this ledger (transaction fees)
 	dropsDestroyed drops.XRPAmount
@@ -257,7 +258,7 @@ func (l *Ledger) HasResidentOnlyState() bool {
 	if l.state == StateOpen {
 		return l.stateMap.HasResidentOnlyLeaves()
 	}
-	return l.residentOnlyState
+	return l.residentRoot != nil
 }
 
 func (l *Ledger) Read(k keylet.Keylet) ([]byte, error) {

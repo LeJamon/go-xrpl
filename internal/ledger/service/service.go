@@ -1953,13 +1953,11 @@ func (s *Service) lookupLedgerHistoryByHash(ctx context.Context, hash [32]byte) 
 		}
 		return s.validatedLedgerRead(ctx, l)
 	}
-	canLoad := s.nodeStore != nil && s.shamapFamily != nil &&
-		s.relationalDB != nil && s.relationalDB.Ledger() != nil
 	s.historyComponent.mu.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !canLoad {
+	if s.nodeStore == nil || s.shamapFamily == nil {
 		return nil, svcerr.ErrLedgerNotFound
 	}
 
@@ -2004,13 +2002,15 @@ func (s *Service) lookupLedgerHistoryByHash(ctx context.Context, hash [32]byte) 
 
 func (s *Service) residentHistoryState() *shamap.ResidentNode {
 	s.historyComponent.mu.RLock()
-	defer s.historyComponent.mu.RUnlock()
+	candidates := make([]*ledger.Ledger, 0, len(s.ledgerHistory)+len(s.persistedLedgers))
 	for _, l := range s.ledgerHistory {
-		if root := l.ResidentStateRoot(s.shamapFamily); root != nil {
-			return root
-		}
+		candidates = append(candidates, l)
 	}
 	for _, l := range s.persistedLedgers {
+		candidates = append(candidates, l)
+	}
+	s.historyComponent.mu.RUnlock()
+	for _, l := range candidates {
 		if root := l.ResidentStateRoot(s.shamapFamily); root != nil {
 			return root
 		}
@@ -2018,11 +2018,12 @@ func (s *Service) residentHistoryState() *shamap.ResidentNode {
 	return nil
 }
 
-func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+func (s *Service) historyLedgerInfo(ctx context.Context, hash [32]byte) (*relationaldb.LedgerInfo, error) {
+	repo := s.relationalDB.Ledger()
+	if repo == nil {
+		return nil, svcerr.ErrLedgerNotFound
 	}
-	info, err := s.relationalDB.Ledger().GetLedgerInfoByHash(ctx, relationaldb.Hash(hash))
+	info, err := repo.GetLedgerInfoByHash(ctx, relationaldb.Hash(hash))
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -2035,11 +2036,34 @@ func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) 
 	if info == nil {
 		return nil, svcerr.ErrLedgerNotFound
 	}
+	return info, nil
+}
+
+func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	loaded, err := s.loadStoredLedgerByHash(ctx, hash)
-	if errors.Is(err, shamap.ErrInvalidNodeData) && ctx.Err() == nil {
+	var info *relationaldb.LedgerInfo
+	var resident *shamap.ResidentNode
+	if s.relationalDB == nil {
+		s.completeMu.RLock()
+		hasHistory := len(s.historyOnlyLedgers.ranges) != 0
+		s.completeMu.RUnlock()
+		if hasHistory {
+			resident = s.residentHistoryState()
+		}
+		if resident == nil {
+			return nil, svcerr.ErrLedgerNotFound
+		}
+	} else {
+		var err error
+		info, err = s.historyLedgerInfo(ctx, hash)
+		if err != nil {
+			return nil, err
+		}
+	}
+	loaded, err := s.loadStoredLedger(ctx, hash, resident)
+	if resident == nil && errors.Is(err, shamap.ErrInvalidNodeData) && ctx.Err() == nil {
 		if resident := s.residentHistoryState(); resident != nil {
 			loaded, err = s.loadStoredLedger(ctx, hash, resident)
 		}
@@ -2059,7 +2083,18 @@ func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) 
 	if loaded == nil {
 		return nil, svcerr.ErrLedgerNotFound
 	}
-	if !storedHeaderMatchesInfo(loaded.Header(), info) {
+	if info == nil {
+		// Without a relational index only an exact, finished history write
+		// can authorize reuse of a live leaf. Ancestry still decides validation.
+		seq := loaded.Sequence()
+		s.completeMu.RLock()
+		_, pending := s.completeLedgerTokens[seq]
+		saved := s.historyOnlyLedgers.contains(seq) && s.completeLedgerHashes[seq] == hash
+		s.completeMu.RUnlock()
+		if pending || !saved {
+			return nil, svcerr.ErrLedgerNotFound
+		}
+	} else if !storedHeaderMatchesInfo(loaded.Header(), info) {
 		return nil, fmt.Errorf("%w: ledger %x header does not match persisted metadata", svcerr.ErrLedgerNotFound, hash[:8])
 	}
 	return loaded, nil

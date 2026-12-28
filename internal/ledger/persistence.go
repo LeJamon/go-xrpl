@@ -12,14 +12,10 @@ import (
 func (l *Ledger) ResidentStateRoot(family shamap.Family) *shamap.ResidentNode {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	if !l.residentOnlyState || !reflect.ValueOf(family).Comparable() {
+	if l.residentRoot == nil || family == nil || !reflect.ValueOf(family).Comparable() || l.residentFamily != family {
 		return nil
 	}
-	root, source := l.stateMap.ResidentStateRoot()
-	if source != family {
-		return nil
-	}
-	return root
+	return l.residentRoot
 }
 
 // PrepareCleanResidencyRelease captures the maps before persistence. Invoke the
@@ -129,9 +125,7 @@ func (l *Ledger) StoreTransactionDirty(store func([]shamap.FlushEntry) error) er
 func (l *Ledger) SetSHAMapFamily(family shamap.Family) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.stateMap != nil {
-		l.stateMap.SetFamily(family)
-	}
+	l.setStateMapFamilyLocked(family)
 	if l.txMap != nil {
 		l.txMap.SetFamily(family)
 	}
@@ -140,8 +134,15 @@ func (l *Ledger) SetSHAMapFamily(family shamap.Family) {
 func (l *Ledger) SetStateMapFamily(family shamap.Family) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.setStateMapFamilyLocked(family)
+}
+
+func (l *Ledger) setStateMapFamilyLocked(family shamap.Family) {
 	if l.stateMap != nil {
 		l.stateMap.SetFamily(family)
+		if l.residentRoot != nil {
+			l.residentRoot, l.residentFamily = l.stateMap.ResidentStateRoot()
+		}
 	}
 }
 

@@ -18,6 +18,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func closeAmendmentVote(t *testing.T, svc *Service, votes int, majority bool) *ledger.Ledger {
+	t.Helper()
+	id := amendment.FeatureFixBatchV1_2
+	parent := svc.GetClosedLedger()
+	in := amendmentvote.Inputs{
+		UpcomingSeq:        parent.Sequence() + 1,
+		TrustedValidations: 1,
+		Votes:              map[[32]byte]int{id: votes},
+		Stances:            map[[32]byte]amendmentvote.Stance{id: amendmentvote.VoteUp},
+	}
+	if majority {
+		in.Majority = map[[32]byte]time.Time{id: parent.ParentCloseTime()}
+	}
+	blobs, err := amendmentvote.DoVoting(in)
+	require.NoError(t, err)
+	at := parent.CloseTime().Add(10 * time.Second)
+	seq, err := svc.AcceptConsensusResult(t.Context(), parent, blobs, nil, at, true)
+	require.NoError(t, err)
+	closed := svc.GetClosedLedger()
+	require.EqualValues(t, len(blobs), closed.TxCount())
+	svc.SetValidatedLedgerAt(seq, closed.Hash(), at)
+	svc.FlushPersists()
+	require.Equal(t, closed.Hash(), svc.GetValidatedLedger().Hash())
+	require.Eventually(t, func() bool {
+		info := svc.GetServerInfo()
+		return info.HavePublished && info.PublishedLedgerSeq == seq
+	}, progressTimeout, time.Millisecond)
+	return closed
+}
+
 func TestValidatedStateBaseLastMajorityLoss(t *testing.T) {
 	all.RegisterAll()
 	for _, restore := range []bool{false, true} {
@@ -36,33 +66,10 @@ func TestValidatedStateBaseLastMajorityLoss(t *testing.T) {
 			svc.StopStateBaseRecertification()
 			first := svc.GetClosedLedger().Sequence()
 
-			id := amendment.FeatureFixBatchV1_2
 			closeLedger := func(votes int, majority bool) *ledger.Ledger {
 				t.Helper()
-				parent := svc.GetClosedLedger()
-				in := amendmentvote.Inputs{
-					UpcomingSeq:        parent.Sequence() + 1,
-					TrustedValidations: 1,
-					Votes:              map[[32]byte]int{id: votes},
-					Stances:            map[[32]byte]amendmentvote.Stance{id: amendmentvote.VoteUp},
-				}
-				if majority {
-					in.Majority = map[[32]byte]time.Time{id: parent.ParentCloseTime()}
-				}
-				blobs, err := amendmentvote.DoVoting(in)
-				require.NoError(t, err)
-				at := parent.CloseTime().Add(10 * time.Second)
-				seq, err := svc.AcceptConsensusResult(ctx, parent, blobs, nil, at, true)
-				require.NoError(t, err)
-				closed := svc.GetClosedLedger()
-				require.EqualValues(t, len(blobs), closed.TxCount())
-				svc.SetValidatedLedgerAt(seq, closed.Hash(), at)
-				svc.FlushPersists()
-				require.Equal(t, closed.Hash(), svc.GetValidatedLedger().Hash())
-				require.Eventually(t, func() bool {
-					info := svc.GetServerInfo()
-					return info.HavePublished && info.PublishedLedgerSeq == seq
-				}, progressTimeout, time.Millisecond)
+				closed := closeAmendmentVote(t, svc, votes, majority)
+				seq := closed.Sequence()
 				info := svc.GetServerInfo()
 				require.Equal(t, formatRange(first, seq), info.CompleteLedgers)
 				require.True(t, info.HaveValidatedRange)

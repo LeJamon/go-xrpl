@@ -74,7 +74,7 @@ func (l *Ledger) Close(closeTime time.Time, closeFlags uint8) error {
 	hdr.Hash = header.CalculateHash(hdr)
 
 	l.stateMap = stateMap
-	l.residentOnlyState = stateMap.HasResidentOnlyLeaves()
+	l.residentRoot, l.residentFamily = stateMap.ResidentStateRoot()
 	l.txMap = txMap
 	l.header = hdr
 	l.rules = rules
