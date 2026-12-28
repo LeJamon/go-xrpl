@@ -218,7 +218,7 @@ func (p *persistenceWorker) enqueueLedgerPersist(l *ledger.Ledger, kind ledgerPe
 			existing.canceled.Store(true)
 			delete(p.validatedPersistJobs, seq)
 		}
-		if kind != persistAcquiredHistory && s.hasCompleteLedger(l) && !updatesTip {
+		if kind != persistAcquiredHistory && !updatesTip && s.hasHistoryWrite(l) {
 			p.persistMu.Unlock()
 			return
 		}

@@ -140,11 +140,8 @@ func (s *Service) recordValidatedPersistenceForLedger(seq uint32, token uint64, 
 		}
 		return
 	}
+	// Backfill needs the hash even when recovery still requires live nodes.
 	delete(s.failedValidatedLedgers, seq)
-	// A successful write can finish without producing a recoverable ledger.
-	if !s.completedLedgers.contains(seq) {
-		delete(s.completeLedgerHashes, seq)
-	}
 }
 
 // invalidateCompleteLedger removes seq and prevents already-queued persistence
@@ -316,15 +313,25 @@ func (s *Service) ledgerBelowFloor() (seq uint32, hash [32]byte, ok bool) {
 }
 
 func (s *Service) hasCompleteLedger(l *ledger.Ledger) bool {
+	return l != nil && s.HasCompleteLedgerHash(l.Sequence(), l.Hash())
+}
+
+func (s *Service) hasHistoryWrite(l *ledger.Ledger) bool {
+	s.completeMu.RLock()
+	defer s.completeMu.RUnlock()
+	return s.hasHistoryWriteLocked(l)
+}
+
+func (s *Service) hasHistoryWriteLocked(l *ledger.Ledger) bool {
 	if l == nil {
 		return false
 	}
-	s.completeMu.RLock()
-	defer s.completeMu.RUnlock()
-	if s.completedLedgers == nil || !s.completedLedgers.contains(l.Sequence()) {
+	hash, tracked := s.completeLedgerHashes[l.Sequence()]
+	if !tracked || hash != l.Hash() {
 		return false
 	}
-	return s.completeLedgerHashes[l.Sequence()] == l.Hash()
+	return (s.completedLedgers != nil && s.completedLedgers.contains(l.Sequence())) ||
+		(l.IsValidated() && l.HasResidentOnlyState())
 }
 
 // hasDurableCompleteLedger reports whether the ledger's persistence token has
@@ -362,15 +369,27 @@ func (s *Service) HasCompleteLedgerHash(seq uint32, hash [32]byte) bool {
 	return ok && completeHash == hash && s.completedLedgers != nil && s.completedLedgers.contains(seq)
 }
 
-// NewestMissingLedger returns the newest ledger below `below` that is absent
-// from the completed-ledger set, mirroring rippled's prevMissing.
+// NewestMissingLedger skips pending or saved resident-only ledgers while
+// their exact validated tree is still held. Rewriting them cannot make
+// them recoverable and would prevent backfill from reaching older gaps.
 func (s *Service) NewestMissingLedger(below uint32) (uint32, bool) {
+	s.historyComponent.mu.RLock()
+	defer s.historyComponent.mu.RUnlock()
 	s.completeMu.RLock()
 	defer s.completeMu.RUnlock()
 	if s.completedLedgers == nil {
 		return 0, false
 	}
-	return s.completedLedgers.prevMissing(below, 1)
+	for {
+		seq, ok := s.completedLedgers.prevMissing(below, 1)
+		if !ok {
+			return 0, false
+		}
+		if !s.hasHistoryWriteLocked(s.ledgerHistory[seq]) {
+			return seq, true
+		}
+		below = seq
+	}
 }
 
 func (s *Service) CompleteLedgerBelow(seq uint32) (uint32, bool) {

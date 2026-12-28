@@ -8,9 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
+	"github.com/LeJamon/go-xrpl/internal/tx/all"
 	"github.com/LeJamon/go-xrpl/shamap/backend"
 	"github.com/LeJamon/go-xrpl/storage/kvstore/memorydb"
 	"github.com/LeJamon/go-xrpl/storage/nodestore"
@@ -211,6 +214,66 @@ func TestHistoryBackfillRetargetsResidentHoleLocally(t *testing.T) {
 			require.Empty(t, sender.calls("RequestLedgerBaseFromPeer"))
 		})
 	}
+}
+
+func TestHistoryBackfillReachesOlderGapAfterLastMajorityLoss(t *testing.T) {
+	all.RegisterAll()
+	db, rm := newHistoryRepairStores(t)
+	writeLedgerHistory(t, db, rm, 4).Stop()
+	relational := &failingLedgerIndex{RepositoryManager: rm}
+	svc := startHistoryRepairService(t, service.Config{
+		Standalone: true, FastLoad: true, NodeStore: db, RelationalDB: relational,
+	})
+	require.EqualValues(t, 4, svc.GetValidatedLedgerIndex())
+	require.False(t, svc.HasCompleteLedger(3))
+
+	id := amendment.FeatureFixBatchV1_2
+	closeVote := func(gain bool) {
+		t.Helper()
+		parent := svc.GetClosedLedger()
+		in := amendmentvote.Inputs{UpcomingSeq: parent.Sequence() + 1, TrustedValidations: 1}
+		if gain {
+			in.Stances = map[[32]byte]amendmentvote.Stance{id: amendmentvote.VoteUp}
+			in.Votes = map[[32]byte]int{id: 1}
+		} else {
+			in.Majority = map[[32]byte]time.Time{id: parent.ParentCloseTime()}
+		}
+		blobs, err := amendmentvote.DoVoting(in)
+		require.NoError(t, err)
+		require.Len(t, blobs, 1)
+		at := parent.CloseTime().Add(10 * time.Second)
+		seq, err := svc.AcceptConsensusResult(t.Context(), parent, blobs, nil, at, true)
+		require.NoError(t, err)
+		svc.SetValidatedLedgerAt(seq, svc.GetClosedLedger().Hash(), at)
+		svc.FlushPersists()
+		require.Equal(t, seq, svc.GetValidatedLedgerIndex())
+	}
+	closeVote(true)
+	const loss = 6
+	relational.fail(loss, 1)
+	closeVote(false)
+	l := svc.GetValidatedLedger()
+	require.True(t, l.HasResidentOnlyState())
+	missing, ok := svc.NewestMissingLedger(loss + 1)
+	require.True(t, ok)
+	require.EqualValues(t, loss, missing)
+	require.True(t, svc.RequeueResidentLedger(loss, l.Hash()))
+	svc.FlushPersists()
+	require.Equal(t, 2, relational.attempts(loss))
+
+	acceptUntil(t, svc, loss+2)
+	r, sender := newHistoryRepairRouter(t, svc, 5)
+	r.catchupReplay.historyBackfill.Start(loss+1, svc.GetValidatedLedger().ParentHash(), 7, loss-1)
+	for range 3 {
+		r.catchupReplay.armHistoryBackfill()
+		svc.FlushPersists()
+	}
+	require.True(t, svc.HasCompleteLedger(3))
+	require.False(t, svc.HasCompleteLedgerHash(loss, l.Hash()))
+	require.False(t, svc.HasCompleteLedger(loss+1))
+	require.Equal(t, 2, relational.attempts(loss))
+	require.Equal(t, 1, relational.attempts(loss+1))
+	require.Empty(t, sender.calls("RequestLedgerBaseFromPeer"))
 }
 
 func TestHistoryBackfillRefreshesSameSequenceHash(t *testing.T) {
