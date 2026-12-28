@@ -2035,7 +2035,8 @@ func chargeForReason(reason string) resource.Charge {
 		return resource.FeeUselessData()
 	case "manifests-oversize":
 		return resource.FeeModerateBurdenPeer()
-	case "replay-delta-malformed":
+	case "replay-delta-malformed",
+		"vl-coll-oversized-manifest":
 		return resource.FeeMalformedData()
 	case "validation-too-small",
 		"proposal-malformed-prev-ledger-size",

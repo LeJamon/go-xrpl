@@ -2,12 +2,14 @@ package adaptor
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	validatorlist "github.com/LeJamon/go-xrpl/internal/validator/list"
@@ -143,6 +145,17 @@ func TestHandleValidatorListCollectionCharges(t *testing.T) {
 			Blobs:    []message.ValidatorBlobInfo{{Blob: []byte(tag + "-b"), Signature: []byte(tag + "-s")}},
 		})
 	}
+	oversized := bytes.Repeat([]byte{'A'}, manifest.MaxManifestBase64+1)
+	oversizedManifest := encodePayload(t, &message.ValidatorListCollection{
+		Version:  2,
+		Manifest: oversized,
+		Blobs:    []message.ValidatorBlobInfo{{Blob: []byte("b"), Signature: []byte("s")}},
+	})
+	oversizedBlobManifest := encodePayload(t, &message.ValidatorListCollection{
+		Version:  2,
+		Manifest: []byte(base64.StdEncoding.EncodeToString(buildWireManifest(t, 1, 0x11, 0x12))),
+		Blobs:    []message.ValidatorBlobInfo{{Manifest: oversized, Blob: []byte("b"), Signature: []byte("s")}},
+	})
 	type delivery struct {
 		peer    uint64
 		payload []byte
@@ -182,6 +195,16 @@ func TestHandleValidatorListCollectionCharges(t *testing.T) {
 			name:        "malformed publisher manifest",
 			deliveries:  []delivery{{16, signedLooking("cut")}},
 			wantCharges: []badDataCall{{16, "vl-coll-badsig-invalid"}},
+		},
+		{
+			name:        "oversized publisher manifest",
+			deliveries:  []delivery{{17, oversizedManifest}, {17, oversizedManifest}},
+			wantCharges: []badDataCall{{17, "vl-coll-oversized-manifest"}, {17, "vl-coll-oversized-manifest"}},
+		},
+		{
+			name:        "oversized blob manifest from an untrusted publisher",
+			deliveries:  []delivery{{18, oversizedBlobManifest}, {18, oversizedBlobManifest}},
+			wantCharges: []badDataCall{{18, "vl-coll-oversized-manifest"}, {18, "vl-coll-oversized-manifest"}},
 		},
 		{
 			name:        "duplicate from another peer",
