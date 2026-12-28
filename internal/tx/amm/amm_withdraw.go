@@ -739,7 +739,7 @@ func (a *AMMWithdraw) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 	}
 
 	// Verify LP tokens
-	if lpTokensToRedeem.IsZero() || math.fromAmount(lpTokensToRedeem).Cmp(math.fromAmount(lpTokensHeld)) > 0 {
+	if lpTokensToRedeem.Signum() <= 0 || math.fromAmount(lpTokensToRedeem).Cmp(math.fromAmount(lpTokensHeld)) > 0 {
 		return ter.TecAMM_INVALID_TOKENS
 	}
 	if isGreater(lpTokensToRedeem, lptBalance) {

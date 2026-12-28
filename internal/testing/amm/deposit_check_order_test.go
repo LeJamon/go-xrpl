@@ -128,6 +128,42 @@ func TestAMMSingleDepositZeroTokensResult(t *testing.T) {
 	}
 }
 
+func TestAMMSingleDepositNegativeTokensResult(t *testing.T) {
+	for _, amount := range []string{"5.214e-10", "6.399e-10", "9e-10"} {
+		for _, withMinimum := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/LPTokenOut=%t", amount, withMinimum), func(t *testing.T) {
+				env := amm.NewAMMTestEnv(t)
+				for _, feature := range []string{"SingleAssetVault", "LendingProtocol", "MPTokensV2"} {
+					env.DisableFeature(feature)
+				}
+				env.FundWithIOUs(1_000, 0)
+				pool := amm.AMMCreate(env.GW, amm.IOUAmount(env.GW, "USD", 1_000_000), amm.IOUAmount(env.GW, "EUR", 1_000_000))
+				jtx.RequireTxSuccess(t, env.Submit(pool.TradingFee(20).Build()))
+				env.Close()
+
+				key := coreamm.ComputeAMMKeylet(env.USD, env.EUR)
+				poolBefore, err := env.LedgerEntry(key)
+				require.NoError(t, err)
+				balanceBefore, sequenceBefore := env.Balance(env.Carol), env.Seq(env.Carol)
+
+				usd, err := state.NewIssuedAmountFromDecimalString(amount, "USD", env.GW.Address)
+				require.NoError(t, err)
+				deposit := amm.AMMDeposit(env.Carol, env.USD, env.EUR).Amount(usd).SingleAsset()
+				if withMinimum {
+					deposit.LPTokenOut(env.LPTokenAmountFromLedger(env.USD, env.EUR, 1))
+				}
+				jtx.RequireTxClaimed(t, env.Submit(deposit.Build()), "tecAMM_INVALID_TOKENS")
+
+				require.Equal(t, balanceBefore-env.BaseFee(), env.Balance(env.Carol))
+				require.Equal(t, sequenceBefore+1, env.Seq(env.Carol))
+				poolAfter, err := env.LedgerEntry(key)
+				require.NoError(t, err)
+				require.Equal(t, poolBefore, poolAfter)
+			})
+		}
+	}
+}
+
 func TestAMMDepositReleasesSponsoredSourceLine(t *testing.T) {
 	env := amm.NewAMMTestEnv(t)
 	env.FundWithIOUs(100, 0)

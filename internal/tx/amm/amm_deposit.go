@@ -837,7 +837,7 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		}
 	}
 
-	if lpTokensToIssue.IsZero() {
+	if lpTokensToIssue.Signum() <= 0 {
 		return ter.TecAMM_INVALID_TOKENS
 	}
 
