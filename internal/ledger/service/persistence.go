@@ -32,7 +32,7 @@ func (s *Service) persistLedger(ctx context.Context, l *ledger.Ledger, updateTip
 	seq := l.Sequence()
 	var token uint64
 	if l.IsValidated() {
-		token = s.beginValidatedPersistence(seq, l.Hash())
+		token = s.trackValidatedPersistence(seq, l.Hash(), !l.HasResidentOnlyState())
 	}
 	err := s.persistValidatedLedgerAtToken(ctx, l, updateTip, token, allowTipReplacement, nil, s.replayPersistenceProof(l.Header()))
 	if token != 0 {
@@ -233,7 +233,7 @@ func (p *persistenceWorker) enqueueLedgerPersist(l *ledger.Ledger, kind ledgerPe
 		if kind != persistAcquiredHistory && s.hasCompleteLedger(l) {
 			job.tipOnly = true
 		} else if l.IsValidated() {
-			job.completionToken = s.beginValidatedPersistence(seq, l.Hash())
+			job.completionToken = s.trackValidatedPersistence(seq, l.Hash(), !l.HasResidentOnlyState())
 		}
 		p.validatedPersistJobs[seq] = job
 	}

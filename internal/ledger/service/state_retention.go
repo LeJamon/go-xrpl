@@ -393,6 +393,9 @@ func (s *Service) stateRetentionRootsLocked(ctx context.Context, persist bool) (
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if l.HasResidentOnlyState() {
+			return nil, fmt.Errorf("cannot rotate storage while ledger %d requires resident state", l.Sequence())
+		}
 		if persist {
 			kind := nodestore.NodeAccount
 			store := func(entries []shamap.FlushEntry) error {

@@ -41,6 +41,9 @@ func TestReplaceMinimalAmendments(t *testing.T) {
 	require.Equal(t, before, after)
 
 	require.NoError(t, sm.Put(key, minimal))
+	require.True(t, sm.HasResidentOnlyLeaves())
+	splitRoot, err := sm.Hash()
+	require.NoError(t, err)
 	store := func(entries []FlushEntry) error { return family.StoreBatch(t.Context(), entries) }
 	token := sm.PrepareCleanResidencyRelease()
 	require.NotNil(t, token)
@@ -71,6 +74,14 @@ func TestReplaceMinimalAmendments(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = cold.Get(key)
 	require.ErrorIs(t, err, ErrInvalidNodeData)
+	require.NoError(t, sm.Put(sibling, original))
+	require.NoError(t, sm.StoreDirtyAndRelease(store))
+	resplitRoot, err := sm.Hash()
+	require.NoError(t, err)
+	require.Equal(t, splitRoot, resplitRoot)
+	require.True(t, sm.HasResidentOnlyLeaves())
+	assertResidencyValues(t, sm, map[[32]byte][]byte{key: minimal, sibling: original})
+	require.NoError(t, sm.Delete(sibling))
 	item, found, err := sm.Get(key)
 	require.NoError(t, err)
 	require.True(t, found)
@@ -81,7 +92,7 @@ func TestReplaceMinimalAmendments(t *testing.T) {
 	require.Equal(t, original, item.Data())
 	require.NoError(t, sm.Put(key, original))
 	require.NoError(t, sm.StoreDirtyAndRelease(store))
-	require.Zero(t, sm.tree.root.pinned)
+	require.False(t, sm.HasResidentOnlyLeaves())
 	assertResidencyValues(t, sm, map[[32]byte][]byte{key: original})
 }
 

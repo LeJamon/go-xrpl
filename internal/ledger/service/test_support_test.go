@@ -31,6 +31,10 @@ func DefaultConfig() Config {
 	}
 }
 
+func (s *Service) beginValidatedPersistence(seq uint32, hash [32]byte) uint64 {
+	return s.trackValidatedPersistence(seq, hash, true)
+}
+
 func (s *Service) persistValidatedTip(ctx context.Context, l *ledger.Ledger) error {
 	return s.persistValidatedTipJob(ctx, l, false, nil, s.replayPersistenceProof(l.Header()))
 }

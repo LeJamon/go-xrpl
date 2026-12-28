@@ -2,6 +2,17 @@ package shamap
 
 import "sync"
 
+// HasResidentOnlyLeaves reports whether the live tree holds leaves that cannot
+// be reloaded from their stored prefix encoding.
+func (sm *SHAMap) HasResidentOnlyLeaves() bool {
+	if sm == nil {
+		return false
+	}
+	sm.tree.mu.RLock()
+	defer sm.tree.mu.RUnlock()
+	return sm.tree.root != nil && needsResidency(sm.tree.root)
+}
+
 // CleanResidencyRelease is a one-shot proof that a particular backed-map root
 // may be detached after the caller's storage durability fence completes. It
 // is intentionally separate from acquisition acknowledgement, which also

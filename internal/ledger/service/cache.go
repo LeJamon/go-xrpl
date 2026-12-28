@@ -84,7 +84,7 @@ func (s *Service) pruneFailedValidatedLedgersLocked(latestValidatedSeq uint32) {
 	}
 }
 
-func (s *Service) beginValidatedPersistence(seq uint32, hash [32]byte) uint64 {
+func (s *Service) trackValidatedPersistence(seq uint32, hash [32]byte, recoverable bool) uint64 {
 	s.completeMu.Lock()
 	defer s.completeMu.Unlock()
 	s.ensureCompleteLedgerStateLocked()
@@ -95,8 +95,10 @@ func (s *Service) beginValidatedPersistence(seq uint32, hash [32]byte) uint64 {
 	token := s.nextCompleteLedgerToken
 	s.completeLedgerTokens[seq] = token
 	s.completeLedgerHashes[seq] = hash
-	if seq >= s.completeLedgerFloor {
+	if recoverable && seq >= s.completeLedgerFloor {
 		s.completedLedgers.add(seq)
+	} else {
+		s.completedLedgers.remove(seq)
 	}
 	return token
 }
@@ -139,7 +141,10 @@ func (s *Service) recordValidatedPersistenceForLedger(seq uint32, token uint64, 
 		return
 	}
 	delete(s.failedValidatedLedgers, seq)
-	s.completedLedgers.add(seq)
+	// A successful write can finish without producing a recoverable ledger.
+	if !s.completedLedgers.contains(seq) {
+		delete(s.completeLedgerHashes, seq)
+	}
 }
 
 // invalidateCompleteLedger removes seq and prevents already-queued persistence
@@ -323,7 +328,7 @@ func (s *Service) hasCompleteLedger(l *ledger.Ledger) bool {
 }
 
 // hasDurableCompleteLedger reports whether the ledger's persistence token has
-// completed. beginValidatedPersistence adds a ledger to completedLedgers before
+// completed. trackValidatedPersistence adds a ledger to completedLedgers before
 // its writes finish so duplicate jobs can be coalesced; a recovery base must
 // wait for the token to leave completeLedgerTokens as well.
 func (s *Service) hasDurableCompleteLedger(l *ledger.Ledger) bool {
