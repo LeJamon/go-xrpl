@@ -459,7 +459,10 @@ func TestInboundVerificationErrorsWriteBadRequest(t *testing.T) {
 		{name: "server domain", edit: func(req *http.Request) { req.Header.Set(HeaderServerDomain, "-bad.example.com") }},
 		{name: "network id", edit: func(req *http.Request) { req.Header.Set(HeaderNetworkID, "not-a-number") }},
 		{name: "network time", edit: func(req *http.Request) { req.Header.Set(HeaderNetworkTime, "not-a-time") }},
+		{name: "empty network time", edit: func(req *http.Request) { req.Header.Set(HeaderNetworkTime, "") }},
+		{name: "network time above 32 bits", edit: func(req *http.Request) { req.Header.Set(HeaderNetworkTime, "13000000000") }},
 		{name: "public key", edit: func(req *http.Request) { req.Header.Del(HeaderPublicKey) }},
+		{name: "empty local ip", edit: func(req *http.Request) { req.Header.Set(HeaderLocalIP, "") }},
 		{name: "session signature", edit: func(req *http.Request) { req.Header.Del(HeaderSessionSignature) }},
 		{name: "local ip", edit: func(req *http.Request) { req.Header.Set(HeaderLocalIP, "not-an-ip") }},
 	}
