@@ -64,6 +64,43 @@ func checkLaggardDecision(t *testing.T, e *Engine, a *mockAdaptor, wantLagging, 
 	}
 }
 
+type laggardClock struct {
+	*mockAdaptor
+	next time.Time
+}
+
+func (a *laggardClock) Now() time.Time {
+	now := a.next
+	a.next = now.Add(time.Second)
+	return now
+}
+
+func TestLaggardScan(t *testing.T) {
+	decision := time.Unix(1_800_000_000, 0).UTC()
+	a := &laggardClock{mockAdaptor: newMockAdaptor(), next: decision}
+	peers := []consensus.NodeID{{2}, {3}, {4}, {5}, {6}}
+	tracker := NewValidationTracker(4)
+	tracker.SetNow(func() time.Time { return decision.Add(-time.Second) })
+	tracker.setTrusted(peers)
+	seen := decision.Add(-18 * time.Second)
+	for i, times := range []struct{ signed, received time.Time }{
+		{seen, seen}, // 19 seconds old when examined
+		{seen, seen}, // 20 seconds old when examined
+		{seen, time.Time{}},
+		{decision.Add(-validationCurrentEarly), decision},
+		{seen, decision},
+	} {
+		require.True(t, tracker.Add(&consensus.Validation{
+			NodeID: peers[i], LedgerID: consensus.LedgerID{99}, LedgerSeq: 99,
+			SignTime: times.signed, SeenTime: times.received,
+		}))
+	}
+	e := &Engine{adaptor: a, validationTracker: tracker}
+	lagging, offline := e.countLaggardsAndOfflineLocked(100, peers)
+	require.Equal(t, 2, lagging)
+	require.Equal(t, 3, offline)
+}
+
 func TestLaggardPeerFreshness(t *testing.T) {
 	for _, tc := range []struct {
 		name             string

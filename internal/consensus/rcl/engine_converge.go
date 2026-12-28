@@ -356,22 +356,18 @@ func (e *Engine) countLaggardsAndOfflineLocked(prevSeq uint32, trusted []consens
 		return 0, 0
 	}
 	self, _ := e.adaptor.GetValidatorKey()
-	// Compare whole network seconds at each endpoint, including the cutoff.
-	cutoff := e.adaptor.Now().Add(-validationLaggardFreshness).Unix()
+	// Eligibility uses one snapshot, but freshness can expire during the scan.
+	now := e.adaptor.Now().Truncate(time.Second)
 	for _, k := range trusted {
 		if k == self {
 			continue
 		}
 		v := e.validationTracker.latestValidation(k)
-		if v == nil {
+		if v == nil || !IsCurrent(now, v.SignTime.Truncate(time.Second), v.SeenTime.Truncate(time.Second)) {
 			offline++
 			continue
 		}
-		seen := v.SeenTime
-		if seen.IsZero() {
-			seen = v.SignTime
-		}
-		if !seen.IsZero() && seen.Unix() <= cutoff {
+		if e.adaptor.Now().Unix() >= v.SeenTime.Add(validationLaggardFreshness).Unix() {
 			offline++
 			continue
 		}
