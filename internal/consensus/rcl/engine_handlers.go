@@ -64,8 +64,8 @@ func (e *Engine) OnProposal(proposal *consensus.Proposal, originPeer uint64) err
 	// Buffer for future playback, even between rounds.
 	e.proposalTracker.bufferRecent(proposal)
 
-	// Between rounds (accepted phase) only buffer, don't process.
-	if e.phase == consensus.PhaseAccepted {
+	// Until the next parent is installed, only buffer proposals for replay.
+	if e.phase == consensus.PhaseAccepted || (e.state != nil && e.state.PreRoundTarget != (consensus.LedgerID{})) {
 		return nil
 	}
 

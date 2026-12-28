@@ -238,6 +238,128 @@ func TestPeerPreferenceBeforeBufferedClose(t *testing.T) {
 	}
 }
 
+func TestIncompatiblePeerLedgerKeepsOpenRoundProposing(t *testing.T) {
+	a := newMockAdaptor()
+	parent := a.lastLCL
+	child := chainLedger(101, 2, parent.ID()[0])
+	fork := chainLedger(101, 3, parent.ID()[0])
+	a.ledgers[child.ID()], a.ledgers[fork.ID()] = child, fork
+	a.validatedLedgerHashOverride = child.ID()
+	a.peerLCLs = []consensus.LedgerID{fork.ID(), fork.ID()}
+
+	cfg := DefaultConfig()
+	cfg.ManualTick, cfg.Clock = true, a.Now
+	e := NewEngine(a, cfg)
+	require.NoError(t, e.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, e.Stop()) })
+	require.NoError(t, e.StartRound(consensus.RoundID{Seq: 101, ParentHash: parent.ID()}, true))
+	for range 2 {
+		e.TimerEntry()
+		require.Equal(t, consensus.PhaseOpen, e.Phase())
+		require.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
+		require.Equal(t, consensus.ModeProposing, e.Mode())
+		require.Equal(t, parent.ID(), e.prevLedger.ID())
+	}
+}
+
+type preRoundRecoveryAdaptor struct {
+	*preferredRecoveryTestAdaptor
+	retries int
+}
+
+func (a *preRoundRecoveryAdaptor) RetryHeldTransactions() { a.retries++ }
+
+func startPreRoundPeerSwitch(t *testing.T) (*Engine, *preRoundRecoveryAdaptor, <-chan consensus.Ledger) {
+	t.Helper()
+	base := newMockAdaptor()
+	parent := chainLedger(254, 1, 0)
+	parent.closeTime = base.now.Add(-2 * time.Minute)
+	child := chainLedger(255, 2, 1)
+	base.lastLCL, base.ledgers[parent.ID()] = parent, parent
+	base.ledgers[child.ID()] = child
+	base.validatedLedgerHashOverride = child.ID()
+	base.peerLCLs = []consensus.LedgerID{child.ID(), child.ID()}
+	base.setTrusted([]consensus.NodeID{base.nodeID})
+	switched := make(chan consensus.Ledger, 1)
+	a := &preRoundRecoveryAdaptor{preferredRecoveryTestAdaptor: &preferredRecoveryTestAdaptor{
+		mockAdaptor:     base,
+		prepareStarted:  make(chan struct{}),
+		prepareRelease:  make(chan struct{}),
+		preferredNotify: func(l consensus.Ledger) { switched <- l },
+	}}
+	cfg := DefaultConfig()
+	cfg.ManualTick, cfg.Clock = true, a.Now
+	e := NewEngine(a, cfg)
+	require.NoError(t, e.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, e.Stop()) })
+	e.mu.Lock()
+	e.driveNegativeUNLNewValidatorsLocked()
+	e.mu.Unlock()
+	peer := consensus.NodeID{2}
+	base.setTrusted([]consensus.NodeID{base.nodeID, peer})
+	base.notifyTrustChanged()
+
+	e.TimerEntry()
+	select {
+	case <-a.prepareStarted:
+	case <-time.After(progressTimeout):
+		t.Fatal("preferred ledger preparation did not start")
+	}
+	require.Equal(t, consensus.PhaseOpen, e.Phase())
+	require.NoError(t, e.OnProposal(&consensus.Proposal{
+		Round:          consensus.RoundID{Seq: 255, ParentHash: parent.ID()},
+		NodeID:         peer,
+		PreviousLedger: parent.ID(),
+		CloseTime:      a.now,
+		Timestamp:      a.now,
+	}, 2))
+	e.TimerEntry()
+	require.Equal(t, consensus.PhaseOpen, e.Phase())
+	require.Zero(t, a.retries)
+	require.Empty(t, a.onUNLChangeCalls)
+	require.Empty(t, a.proposalsBroadcast)
+	require.Empty(t, a.proposalsRelayed)
+	return e, a, switched
+}
+
+func TestPreRoundPeerSwitchWaitsForPublication(t *testing.T) {
+	e, a, switched := startPreRoundPeerSwitch(t)
+	target := a.GetValidatedLedgerHash()
+	close(a.prepareRelease)
+	select {
+	case l := <-switched:
+		require.Equal(t, target, l.ID())
+	case <-time.After(progressTimeout):
+		t.Fatal("prepared ledger was not adopted")
+	}
+	require.Equal(t, target, e.prevLedger.ID())
+	require.Equal(t, consensus.ModeObserving, e.Mode())
+	require.Equal(t, []onUNLChangeCall{{upcomingSeq: 256, nowTrusted: []consensus.NodeID{{2}}}}, a.onUNLChangeCalls)
+}
+
+func TestWithdrawnPreRoundPeerSwitchResumesBufferedRound(t *testing.T) {
+	e, a, switched := startPreRoundPeerSwitch(t)
+	e.preferredRecovery.mu.Lock()
+	done := e.preferredRecovery.active.done
+	e.preferredRecovery.mu.Unlock()
+	a.mu.Lock()
+	a.peerLCLs = nil
+	a.validatedLedgerHashOverride = consensus.LedgerID{}
+	a.mu.Unlock()
+	close(a.prepareRelease)
+	select {
+	case <-done:
+	case <-time.After(progressTimeout):
+		t.Fatal("withdrawn preparation did not finish")
+	}
+	e.TimerEntry()
+	require.Empty(t, switched)
+	require.Equal(t, a.lastLCL.ID(), e.prevLedger.ID())
+	require.Equal(t, consensus.PhaseEstablish, e.Phase())
+	require.Equal(t, 1, a.retries)
+	require.Equal(t, []onUNLChangeCall{{upcomingSeq: 255, nowTrusted: []consensus.NodeID{{2}}}}, a.onUNLChangeCalls)
+}
+
 func TestPauseWithValidatedLedger(t *testing.T) {
 	for _, tc := range []struct {
 		name                        string

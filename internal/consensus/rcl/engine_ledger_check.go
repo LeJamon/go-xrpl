@@ -456,16 +456,14 @@ func (e *Engine) checkLedger() {
 			return
 		}
 
-		// Already targeting this hash: re-resolve once in case it became
-		// locally available and
-		// complete the switch. Still missing, retry the adaptor request; its
-		// acquisition deadline suppresses duplicates until the retry window opens.
-		var target consensus.Ledger
-		if e.mode == consensus.ModeWrongLedger && e.wrongLedgerID == netLgr {
-			if target = e.resolveTargetLedger(netLgr); target == nil {
-				e.enqueueLedgerRequestLocked(netLgr)
-				return
-			}
+		// Reject an incompatible peer report before demoting a healthy round.
+		target := e.resolveTargetLedger(netLgr)
+		if target == nil && e.mode == consensus.ModeWrongLedger && e.wrongLedgerID == netLgr {
+			e.enqueueLedgerRequestLocked(netLgr)
+			return
+		}
+		if target != nil && !e.canSwitchToLedgerLocked(target) {
+			return
 		}
 		slog.Warn("Consensus view changed",
 			"phase", e.phase,
