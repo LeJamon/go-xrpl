@@ -39,7 +39,7 @@ func testClawbackAdmission(t *testing.T, allow bool) {
 		t.Helper()
 		jtx.RequireTxSuccess(t, env.SubmitSignedBinary(tr))
 	}
-	flags := uint32(mptbuilder.TfMPTCanTransfer)
+	flags := mptbuilder.TfMPTCanTransfer
 	if allow {
 		submit(accountset.AccountSet(issuer).AllowClawback().Build())
 		flags |= mptbuilder.TfMPTCanClawback
