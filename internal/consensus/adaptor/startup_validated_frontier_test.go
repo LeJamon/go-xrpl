@@ -39,4 +39,5 @@ func TestFreshNonStandaloneValidatedFrontierAdvancesAtQuorum(t *testing.T) {
 	_, err := uncached.GetLedger(id)
 	require.ErrorIs(t, err, errLedgerNotFound)
 	require.Equal(t, closed.Sequence(), uncached.GetValidatedLedgerIndex())
+	require.Equal(t, id, uncached.GetValidatedLedger().ID())
 }

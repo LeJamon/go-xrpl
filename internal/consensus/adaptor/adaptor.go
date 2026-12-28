@@ -868,6 +868,14 @@ func (a *Adaptor) GetValidatedLedgerHash() consensus.LedgerID {
 	return consensus.LedgerID(vl.Hash())
 }
 
+// GetValidatedLedger returns the installed tip even after history eviction.
+func (a *Adaptor) GetValidatedLedger() consensus.Ledger {
+	if l := a.validatedLedger(); l != nil {
+		return WrapLedger(l)
+	}
+	return nil
+}
+
 // GetValidatedLedgerIndex returns the installed validated sequence, or zero
 // when no ledger has reached validation quorum.
 func (a *Adaptor) GetValidatedLedgerIndex() uint32 {

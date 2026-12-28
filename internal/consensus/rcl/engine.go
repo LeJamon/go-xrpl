@@ -28,6 +28,7 @@ type roundState struct {
 	StartTime      time.Time
 	PhaseStart     time.Time
 	HaveCorrectLCL bool
+	PreRoundTarget consensus.LedgerID
 }
 
 // Engine implements the RCL consensus algorithm.
@@ -1064,8 +1065,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	}
 	e.bowedOut.Store(bowedOut)
 
-	// Determine mode. recovering forces switchedLedger for exactly one round
-	// even when we'd otherwise propose; the next round gets normal treatment.
+	// Only a mid-round switch suppresses the close-time adjustment.
 	// belowFloor holds a restarted validator in observing until the network
 	// passes the pre-restart persisted tip, so it can't re-sign a sequence it
 	// may already have validated (round.Seq is prevLedger.Seq()+1, making
@@ -1099,6 +1099,9 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 				"floor", e.adaptor.GetMaxDisallowedLedgerSeq(),
 			)
 		}
+		e.setMode(consensus.ModeObserving)
+	case recovering && e.state != nil && e.state.PreRoundTarget != (consensus.LedgerID{}) &&
+		e.state.PreRoundTarget == round.ParentHash:
 		e.setMode(consensus.ModeObserving)
 	case recovering:
 		e.setMode(consensus.ModeSwitchedLedger)
@@ -1139,9 +1142,12 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	e.roundStartTime = e.now()
 
 	e.setPhase(consensus.PhaseOpen)
-	if !recovering && peerTarget != (consensus.LedgerID{}) {
+	if !recovering && peerTarget.id != (consensus.LedgerID{}) {
 		e.roundGeneration++
-		e.handleWrongLedger(peerTarget, nil)
+		if peerTarget.ledger != nil {
+			e.state.PreRoundTarget = peerTarget.id
+		}
+		e.handleWrongLedger(peerTarget.id, peerTarget.ledger)
 		return nil
 	}
 

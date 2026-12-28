@@ -118,6 +118,36 @@ func TestStartRoundWithValidatedTipOneAhead(t *testing.T) {
 	}
 }
 
+type peerPreferenceAdaptor struct {
+	*pauseLedgerAdaptor
+	tip consensus.Ledger
+}
+
+func (a *peerPreferenceAdaptor) GetValidatedLedger() consensus.Ledger { return a.tip }
+
+func TestSwitchWithUncachedValidatedLedger(t *testing.T) {
+	a := &pauseLedgerAdaptor{mockAdaptor: newMockAdaptor(), validated: 101}
+	a.now = time.Unix(1_800_000_000, 500_000_000).UTC()
+	tip := &mockLedger{id: consensus.LedgerID{101}, seq: 101, closeTime: a.now}
+	a.validatedLedgerHashOverride = tip.ID()
+	e := NewEngine(&peerPreferenceAdaptor{pauseLedgerAdaptor: a, tip: tip}, DefaultConfig())
+	require.NotContains(t, a.ledgers, tip.ID())
+
+	candidate := &mockLedger{
+		id: consensus.LedgerID{102}, seq: 102, parentID: tip.ID(),
+		closeTime: a.now.Truncate(time.Second).Add(-5 * time.Minute),
+	}
+	require.True(t, e.canSwitchToLedgerLocked(candidate))
+	candidate.closeTime = candidate.closeTime.Add(-time.Second)
+	require.False(t, e.canSwitchToLedgerLocked(candidate))
+	candidate.closeTime = a.now
+	candidate.parentID = consensus.LedgerID{99}
+	require.False(t, e.canSwitchToLedgerLocked(candidate))
+	candidate.parentID = tip.ID()
+	candidate.seq = 112
+	require.False(t, e.canBeCurrentLocked(candidate))
+}
+
 func TestPeerPreferenceBeforeBufferedClose(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -126,12 +156,17 @@ func TestPeerPreferenceBeforeBufferedClose(t *testing.T) {
 		older    bool
 		expired  bool
 		switched bool
+		uncached bool
+		missing  bool
 	}{
 		{name: "no reports"},
 		{name: "peer majority", reports: []consensus.LedgerID{{101}, {101}}, switched: true},
 		{name: "higher hash wins tie", reports: []consensus.LedgerID{{101}}, switched: true},
 		{name: "our parent", reports: []consensus.LedgerID{{99}, {99}}},
 		{name: "incompatible fork", reports: []consensus.LedgerID{{102}, {102}}},
+		{name: "older than uncached tip", reports: []consensus.LedgerID{{103}, {103}}, uncached: true},
+		{name: "same height as uncached tip", reports: []consensus.LedgerID{{102}, {102}}, uncached: true},
+		{name: "missing target", reports: []consensus.LedgerID{{104}, {104}}, missing: true},
 		{name: "trusted child", reports: []consensus.LedgerID{{101}, {101}}, trusted: true},
 		{name: "support below validated index", reports: []consensus.LedgerID{{101}, {101}}, older: true},
 		{name: "expired support", reports: []consensus.LedgerID{{101}, {101}}, expired: true, switched: true},
@@ -148,10 +183,14 @@ func TestPeerPreferenceBeforeBufferedClose(t *testing.T) {
 			a.ledgers[child.ID()], a.ledgers[fork.ID()] = child, fork
 			a.validatedLedgerHashOverride = child.ID()
 			a.peerLCLs = tc.reports
+			if tc.uncached {
+				delete(a.ledgers, child.ID())
+				a.ledgers[consensus.LedgerID{103}] = &mockLedger{id: consensus.LedgerID{103}, seq: 100, closeTime: a.now}
+			}
 
 			cfg := DefaultConfig()
 			cfg.ManualTick, cfg.Clock = true, a.Now
-			e := NewEngine(a, cfg)
+			e := NewEngine(&peerPreferenceAdaptor{pauseLedgerAdaptor: a, tip: child}, cfg)
 			require.NoError(t, e.Start(t.Context()))
 			t.Cleanup(func() { require.NoError(t, e.Stop()) })
 			if tc.older {
@@ -170,14 +209,28 @@ func TestPeerPreferenceBeforeBufferedClose(t *testing.T) {
 				Round: round, NodeID: peer, PreviousLedger: parent.ID(), CloseTime: a.now, Timestamp: a.now,
 			}, 2))
 			require.NoError(t, e.StartRound(round, true))
+			if tc.missing {
+				require.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
+				require.Equal(t, consensus.ModeWrongLedger, e.Mode())
+				require.Equal(t, []consensus.LedgerID{{104}}, a.ledgersRequested)
+				require.Empty(t, a.proposalsBroadcast)
+				return
+			}
 			if tc.switched {
 				require.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
 				require.Equal(t, []consensus.Ledger{child}, a.switchedLedgers)
 				require.Equal(t, child.ID(), e.prevLedger.ID())
 				require.Empty(t, a.proposalsBroadcast)
+				require.Equal(t, consensus.ModeObserving, e.Mode())
+				e.mu.Lock()
+				e.closeLedger()
+				e.acceptLedger(consensus.ResultSuccess)
+				e.mu.Unlock()
+				require.Equal(t, 1, a.adjustCloseTimeCalls)
 				return
 			}
 			require.Empty(t, a.switchedLedgers)
+			require.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
 			require.Equal(t, consensus.PhaseEstablish, e.Phase())
 			require.Len(t, a.proposalsBroadcast, 1)
 			require.Equal(t, parent.ID(), a.proposalsBroadcast[0].PreviousLedger)

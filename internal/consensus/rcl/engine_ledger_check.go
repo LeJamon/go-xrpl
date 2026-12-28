@@ -571,9 +571,14 @@ func (e *Engine) validationPreferredForLedgerLocked(ledger consensus.Ledger) (co
 	return ourID, true
 }
 
+type roundPeerTarget struct {
+	id     consensus.LedgerID
+	ledger consensus.Ledger
+}
+
 // A validated child may be the ledger we're about to build. Without a trusted
 // preference, check peer reports before replay can close on the older parent.
-func (e *Engine) roundPreferenceLocked(ledger consensus.Ledger) (current bool, peerTarget consensus.LedgerID) {
+func (e *Engine) roundPreferenceLocked(ledger consensus.Ledger) (current bool, peerTarget roundPeerTarget) {
 	if ledger == nil {
 		return true, peerTarget
 	}
@@ -588,7 +593,7 @@ func (e *Engine) roundPreferenceLocked(ledger consensus.Ledger) (current bool, p
 		id := e.peerPreferredLedger(ledger.ID())
 		if id != ledger.ID() && id != ledger.ParentID() {
 			if target := e.resolveTargetLedger(id); target == nil || e.canSwitchToLedgerLocked(target) {
-				return false, id
+				return false, roundPeerTarget{id: id, ledger: target}
 			}
 		}
 	}
