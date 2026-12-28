@@ -59,6 +59,7 @@ func TestFrozenPivotRecoveryAdoptsVerifiedKnownSequenceSurvivor(t *testing.T) {
 	targetHash := [32]byte{0xf3}
 	trackCatchupPeer(r, 8, targetSeq, targetHash)
 
+	r.catchupReplay.recordValidationSeqHash(pivotSeq, pivotHash)
 	r.catchupReplay.acquisitionMu.Lock()
 	r.catchupReplay.admission.admitFullStateLocked(pivotSeq, pivotHash, 7, fullStateAdmissionCatchup)
 	r.catchupReplay.unlockAcquisition()
@@ -98,6 +99,7 @@ func TestFrozenPivotRecoveryStartsHeaderDiscoveryForUnknownSurvivorAncestry(t *t
 	targetSeq := pivotSeq + 2
 	targetHash := [32]byte{0xf5}
 
+	r.catchupReplay.recordValidationSeqHash(pivotSeq, pivotHash)
 	r.catchupReplay.acquisitionMu.Lock()
 	r.catchupReplay.admission.admitFullStateLocked(pivotSeq, pivotHash, 7, fullStateAdmissionCatchup)
 	r.catchupReplay.unlockAcquisition()
@@ -265,9 +267,12 @@ func TestFullStateAdmissionRejectsConflictingKnownSequence(t *testing.T) {
 	r, _, svc := makeProvisionalWarmRouter(t)
 	c := r.catchupReplay
 	seq, hash := svc.GetClosedLedgerIndex()+10, [32]byte{0x93}
+	c.recordValidationSeqHash(seq, hash)
 	c.startLedgerAcquisitionLegacy(seq, hash, 7)
 	original := c.registry.Find(hash)
 	require.NotNil(t, original)
+	c.recordSeqHash(seq, [32]byte{0x94}, [32]byte{}, false)
+	c.recordValidationSeqHash(seq+1, hash)
 	c.acquisitionMu.Lock()
 	admission := c.admission.admitFullStateLocked(seq+1, hash, 7, fullStateAdmissionCatchup)
 	c.unlockAcquisition()

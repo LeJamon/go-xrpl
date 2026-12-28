@@ -295,6 +295,9 @@ func (v *networkView) recordSeqHashLocked(seq uint32, hash, parentHash [32]byte,
 	if seq == 0 || hash == ([32]byte{}) {
 		return
 	}
+	if source != seqHashSourcePeer {
+		v.dropPeerSeqsLocked(seq, hash)
+	}
 	if localAnchor > v.seqHashAnchor {
 		v.seqHashAnchor = localAnchor
 	}
@@ -347,6 +350,30 @@ func (v *networkView) recordSeqHashLocked(seq uint32, hash, parentHash [32]byte,
 	v.pruneSeqHashLocked()
 }
 
+// RecordHeaderSeq records the sequence of a verified header when peers announced another one.
+func (v *networkView) RecordHeaderSeq(seq uint32, hash [32]byte, localAnchor uint32) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.dropPeerSeqsLocked(seq, hash) {
+		v.recordSeqHashLocked(seq, hash, [32]byte{}, false, seqHashSourceAcquired, localAnchor)
+	}
+}
+
+func (v *networkView) dropPeerSeqsLocked(seq uint32, hash [32]byte) bool {
+	dropped := false
+	for announced, entry := range v.seqHash {
+		if announced != seq && entry.hash == hash && entry.source == seqHashSourcePeer {
+			delete(v.seqHash, announced)
+			dropped = true
+		}
+	}
+	if v.catchup.source == catchupSourcePeer && v.catchup.hash == hash && v.catchup.seq != seq {
+		v.catchup.seq = seq
+		dropped = true
+	}
+	return dropped
+}
+
 // Reconcile records the peers' choice for a sequence. Without an agreed parent
 // it withdraws parent links learned only from peers, and a preferred choice
 // moves a peer-derived target at that sequence onto it.
@@ -354,6 +381,9 @@ func (v *networkView) Reconcile(vote peerSeqHashVote, localAnchor uint32) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	seq := vote.seq
+	if v.knownElsewhereLocked(seq, vote.hash) {
+		return
+	}
 	v.recordSeqHashLocked(seq, vote.hash, vote.parentHash, vote.haveParent, seqHashSourcePeer, localAnchor)
 	if !vote.haveParent {
 		entry := v.seqHash[seq]
@@ -465,12 +495,25 @@ func (v *networkView) SeqFor(hash [32]byte) (uint32, bool) {
 }
 
 func (v *networkView) seqForLocked(hash [32]byte) (uint32, bool) {
-	for seq, entry := range v.seqHash {
-		if entry.hash == hash {
-			return seq, true
-		}
+	var found uint32
+	if v.catchup.source != catchupSourcePeer && v.catchup.hash == hash {
+		found = v.catchup.seq
 	}
-	return 0, false
+	for seq, entry := range v.seqHash {
+		if entry.hash != hash || entry.source == seqHashSourcePeer || seq == found {
+			continue
+		}
+		if found != 0 {
+			return 0, false
+		}
+		found = seq
+	}
+	return found, found != 0
+}
+
+func (v *networkView) knownElsewhereLocked(seq uint32, hash [32]byte) bool {
+	known, ok := v.seqForLocked(hash)
+	return ok && known != seq
 }
 
 // Reaches proves that anchor is on the recorded parent chain of target.
@@ -478,8 +521,16 @@ func (v *networkView) seqForLocked(hash [32]byte) (uint32, bool) {
 func (v *networkView) Reaches(anchorSeq uint32, anchorHash, targetHash [32]byte) bool {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	targetSeq, ok := v.seqForLocked(targetHash)
-	if !ok || anchorSeq > targetSeq {
+	for targetSeq, entry := range v.seqHash {
+		if entry.hash == targetHash && v.reachesFromLocked(anchorSeq, anchorHash, targetSeq, targetHash) {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *networkView) reachesFromLocked(anchorSeq uint32, anchorHash [32]byte, targetSeq uint32, targetHash [32]byte) bool {
+	if anchorSeq > targetSeq {
 		return false
 	}
 	current := targetHash
@@ -575,7 +626,7 @@ func (v *networkView) RecordTarget(seq uint32, hash [32]byte, peerID uint64, sou
 			if v.catchup.hash == hash {
 				v.catchup.peerID = peerID
 			}
-		} else if seq >= v.catchup.seq {
+		} else if seq >= v.catchup.seq && !v.knownElsewhereLocked(seq, hash) {
 			v.catchup = catchupTarget{seq: seq, hash: hash, peerID: peerID}
 		}
 		return v.catchup, false

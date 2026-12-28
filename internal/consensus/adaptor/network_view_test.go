@@ -193,6 +193,47 @@ func TestNetworkViewRecordSeqHash(t *testing.T) {
 	})
 }
 
+func TestNetworkViewSeqFor(t *testing.T) {
+	const seq = uint32(100)
+	hash := [32]byte{0xa1}
+	status := func(v *networkView, seq uint32) {
+		v.Reconcile(peerSeqHashVote{seq: seq, hash: hash, peerID: 7, preferred: true}, 99)
+		v.RecordTarget(seq, hash, 7, catchupSourcePeer)
+	}
+	header := func(v *networkView, seq uint32) {
+		v.RecordSeqHash(seq, hash, [32]byte{}, true, seqHashSourceAcquired, 99)
+	}
+	for _, tc := range []struct {
+		name   string
+		record func(*networkView)
+		want   uint32
+		target uint32
+	}{
+		{"unknown", func(*networkView) {}, 0, 0},
+		{"status", func(v *networkView) { status(v, seq) }, 0, seq},
+		{"header", func(v *networkView) { header(v, seq) }, seq, 0},
+		{"trusted target", func(v *networkView) { v.RecordTarget(seq, hash, 7, catchupSourceValidation) }, seq, seq},
+		{"conflicting headers", func(v *networkView) { header(v, seq-1); header(v, seq) }, 0, 0},
+		{"header after status", func(v *networkView) { status(v, seq+1); header(v, seq) }, seq, seq},
+		{"status after header", func(v *networkView) {
+			v.RecordTarget(seq, hash, 7, catchupSourcePeer)
+			header(v, seq)
+			status(v, seq+1)
+		}, seq, seq},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newNetworkView()
+			tc.record(v)
+			got, known := v.SeqFor(hash)
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.want != 0, known)
+			assert.Equal(t, tc.target, v.Target().seq)
+			_, stale := v.SeqHash(seq + 1)
+			assert.False(t, stale)
+		})
+	}
+}
+
 func TestNetworkViewForgetPeer(t *testing.T) {
 	hash := [32]byte{0xa1}
 	tests := []struct {
@@ -318,6 +359,17 @@ func TestNetworkViewReconcile(t *testing.T) {
 			vote:   peerSeqHashVote{seq: seq, hash: hash, peerID: 2, preferred: true},
 			entry:  ledgerHashEntry{hash: hash},
 			target: catchupTarget{seq: seq, hash: hash, peerID: 2},
+		},
+		{
+			name: "vote for a ledger acquired at another sequence is ignored",
+			setup: func(v *networkView) {
+				v.RecordSeqHash(seq-2, hash, [32]byte{}, false, seqHashSourceAcquired, seq)
+				v.RecordSeqHash(seq, other, [32]byte{}, false, seqHashSourcePeer, seq)
+				v.setTarget(catchupTarget{seq: seq, hash: other, peerID: 9})
+			},
+			vote:   peerSeqHashVote{seq: seq, hash: hash, peerID: 2, preferred: true},
+			entry:  ledgerHashEntry{hash: other},
+			target: catchupTarget{seq: seq, hash: other, peerID: 9},
 		},
 		{
 			name:   "unpreferred vote keeps peer target",

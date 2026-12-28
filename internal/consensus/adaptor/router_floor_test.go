@@ -47,6 +47,8 @@ func TestRouter_InternalAcquisitionEntrypointsDeclineKnownSeqBelowFloor(t *testi
 	r := f.router
 	target := [32]byte{0x43}
 
+	r.catchupReplay.recordValidationSeqHash(99, target)
+
 	assert.False(t, r.catchupReplay.startLedgerAcquisition(99, target, 7))
 	r.catchupReplay.startLedgerAcquisitionLegacy(99, target, 7)
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))

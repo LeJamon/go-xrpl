@@ -185,11 +185,12 @@ func (a *acquisitionAdmission) startTransactionOnlyLocked(seq uint32, hash [32]b
 		(!entry.readyAt.IsZero() || entry.replayMemoryPending || entry.replayMemoryActive != 0) {
 		return nil, false
 	}
+	known, _ := a.view.SeqFor(hash)
 	if a.registry.replayNeedsFullStateLocked(hash) {
-		a.admitFullStateLocked(seq, hash, peerID, fullStateAdmissionRepair)
+		a.admitFullStateLocked(known, hash, peerID, fullStateAdmissionRepair)
 		return a.registry.Find(hash), false
 	}
-	if seq != 0 && a.belowFloor(seq) {
+	if known != 0 && (known != seq || a.belowFloor(known)) {
 		return nil, false
 	}
 	if a.registry.handingOffLocked(hash) {
@@ -205,15 +206,18 @@ func (a *acquisitionAdmission) startTransactionOnlyLocked(seq uint32, hash [32]b
 	}
 
 	opts := append(a.acquisitionOpts(), inbound.WithTransactionOnly())
-	il, created := a.registry.GetOrCreateWithSequence(hash, seq, func() *inbound.Ledger {
-		return inbound.New(hash, seq, peerID, a.logger, opts...)
+	il, created := a.registry.GetOrCreateWithSequence(hash, known, func() *inbound.Ledger {
+		return inbound.New(hash, known, peerID, a.logger, opts...)
 	})
 	if !created {
+		if il != nil && il.Seq() != 0 && il.Seq() != seq {
+			return nil, false
+		}
 		return il, false
 	}
 
 	a.logger.Info("starting ledger replay acquisition (standard tx-only)",
-		"seq", seq,
+		"seq", known,
 		"hash", fmt.Sprintf("%x", hash[:8]),
 		"peer", peerID,
 	)
@@ -261,6 +265,9 @@ func (a *acquisitionAdmission) admitFullStateLocked(
 ) fullStateAdmission {
 	if a.stoppedForShutdown() {
 		return fullStateAdmission{outcome: fullStateAdmissionRejected}
+	}
+	if purpose != fullStateAdmissionRepair {
+		seq, _ = a.view.SeqFor(hash)
 	}
 	blocked := a.replayFaultBlocked()
 	repairParent := blocked && purpose != fullStateAdmissionCatchup && a.ledgers.ReplayRecoveryParent(hash)

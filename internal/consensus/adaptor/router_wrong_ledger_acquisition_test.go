@@ -1,11 +1,14 @@
 package adaptor
 
 import (
+	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -47,6 +50,456 @@ func TestAdaptorRequestLedgerTracksExactConsensusTarget(t *testing.T) {
 	})
 	require.Same(t, il, r.catchupReplay.registry.Find(target))
 	assert.Zero(t, il.Seq(), "a malformed header cannot establish the target sequence")
+}
+
+func networkLedgerBase(t *testing.T, peerID peermanagement.PeerID, seq uint32, txHash ...[32]byte) (header.LedgerHeader, *peermanagement.InboundMessage) {
+	t.Helper()
+	rootHash, rootData, _ := buildSelfHealSourceState(t)
+	h := header.LedgerHeader{
+		CloseTimeResolution: 10,
+		LedgerIndex:         seq,
+		ParentHash:          [32]byte{0x91},
+		AccountHash:         rootHash,
+		CloseTime:           time.Unix(1_700_000_200, 0),
+	}
+	if len(txHash) != 0 {
+		h.TxHash = txHash[0]
+	}
+	h.Hash = header.CalculateHash(h)
+	return h, &peermanagement.InboundMessage{
+		PeerID: peerID,
+		Type:   message.TypeLedgerData,
+		Payload: encodePayload(t, &message.LedgerData{
+			LedgerHash: h.Hash[:],
+			LedgerSeq:  seq,
+			InfoType:   message.LedgerInfoBase,
+			Nodes:      []message.LedgerNode{{NodeData: header.AddRaw(h, false)}, {NodeData: rootData}},
+		}),
+	}
+}
+
+func TestConsensusRequestIgnoresStatusSequence(t *testing.T) {
+	const distance = 60
+	for _, tc := range []struct {
+		name      string
+		validated []uint32
+		known     bool
+	}{
+		{name: "status only"},
+		{name: "status and validation", validated: []uint32{0}, known: true},
+		{name: "conflicting validations", validated: []uint32{0, distance / 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRouterFixture(t, withReplaySupport())
+			r, c := f.router, f.router.catchupReplay
+			h, reply := networkLedgerBase(t, 7, f.svc.GetClosedLedgerIndex()+5)
+			r.handleMessage(statusChangeMessage(t, 7, h.LedgerIndex+distance, h.Hash))
+			for _, offset := range tc.validated {
+				c.recordValidationSeqHash(h.LedgerIndex+offset, h.Hash)
+			}
+			require.Nil(t, c.registry.Find(h.Hash))
+			var want uint32
+			if tc.known {
+				want = h.LedgerIndex
+			}
+
+			require.NoError(t, f.adaptor.RequestLedger(consensus.LedgerID(h.Hash)))
+			il := c.registry.Find(h.Hash)
+			require.NotNil(t, il)
+			assert.Equal(t, want, il.Seq())
+			assert.Equal(t, []netCall{
+				{method: "RequestLedgerBaseFromPeer", peer: 7, hash: h.Hash, seq: want},
+			}, f.net.calls("RequestLedgerBaseFromPeer"))
+
+			r.handleMessage(reply)
+			assert.Equal(t, h.LedgerIndex, il.Seq())
+			assert.True(t, il.Snapshot().HaveHeader)
+		})
+	}
+}
+
+func TestPeerTargetTakesSequenceFromHeader(t *testing.T) {
+	for _, requested := range []bool{false, true} {
+		t.Run(fmt.Sprintf("requested=%t", requested), func(t *testing.T) {
+			f := newRouterFixture(t, withReplaySupport())
+			r, c := f.router, f.router.catchupReplay
+			f.net.selectLedgerPeers = ledgerPeers(7)
+			h, reply := networkLedgerBase(t, 7, f.svc.GetClosedLedgerIndex()+5)
+			if requested {
+				require.NoError(t, f.adaptor.RequestLedger(consensus.LedgerID(h.Hash)))
+			}
+
+			announced := h.LedgerIndex + 60
+			r.handleMessage(statusChangeMessageWithParent(t, 7, announced, h.Hash, h.ParentHash, true))
+			c.armCatchupTowardTarget()
+			il := c.registry.Find(h.Hash)
+			require.NotNil(t, il)
+			assert.Zero(t, il.Seq())
+			require.Equal(t, syncAcquiringPivot, c.replay.phase)
+			require.Equal(t, h.Hash, c.replay.pivotHash)
+
+			r.handleMessage(reply)
+			require.Same(t, il, c.registry.Find(h.Hash))
+			assert.Equal(t, h.LedgerIndex, il.Seq())
+			assert.True(t, il.Snapshot().HaveHeader)
+			assert.Equal(t, syncAcquiringPivot, c.replay.phase)
+			assert.Equal(t, h.LedgerIndex, c.replay.pivotSeq)
+			assert.Equal(t, h.LedgerIndex, c.replay.targetSeq)
+
+			c.armCatchupTowardTarget()
+			assert.Equal(t, h.LedgerIndex, c.replay.targetSeq)
+
+			_, _, nodes := buildSelfHealSourceState(t)
+			require.True(t, r.handleInboundLedgerData(il, &message.LedgerData{
+				LedgerHash: h.Hash[:], LedgerSeq: h.LedgerIndex, InfoType: message.LedgerInfoAsNode, Nodes: nodes,
+			}, 7))
+			held, ok := f.svc.GetCachedLedgerByHash(h.Hash)
+			require.True(t, ok)
+			assert.Equal(t, h.LedgerIndex, held.Sequence())
+			assert.False(t, c.replay.phase.isActive())
+			assert.Nil(t, c.registry.Find(h.Hash))
+		})
+	}
+}
+
+func TestPeerTargetBehindClosedLedgerIsRequestedOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		validated bool
+		repeated  bool
+		requests  int
+	}{
+		{name: "status", requests: 1},
+		{name: "repeated status", repeated: true, requests: 1},
+		{name: "validated ledger", validated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRouterFixture(t, withReplaySupport())
+			r, c := f.router, f.router.catchupReplay
+			f.net.selectLedgerPeers = ledgerPeers(7)
+			closed := f.svc.GetClosedLedgerIndex()
+			h, reply := networkLedgerBase(t, 7, closed-1)
+			if tc.validated {
+				c.recordValidationSeqHash(h.LedgerIndex, h.Hash)
+			}
+			status := statusChangeMessageWithParent(t, 7, closed+60, h.Hash, h.ParentHash, true)
+			r.handleMessage(status)
+			for range 3 {
+				c.armCatchupTowardTarget()
+				r.maintenanceTick()
+				r.handleMessage(reply)
+				if tc.repeated {
+					r.handleMessage(status)
+				}
+			}
+			assert.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), tc.requests)
+			assert.Nil(t, c.registry.Find(h.Hash))
+			assert.False(t, c.replay.phase.isActive())
+
+			next := [32]byte{0xA2}
+			r.handleMessage(statusChangeMessageWithParent(t, 7, closed+5, next, [32]byte{0xB1}, true))
+			c.armCatchupTowardTarget()
+			assert.NotNil(t, c.registry.Find(next))
+		})
+	}
+}
+
+func TestPeerTargetsShareOnePivot(t *testing.T) {
+	f := newRouterFixture(t, withReplaySupport())
+	r, c := f.router, f.router.catchupReplay
+	f.net.selectLedgerPeers = ledgerPeers(7)
+	h, reply := networkLedgerBase(t, 7, f.svc.GetClosedLedgerIndex()+5)
+	second := [32]byte{0xA2}
+
+	r.handleMessage(statusChangeMessageWithParent(t, 7, h.LedgerIndex, h.Hash, h.ParentHash, true))
+	c.armCatchupTowardTarget()
+	require.NotNil(t, c.registry.Find(h.Hash))
+
+	r.handleMessage(statusChangeMessageWithParent(t, 7, h.LedgerIndex+1, second, h.Hash, true))
+	c.armCatchupTowardTarget()
+	assert.Nil(t, c.registry.Find(second))
+	assert.Equal(t, 1, c.registry.protectedCatchupInFlight())
+	assert.Equal(t, h.Hash, c.replay.pivotHash)
+
+	r.handleMessage(reply)
+	child := c.registry.Find(second)
+	require.NotNil(t, child)
+	assert.True(t, child.TransactionOnly())
+	assert.Equal(t, 1, c.registry.protectedCatchupInFlight())
+	assert.Equal(t, h.Hash, c.replay.pivotHash)
+	assert.Equal(t, second, c.replay.targetHash)
+}
+
+func TestPeerTargetJoinsRequestAtItsHeaderSequence(t *testing.T) {
+	f := newRouterFixture(t, withReplaySupport())
+	r, c := f.router, f.router.catchupReplay
+	f.net.selectLedgerPeers = ledgerPeers(7)
+	h, reply := networkLedgerBase(t, 7, f.svc.GetClosedLedgerIndex()+5)
+	require.NoError(t, f.adaptor.RequestLedger(consensus.LedgerID(h.Hash)))
+	r.handleMessage(reply)
+
+	r.handleMessage(statusChangeMessageWithParent(t, 7, h.LedgerIndex+60, h.Hash, h.ParentHash, true))
+	c.armCatchupTowardTarget()
+	assert.Equal(t, h.Hash, c.replay.pivotHash)
+	assert.Equal(t, h.LedgerIndex, c.replay.pivotSeq)
+	assert.Equal(t, h.LedgerIndex, c.replay.targetSeq)
+}
+
+func TestPivotHeaderReplacesPeerTargetAtItsSequence(t *testing.T) {
+	f := newRouterFixture(t, withReplaySupport())
+	r, c := f.router, f.router.catchupReplay
+	f.net.selectLedgerPeers = ledgerPeers(7)
+	h, reply := networkLedgerBase(t, 7, f.svc.GetClosedLedgerIndex()+6)
+	second := [32]byte{0xA2}
+	r.handleMessage(statusChangeMessageWithParent(t, 7, h.LedgerIndex-1, h.Hash, h.ParentHash, true))
+	r.handleMessage(statusChangeMessageWithParent(t, 7, h.LedgerIndex, second, h.Hash, true))
+	c.armCatchupTowardTarget()
+	require.Equal(t, h.Hash, c.replay.pivotHash)
+	require.Equal(t, second, c.replay.targetHash)
+
+	r.handleMessage(reply)
+	require.Equal(t, h.Hash, c.replay.pivotHash)
+	assert.Equal(t, h.LedgerIndex, c.replay.pivotSeq)
+	assert.Equal(t, h.Hash, c.replay.targetHash)
+}
+
+func TestRequestedLedgerDoesNotBecomeAnotherTargetsPivot(t *testing.T) {
+	f := newRouterFixture(t, withReplaySupport())
+	r, c := f.router, f.router.catchupReplay
+	f.net.selectLedgerPeers = ledgerPeers(7)
+	h, reply := networkLedgerBase(t, 7, f.svc.GetClosedLedgerIndex()+5)
+	r.handleMessage(statusChangeMessage(t, 7, h.LedgerIndex+20, h.Hash))
+	require.NoError(t, f.adaptor.RequestLedger(consensus.LedgerID(h.Hash)))
+	target := [32]byte{0xA1}
+	r.handleMessage(statusChangeMessageWithParent(t, 7, h.LedgerIndex+40, target, [32]byte{0xB1}, true))
+	c.armCatchupTowardTarget()
+
+	r.handleMessage(reply)
+	assert.True(t, c.registry.Find(h.Hash).Snapshot().HaveHeader)
+	assert.NotEqual(t, h.Hash, c.replay.pivotHash)
+}
+
+func TestRearmedPeerTargetTakesSequenceFromHeader(t *testing.T) {
+	for _, distance := range []uint32{60, 300} {
+		t.Run(fmt.Sprintf("distance=%d", distance), func(t *testing.T) {
+			f := newRouterFixture(t, withReplaySupport())
+			r, c := f.router, f.router.catchupReplay
+			f.net.selectLedgerPeers = ledgerPeers(7)
+			h, reply := networkLedgerBase(t, 7, f.svc.GetClosedLedgerIndex()+5)
+			announced, successor := h.LedgerIndex+distance, [32]byte{0xA2}
+			for _, peerID := range []peermanagement.PeerID{7, 8} {
+				r.handleMessage(statusChangeMessageWithParent(t, peerID, announced, h.Hash, h.ParentHash, true))
+			}
+			c.armCatchupTowardTarget()
+			first := c.registry.Find(h.Hash)
+			require.NotNil(t, first)
+
+			for _, peerID := range []peermanagement.PeerID{7, 8} {
+				r.handleMessage(statusChangeMessageWithParent(t, peerID, announced+1, successor, h.Hash, true))
+			}
+			require.True(t, c.registry.DiscardExpected(first))
+			c.armCatchupTowardTarget()
+			assert.Empty(t, c.replay.entries)
+
+			require.True(t, c.recovery.rebootstrapFrozenPivotIfStalled(time.Now()))
+			il := c.registry.Find(h.Hash)
+			require.NotNil(t, il)
+			require.NotSame(t, first, il)
+			assert.Zero(t, il.Seq())
+			r.handleMessage(reply)
+			assert.True(t, il.Snapshot().HaveHeader)
+			assert.Equal(t, h.LedgerIndex, c.replay.pivotSeq)
+		})
+	}
+}
+
+func TestPeerLinkTakesSequenceFromHeader(t *testing.T) {
+	for _, source := range []string{"link", "running child", "consensus request", "availability retry", "replacement"} {
+		t.Run(source, func(t *testing.T) {
+			f := newRouterFixture(t)
+			r, c, closed := f.router, f.router.catchupReplay, f.svc.GetClosedLedger()
+			f.net.selectLedgerPeers = ledgerPeers(7)
+			h, reply := networkLedgerBase(t, 7, closed.Sequence()+5)
+			seq, tip := closed.Sequence()+1, [32]byte{0xA2}
+
+			r.handleMessage(statusChangeMessage(t, 7, closed.Sequence(), closed.Hash()))
+			if source == "running child" {
+				r.handleMessage(statusChangeMessage(t, 7, seq, h.Hash))
+				r.handleMessage(statusChangeMessage(t, 7, seq+1, tip))
+				c.armCatchupTowardTarget()
+				require.NotNil(t, c.registry.Find(h.Hash))
+			}
+			r.handleMessage(statusChangeMessageWithParent(t, 7, seq, h.Hash, closed.Hash(), true))
+			r.handleMessage(statusChangeMessageWithParent(t, 7, seq+1, tip, h.Hash, true))
+			c.armCatchupTowardTarget()
+			require.NotNil(t, c.replay.entries[seq])
+			il := c.registry.Find(h.Hash)
+			require.NotNil(t, il)
+
+			switch source {
+			case "consensus request":
+				require.NoError(t, f.adaptor.RequestLedger(consensus.LedgerID(h.Hash)))
+				require.Same(t, il, c.registry.Find(h.Hash))
+			case "availability retry":
+				c.failInboundAcquisitionWithSnapshot(il, il.Snapshot(), errors.New("no peer"), standardReplayFailureAvailability)
+				now := time.Now()
+				require.Equal(t, standardReplayAvailabilityRetryWaiting, c.recovery.retryAvailability(now))
+				require.Equal(t, standardReplayAvailabilityRetryStarted, c.recovery.retryAvailability(now.Add(2*time.Second)))
+			case "replacement":
+				require.True(t, c.recovery.reserveReplacement(c.replay.generation, seq, h.Hash, 7, time.Now()))
+				require.Same(t, c.registry.Find(h.Hash), c.replay.replacement.acquisition)
+			}
+			il = c.registry.Find(h.Hash)
+			require.NotNil(t, il)
+			assert.Zero(t, il.Seq())
+
+			r.handleMessage(reply)
+			assert.Equal(t, h.LedgerIndex, il.Seq())
+			assert.True(t, il.Snapshot().HaveHeader)
+			assert.False(t, c.replay.phase.isActive())
+			current := c.registry.Find(h.Hash)
+			require.NotNil(t, current)
+			assert.Equal(t, h.LedgerIndex, current.Seq())
+			assert.False(t, current.TransactionOnly())
+
+			r.handleMessage(statusChangeMessageWithParent(t, 7, seq, h.Hash, closed.Hash(), true))
+			c.armCatchupTowardTarget()
+			assert.NotContains(t, c.replay.entries, seq)
+			assert.Same(t, current, c.registry.Find(h.Hash))
+		})
+	}
+}
+
+func TestPeerChildTakesSequenceFromHeader(t *testing.T) {
+	for _, source := range []string{"catch-up", "consensus request", "replay fallback"} {
+		t.Run(source, func(t *testing.T) {
+			f := newRouterFixture(t)
+			r, c, closed := f.router, f.router.catchupReplay, f.svc.GetClosedLedger()
+			f.net.selectLedgerPeers = ledgerPeers(7)
+			h, reply := networkLedgerBase(t, 7, closed.Sequence()+5)
+			tip := [32]byte{0xA2}
+
+			r.handleMessage(statusChangeMessage(t, 7, closed.Sequence(), closed.Hash()))
+			r.handleMessage(statusChangeMessage(t, 7, closed.Sequence()+1, h.Hash))
+			switch source {
+			case "catch-up":
+				r.handleMessage(statusChangeMessage(t, 7, closed.Sequence()+2, tip))
+				c.armCatchupTowardTarget()
+			case "consensus request":
+				c.recordValidationSeqHash(closed.Sequence()+2, tip)
+				require.NoError(t, f.adaptor.RequestLedger(consensus.LedgerID(tip)))
+			case "replay fallback":
+				c.recovery.fallbackReplayAvailability(closed.Sequence()+1, h.Hash, 7, closed, []uint64{7})
+			}
+			il := c.registry.Find(h.Hash)
+			require.NotNil(t, il)
+			require.True(t, il.TransactionOnly())
+			assert.Zero(t, il.Seq())
+
+			r.handleMessage(reply)
+			assert.Equal(t, h.LedgerIndex, il.Seq())
+			assert.True(t, il.Snapshot().HaveHeader)
+		})
+	}
+}
+
+func TestValidationMovesRearmedPivot(t *testing.T) {
+	f := newRouterFixture(t, withReplaySupport())
+	r, c := f.router, f.router.catchupReplay
+	f.net.selectLedgerPeers = ledgerPeers(7)
+	h, reply := networkLedgerBase(t, 7, f.svc.GetClosedLedgerIndex()+5)
+	r.handleMessage(statusChangeMessageWithParent(t, 7, h.LedgerIndex+60, h.Hash, h.ParentHash, true))
+	c.armCatchupTowardTarget()
+	require.True(t, c.registry.DiscardExpected(c.registry.Find(h.Hash)))
+	c.recordValidationSeqHash(h.LedgerIndex, h.Hash)
+
+	require.True(t, c.recovery.rebootstrapFrozenPivotIfStalled(time.Now()))
+	il := c.registry.Find(h.Hash)
+	require.NotNil(t, il)
+	assert.Equal(t, h.LedgerIndex, il.Seq())
+	assert.Equal(t, h.LedgerIndex, c.replay.pivotSeq)
+	r.handleMessage(reply)
+	assert.True(t, il.Snapshot().HaveHeader)
+}
+
+func TestValidationCancelsReplacementAtAnotherSequence(t *testing.T) {
+	f := newRouterFixture(t)
+	r, c, closed := f.router, f.router.catchupReplay, f.svc.GetClosedLedger()
+	f.net.selectLedgerPeers = ledgerPeers(7)
+	h, reply := networkLedgerBase(t, 7, closed.Sequence()+5)
+	seq := closed.Sequence() + 1
+	r.handleMessage(statusChangeMessage(t, 7, closed.Sequence(), closed.Hash()))
+	r.handleMessage(statusChangeMessageWithParent(t, 7, seq, h.Hash, closed.Hash(), true))
+	r.handleMessage(statusChangeMessageWithParent(t, 7, seq+1, [32]byte{0xA2}, h.Hash, true))
+	c.armCatchupTowardTarget()
+	require.NotNil(t, c.replay.entries[seq])
+	c.recordValidationSeqHash(h.LedgerIndex, h.Hash)
+
+	require.True(t, c.recovery.reserveReplacement(c.replay.generation, seq, h.Hash, 7, time.Now()))
+	il := c.registry.Find(h.Hash)
+	require.NotNil(t, il)
+	assert.False(t, il.TransactionOnly())
+	assert.Equal(t, h.LedgerIndex, il.Seq())
+	assert.False(t, c.replay.phase.isActive())
+	r.handleMessage(reply)
+	assert.True(t, il.Snapshot().HaveHeader)
+}
+
+func TestPeerLinkRefusesHeaderOfAnotherSequence(t *testing.T) {
+	f := newRouterFixture(t)
+	r, c, closed := f.router, f.router.catchupReplay, f.svc.GetClosedLedger()
+	f.net.selectLedgerPeers = ledgerPeers(7)
+	h, reply := networkLedgerBase(t, 7, closed.Sequence()+5, [32]byte{0x71})
+	seq, tip := closed.Sequence()+1, [32]byte{0xA2}
+	r.handleMessage(statusChangeMessage(t, 7, closed.Sequence(), closed.Hash()))
+	r.handleMessage(statusChangeMessage(t, 7, seq, h.Hash))
+	r.handleMessage(statusChangeMessage(t, 7, seq+1, tip))
+	c.armCatchupTowardTarget()
+	r.handleMessage(reply)
+	il := c.registry.Find(h.Hash)
+	require.NotNil(t, il)
+	require.True(t, il.TransactionOnly())
+	require.Equal(t, h.LedgerIndex, il.Seq())
+
+	r.handleMessage(statusChangeMessageWithParent(t, 7, seq, h.Hash, closed.Hash(), true))
+	r.handleMessage(statusChangeMessageWithParent(t, 7, seq+1, tip, h.Hash, true))
+	c.armCatchupTowardTarget()
+	assert.Empty(t, c.replay.entries)
+	assert.Same(t, il, c.registry.Find(h.Hash))
+
+	c.recordAcquiredSeqHash(h.LedgerIndex, h.Hash, h.ParentHash)
+	require.True(t, c.registry.DiscardExpected(il))
+	r.handleMessage(statusChangeMessageWithParent(t, 7, seq, h.Hash, closed.Hash(), true))
+	r.handleMessage(statusChangeMessageWithParent(t, 7, seq+1, tip, h.Hash, true))
+	c.armCatchupTowardTarget()
+	assert.Empty(t, c.replay.entries)
+}
+
+func TestPeerLinkWaitsForRunningConsensusRequest(t *testing.T) {
+	for _, distance := range []uint32{1, 5} {
+		t.Run(fmt.Sprintf("distance=%d", distance), func(t *testing.T) {
+			f := newRouterFixture(t)
+			r, c, closed := f.router, f.router.catchupReplay, f.svc.GetClosedLedger()
+			f.net.selectLedgerPeers = ledgerPeers(7)
+			h, reply := networkLedgerBase(t, 7, closed.Sequence()+distance)
+			require.NoError(t, f.adaptor.RequestLedger(consensus.LedgerID(h.Hash)))
+			il := c.registry.Find(h.Hash)
+			require.NotNil(t, il)
+
+			r.handleMessage(statusChangeMessageWithParent(t, 7, closed.Sequence()+1, h.Hash, closed.Hash(), true))
+			r.handleMessage(statusChangeMessageWithParent(t, 7, closed.Sequence()+2, [32]byte{0xA2}, h.Hash, true))
+			c.armCatchupTowardTarget()
+			require.Same(t, il, c.registry.Find(h.Hash))
+			assert.Zero(t, il.Seq())
+
+			r.handleMessage(reply)
+			assert.Equal(t, h.LedgerIndex, il.Seq())
+			assert.True(t, il.Snapshot().HaveHeader)
+
+			c.armCatchupTowardTarget()
+			assert.Equal(t, distance == 1, c.registry.Find(h.Hash).TransactionOnly())
+		})
+	}
 }
 
 func TestHeldConsensusTargetRequiresEngineAcceptance(t *testing.T) {
