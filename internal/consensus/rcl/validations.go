@@ -1346,12 +1346,7 @@ func (vt *ValidationTracker) currentNodeIDs() []consensus.NodeID {
 	return ids
 }
 
-// flushStale removes stale current validations and their matching trie tips.
-// The engine heartbeat runs this even when finality stalls and ExpireOld stops.
-func (vt *ValidationTracker) flushStale() {
-	vt.mu.Lock()
-	defer vt.mu.Unlock()
-	now := vt.now()
+func (vt *ValidationTracker) expireCurrentLocked(now time.Time) {
 	for nodeID, v := range vt.byNode {
 		if IsCurrent(now, v.SignTime, v.SeenTime) {
 			continue
@@ -1359,6 +1354,15 @@ func (vt *ValidationTracker) flushStale() {
 		delete(vt.byNode, nodeID)
 		vt.removeTrieValidationLocked(nodeID, acquiringKey{seq: v.LedgerSeq, id: v.LedgerID})
 	}
+}
+
+// flushStale removes stale current validations and their matching trie tips.
+// The engine heartbeat runs this even when finality stalls and ExpireOld stops.
+func (vt *ValidationTracker) flushStale() {
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
+	now := vt.now()
+	vt.expireCurrentLocked(now)
 
 	// Age out by-seq evidence and idle enforcer floors — rippled's
 	// beast::expire(bySequence_) sweep. An enforcer idle past the window

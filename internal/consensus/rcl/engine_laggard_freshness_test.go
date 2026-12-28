@@ -88,7 +88,7 @@ func TestLaggardScan(t *testing.T) {
 		{seen, seen}, // 20 seconds old when examined
 		{seen, time.Time{}},
 		{decision.Add(-validationCurrentEarly), decision},
-		{seen, decision},
+		{decision.Add(-validationCurrentEarly + time.Second), decision},
 	} {
 		require.True(t, tracker.Add(&consensus.Validation{
 			NodeID: peers[i], LedgerID: consensus.LedgerID{99}, LedgerSeq: 99,
@@ -99,6 +99,77 @@ func TestLaggardScan(t *testing.T) {
 	lagging, offline := e.countLaggardsAndOfflineLocked(100, peers)
 	require.Equal(t, 2, lagging)
 	require.Equal(t, 3, offline)
+	require.NotNil(t, tracker.latestValidation(peers[1]))
+	require.Nil(t, tracker.latestValidation(peers[3]))
+}
+
+func TestLaggardFutureBoundaries(t *testing.T) {
+	a := newMockAdaptor()
+	a.now = time.Unix(1_800_000_000, 0).UTC()
+	peers := []consensus.NodeID{{2}, {3}, {4}}
+	tracker := NewValidationTracker(3)
+	tracker.SetNow(func() time.Time { return a.now.Add(time.Second) })
+	tracker.setTrusted(peers)
+	for i, peer := range peers {
+		signed := a.now.Add(validationCurrentWall - time.Second)
+		seen := a.now.Add(validationCurrentLocal - time.Second)
+		switch i {
+		case 0:
+			signed = signed.Add(time.Second)
+		case 1:
+			seen = seen.Add(time.Second)
+		}
+		require.True(t, tracker.Add(&consensus.Validation{
+			NodeID: peer, LedgerID: consensus.LedgerID{99}, LedgerSeq: 99,
+			SignTime: signed, SeenTime: seen,
+		}))
+	}
+	e := &Engine{adaptor: a, validationTracker: tracker}
+	lagging, offline := e.countLaggardsAndOfflineLocked(100, peers)
+	require.Equal(t, 1, lagging)
+	require.Equal(t, 2, offline)
+	require.NotNil(t, tracker.latestValidation(peers[2]))
+}
+
+func TestPeerExpiryKeepsLocalLaggard(t *testing.T) {
+	a := newMockAdaptor()
+	a.now = time.Unix(1_800_000_000, 0).UTC()
+	trusted := []consensus.NodeID{a.nodeID, {2}, {3}}
+	tracker := NewValidationTracker(3)
+	tracker.SetNow(a.Now)
+	tracker.setTrusted(trusted)
+	require.True(t, tracker.Add(makeTrustedValidation(a.nodeID, consensus.LedgerID{99}, 99, a.now.Add(-time.Second))))
+	require.True(t, tracker.Add(makeTrustedValidation(trusted[1], consensus.LedgerID{100}, 100, a.now)))
+	require.True(t, tracker.Add(makeTrustedValidation(trusted[2], consensus.LedgerID{99}, 99, a.now.Add(-19_200*time.Millisecond))))
+	e := &Engine{adaptor: a, validationTracker: tracker}
+	lagging, offline := e.countLaggardsAndOfflineLocked(100, trusted)
+	require.Equal(t, 1, lagging)
+	require.Equal(t, 1, offline)
+}
+
+func TestPauseExpiresStaleSuccessorBeforeCheckingConsensus(t *testing.T) {
+	a := newMockAdaptor()
+	a.now = time.Unix(1_800_000_000, 0).UTC()
+	peer := consensus.NodeID{2}
+	tracker := NewValidationTracker(1)
+	tracker.SetNow(a.Now)
+	tracker.setTrusted([]consensus.NodeID{peer})
+	child := consensus.LedgerID{101}
+	require.True(t, tracker.Add(&consensus.Validation{
+		NodeID: peer, LedgerID: child, LedgerSeq: 101, Full: true,
+		SignTime: a.now.Add(-validationCurrentEarly + time.Second), SeenTime: a.now,
+	}))
+	parent := &mockLedger{id: consensus.LedgerID{100}, seq: 100}
+	tracker.flushStale()
+	require.Equal(t, 1, tracker.proposersFinished(parent))
+
+	a.now = a.now.Add(time.Second)
+	e := &Engine{adaptor: a, validationTracker: tracker}
+	lagging, offline := e.countLaggardsAndOfflineLocked(100, []consensus.NodeID{peer})
+	require.Zero(t, lagging)
+	require.Equal(t, 1, offline)
+	require.Zero(t, tracker.proposersFinished(parent))
+	require.Equal(t, 1, tracker.proposersValidated(child))
 }
 
 func TestLaggardAfterKeyRotation(t *testing.T) {

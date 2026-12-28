@@ -4581,6 +4581,7 @@ func TestShouldPause_StaleValidationCountsAsOffline(t *testing.T) {
 	now := adaptor.Now()
 	if engine.validationTracker != nil {
 		engine.validationTracker.setTrusted([]consensus.NodeID{adaptor.nodeID, peerA, peerB})
+		engine.validationTracker.Add(makeTrustedValidation(adaptor.nodeID, engine.prevLedger.ID(), 10, now))
 		// Peer A: fresh validation at our prev (seq=10) → current,
 		// not a laggard with strict-less-than.
 		engine.validationTracker.Add(&consensus.Validation{NodeID: peerA, LedgerID: consensus.LedgerID{0x0a}, LedgerSeq: 10, Full: true, SignTime: now, SeenTime: now})

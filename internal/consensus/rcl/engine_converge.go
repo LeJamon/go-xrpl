@@ -347,7 +347,7 @@ func (e *Engine) canBeCurrentLocked(candidate consensus.Ledger) bool {
 // The pause uses a shorter freshness window than validation admission.
 const validationLaggardFreshness = 20 * time.Second
 
-// countLaggardsAndOfflineLocked partitions trusted validators (except us)
+// countLaggardsAndOfflineLocked partitions all trusted validators
 // by their latest fresh validation: laggards have a fresh validation at
 // seq < prevSeq (haven't advanced past our prev); offline have none or
 // only a stale one. seq >= prevSeq counts as neither. Caller must hold e.mu.
@@ -355,19 +355,14 @@ func (e *Engine) countLaggardsAndOfflineLocked(prevSeq uint32, trusted []consens
 	if e.validationTracker == nil {
 		return 0, 0
 	}
-	self, _ := e.adaptor.GetValidatorKey()
+	vt := e.validationTracker
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
 	// Eligibility uses one snapshot, but freshness can expire during the scan.
-	now := e.adaptor.Now().Truncate(time.Second)
+	vt.expireCurrentLocked(e.adaptor.Now().Truncate(time.Second))
 	for _, k := range trusted {
-		if k == self {
-			continue
-		}
-		v := e.validationTracker.latestValidation(k)
-		if v == nil || !IsCurrent(now, v.SignTime.Truncate(time.Second), v.SeenTime.Truncate(time.Second)) {
-			offline++
-			continue
-		}
-		if e.adaptor.Now().Unix() >= v.SeenTime.Add(validationLaggardFreshness).Unix() {
+		v := vt.byNode[k]
+		if v == nil || e.adaptor.Now().Unix() >= v.SeenTime.Add(validationLaggardFreshness).Unix() {
 			offline++
 			continue
 		}
