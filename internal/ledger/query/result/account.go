@@ -74,6 +74,7 @@ type AccountChannel struct {
 	CancelAfter        uint32 `json:"cancel_after,omitempty"`
 	SourceTag          uint32 `json:"source_tag,omitempty"`
 	DestinationTag     uint32 `json:"destination_tag,omitempty"`
+	HasExpiration      bool   `json:"-"`
 	HasCancelAfter     bool   `json:"-"`
 	HasSourceTag       bool   `json:"-"`
 	HasDestTag         bool   `json:"-"`

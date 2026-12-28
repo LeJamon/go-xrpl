@@ -100,7 +100,7 @@ func (m *AccountChannelsMethod) Handle(ctx *types.RpcContext, params json.RawMes
 		if ch.PublicKeyHex != "" {
 			channel["public_key_hex"] = ch.PublicKeyHex
 		}
-		if ch.Expiration > 0 {
+		if ch.HasExpiration {
 			channel["expiration"] = ch.Expiration
 		}
 		if ch.HasCancelAfter {

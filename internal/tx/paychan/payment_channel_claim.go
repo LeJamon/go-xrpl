@@ -276,7 +276,7 @@ func (p *PaymentChannelClaim) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Reference: rippled PayChan.cpp doApply() lines 466-469
 	closeTime := ctx.Config.ParentCloseTime
 	if isChannelExpired(rules, closeTime, channel.CancelAfter, channel.HasCancelAfter) ||
-		isChannelExpired(rules, closeTime, channel.Expiration, channel.Expiration != 0) {
+		isChannelExpired(rules, closeTime, channel.Expiration, channel.HasExpiration) {
 		return closeChannel(ctx, channelKey, channel)
 	}
 
@@ -394,8 +394,8 @@ func (p *PaymentChannelClaim) Apply(ctx *tx.ApplyContext) ter.Result {
 		// relies on its own no-op-modify drop (ApplyStateTable.cpp:156-157)
 		// when the expiration was already absent; we update only on a real
 		// change for the same net result.
-		if channel.Expiration != 0 {
-			channel.Expiration = 0
+		if channel.HasExpiration {
+			channel.HasExpiration = false
 			channelChanged = true
 		}
 	}
@@ -412,8 +412,9 @@ func (p *PaymentChannelClaim) Apply(ctx *tx.ApplyContext) ter.Result {
 		} else {
 			// Owner closing: set expiration to closeTime + SettleDelay
 			settleExpiration := saturatingAdd(rules, closeTime, channel.SettleDelay)
-			if channel.Expiration == 0 || channel.Expiration > settleExpiration {
+			if !channel.HasExpiration || channel.Expiration > settleExpiration {
 				channel.Expiration = settleExpiration
+				channel.HasExpiration = true
 				channelChanged = true
 			}
 		}
