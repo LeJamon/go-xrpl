@@ -109,42 +109,20 @@ func (e *Engine) shouldPause(roundTime time.Duration) bool {
 	if e.prevLedger == nil {
 		return false
 	}
-	// Early-out: not a validator, no validation history, nothing ahead, or
-	// past the hard timeout. Skipping with no prior validation lets bootstrap
-	// rounds run — pause guards ongoing drift, not startup.
-	if !e.adaptor.IsValidator() {
-		return false
-	}
-	if e.ourLastValidatedSeq == 0 {
+	prevSeq := e.prevLedger.Seq()
+	validatedSeq := e.validatedSeqLocked()
+	trusted, quorum := e.adaptor.GetTrustedValidatorsAndQuorum()
+	totalValidators := len(trusted)
+	// The scan also expires stale support needed by the next consensus check.
+	laggards, offline := e.countLaggardsAndOfflineLocked(prevSeq, trusted)
+	if !e.adaptor.IsValidator() || e.ourLastValidatedSeq == 0 || validatedSeq >= prevSeq ||
+		laggards == 0 || totalValidators == 0 || quorum == 0 {
 		return false
 	}
 	if e.timing.LedgerMaxConsensus > 0 && roundTime > e.timing.LedgerMaxConsensus {
 		return false
 	}
-
-	prevSeq := e.prevLedger.Seq()
-	validatedSeq := e.validatedSeqLocked()
-	if validatedSeq >= prevSeq {
-		return false
-	}
 	ahead := prevSeq - validatedSeq
-	if ahead == 0 {
-		return false
-	}
-
-	trusted, quorum := e.adaptor.GetTrustedValidatorsAndQuorum()
-	totalValidators := len(trusted)
-	if totalValidators == 0 {
-		return false
-	}
-	if quorum == 0 {
-		return false
-	}
-
-	laggards, offline := e.countLaggardsAndOfflineLocked(prevSeq, trusted)
-	if laggards == 0 {
-		return false
-	}
 
 	// Phase-progressive threshold: each ledger we're ahead cycles through 5
 	// phases of increasing strictness — phase 0 pauses on a single laggard,

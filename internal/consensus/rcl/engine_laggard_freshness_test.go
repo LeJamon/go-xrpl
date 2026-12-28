@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/consensus/ledgertrietest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -154,22 +155,33 @@ func TestPauseExpiresStaleSuccessorBeforeCheckingConsensus(t *testing.T) {
 	tracker := NewValidationTracker(1)
 	tracker.SetNow(a.Now)
 	tracker.setTrusted([]consensus.NodeID{peer})
-	child := consensus.LedgerID{101}
+	b := ledgertrietest.NewTestLedgerBuilder()
+	prev, child := b.Build("a"), b.Build("ab")
+	provider := newMapAncestryProvider()
+	provider.add(prev)
+	provider.add(child)
+	tracker.setLedgerAncestryProvider(provider)
 	require.True(t, tracker.Add(&consensus.Validation{
-		NodeID: peer, LedgerID: child, LedgerSeq: 101, Full: true,
+		NodeID: peer, LedgerID: child.ID(), LedgerSeq: child.Seq(), Full: true,
 		SignTime: a.now.Add(-validationCurrentEarly + time.Second), SeenTime: a.now,
 	}))
-	parent := &mockLedger{id: consensus.LedgerID{100}, seq: 100}
+	parent := &mockLedger{id: prev.ID(), seq: prev.Seq()}
+	a.ledgers[parent.ID()] = parent
+	a.validatedLedgerHashOverride = parent.ID()
+	a.setTrusted([]consensus.NodeID{peer})
+	a.quorum = 1
 	tracker.flushStale()
 	require.Equal(t, 1, tracker.proposersFinished(parent))
 
 	a.now = a.now.Add(time.Second)
-	e := &Engine{adaptor: a, validationTracker: tracker}
-	lagging, offline := e.countLaggardsAndOfflineLocked(100, []consensus.NodeID{peer})
+	e := &Engine{adaptor: a, validationTracker: tracker, prevLedger: parent, ourLastValidatedSeq: parent.Seq()}
+	require.False(t, e.shouldPause(time.Second))
+	require.Nil(t, tracker.latestValidation(peer))
+	lagging, offline := e.countLaggardsAndOfflineLocked(parent.Seq(), []consensus.NodeID{peer})
 	require.Zero(t, lagging)
 	require.Equal(t, 1, offline)
 	require.Zero(t, tracker.proposersFinished(parent))
-	require.Equal(t, 1, tracker.proposersValidated(child))
+	require.Equal(t, 1, tracker.proposersValidated(child.ID()))
 }
 
 func TestLaggardAfterKeyRotation(t *testing.T) {
