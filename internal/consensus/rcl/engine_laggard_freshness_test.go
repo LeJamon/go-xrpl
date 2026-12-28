@@ -101,6 +101,30 @@ func TestLaggardScan(t *testing.T) {
 	require.Equal(t, 3, offline)
 }
 
+func TestLaggardAfterKeyRotation(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0).UTC()
+	a := newMockAdaptor()
+	a.now = now
+	rotated, current, silent, outsider := consensus.NodeID{2}, consensus.NodeID{3}, consensus.NodeID{4}, consensus.NodeID{5}
+	trusted := []consensus.NodeID{rotated, current, silent}
+	tracker := NewValidationTracker(3)
+	tracker.SetNow(a.Now)
+	tracker.setTrusted(trusted)
+	old := makeTrustedValidation(rotated, consensus.LedgerID{98}, 98, now.Add(-21*time.Second))
+	old.SigningPubKey = consensus.SigningPubKey{1}
+	require.True(t, tracker.Add(old))
+	fresh := makeTrustedValidation(rotated, consensus.LedgerID{99}, 99, now.Add(-time.Second))
+	fresh.SigningPubKey = consensus.SigningPubKey{2}
+	require.True(t, tracker.Add(fresh))
+	require.True(t, tracker.Add(makeTrustedValidation(current, consensus.LedgerID{100}, 100, now)))
+	require.True(t, tracker.Add(makeTrustedValidation(outsider, consensus.LedgerID{99}, 99, now)))
+
+	e := &Engine{adaptor: a, validationTracker: tracker}
+	lagging, offline := e.countLaggardsAndOfflineLocked(100, trusted)
+	require.Equal(t, 1, lagging)
+	require.Equal(t, 1, offline)
+}
+
 func TestLaggardPeerFreshness(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
