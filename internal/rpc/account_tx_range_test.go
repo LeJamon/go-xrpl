@@ -189,9 +189,6 @@ func testAccountTxAfterLastMajorityEviction(t *testing.T, backed bool) {
 	row := rows[0].(map[string]any)
 	require.EqualValues(t, paymentSeq, row["ledger_index"])
 	require.Equal(t, protocol.UpperHex(blob), row["tx_blob"])
-	if !backed {
-		return
-	}
 
 	method := &handlers.AccountTxMethod{}
 	want := handleSuccess(t, method, ctx, map[string]any{
@@ -203,30 +200,70 @@ func testAccountTxAfterLastMajorityEviction(t *testing.T, backed bool) {
 	}
 	evictLoss := func() {
 		t.Helper()
-		_, err := svc.GetLedgerByHash(paymentHash)
-		require.NoError(t, err)
+		if backed {
+			_, err := svc.GetLedgerByHash(paymentHash)
+			require.NoError(t, err)
+		}
 		_, cached := svc.GetCachedLedgerByHash(loss.Hash())
 		require.False(t, cached)
 	}
-	for _, params := range selectors {
-		evictLoss()
-		require.Equal(t, want, handleSuccess(t, method, ctx, params))
-		reopened, err := svc.GetLedgerByHash(loss.Hash())
-		require.NoError(t, err)
-		require.True(t, reopened.HasResidentOnlyState())
-		require.False(t, svc.HasCompleteLedgerHash(loss.Sequence(), loss.Hash()))
+	if backed {
+		for _, params := range selectors {
+			evictLoss()
+			require.Equal(t, want, handleSuccess(t, method, ctx, params))
+			reopened, err := svc.GetLedgerByHash(loss.Hash())
+			require.NoError(t, err)
+			require.True(t, reopened.HasResidentOnlyState())
+			require.False(t, svc.HasCompleteLedgerHash(loss.Sequence(), loss.Hash()))
+		}
 	}
 
 	vote(true)
 	require.False(t, svc.GetValidatedLedger().HasResidentOnlyState())
 	evictLoss()
-	for _, params := range selectors {
+	requireError := func(params map[string]any, code int) {
+		t.Helper()
 		raw, err := json.Marshal(params)
 		require.NoError(t, err)
 		_, rpcErr := method.Handle(ctx, raw)
 		require.NotNil(t, rpcErr)
-		require.Equal(t, rpcerrors.RpcLGR_NOT_FOUND, rpcErr.Code)
+		require.Equal(t, code, rpcErr.Code)
 	}
+	for _, params := range selectors {
+		requireError(params, rpcerrors.RpcLGR_NOT_FOUND)
+	}
+	advance := func(distance uint32) {
+		t.Helper()
+		last := loss.Sequence() + distance
+		for svc.GetValidatedLedgerIndex() < last {
+			_, err := svc.AcceptLedger(t.Context())
+			require.NoError(t, err)
+		}
+		svc.FlushPersists()
+		require.Eventually(t, func() bool {
+			return svc.GetServerInfo().PublishedLedgerSeq == last
+		}, 5*time.Second, time.Millisecond)
+	}
+	advance(256)
+	requireError(selectors[0], rpcerrors.RpcLGR_NOT_FOUND)
+	require.EqualValues(t, 2, svc.GetServerInfo().ValidatedRangeMin)
+	advance(257)
+	requireError(selectors[1], rpcerrors.RpcLGR_NOT_FOUND)
+	require.EqualValues(t, 2, svc.GetServerInfo().ValidatedRangeMin)
+	requireError(selectors[0], rpcerrors.RpcLGR_NOT_FOUND)
+	out = resultToMapData(t, handleSuccess(t, method, ctx, map[string]any{
+		"account": master.Address, "binary": true,
+	}))
+	require.EqualValues(t, loss.Sequence()+257, out["ledger_index_max"])
+	if !backed {
+		require.EqualValues(t, 2, out["ledger_index_min"])
+		require.Len(t, out["transactions"], 1)
+		return
+	}
+	require.EqualValues(t, loss.Sequence()+1, out["ledger_index_min"])
+	require.Empty(t, out["transactions"])
+	require.Equal(t, "2-4,6-262", svc.GetServerInfo().CompleteLedgers)
+	requireError(map[string]any{"account": master.Address, "ledger_index_min": loss.Sequence()}, rpcerrors.RpcLGR_IDX_MALFORMED)
 }
 
 func newAccountTxHistory(t *testing.T) (*sqlitedb.RepositoryManager, *accountTxMock) {

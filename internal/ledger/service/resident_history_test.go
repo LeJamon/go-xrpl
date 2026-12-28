@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
+	"github.com/LeJamon/go-xrpl/shamap/backend"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 	"github.com/stretchr/testify/require"
 )
@@ -76,6 +79,60 @@ func TestNodeStoreOnlyResidentHistory(t *testing.T) {
 	svc.recordValidatedPersistence(seq, token, false)
 	_, err = svc.GetLedgerBySequence(seq)
 	require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
+}
+
+func TestEvictedHistoryMissRechecksSavedSequence(t *testing.T) {
+	const seq = 513
+	hash := [32]byte{1}
+	db := newTestNodeStore(t, 0)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	repos := newTestRepositories(t, t.Context())
+	require.NoError(t, repos.Ledger().SaveValidatedLedger(t.Context(), relationaldb.LedgerInfo{
+		Sequence: seq, Hash: hash, CloseTime: protocol.FromRippleTime(20), ParentCloseTime: protocol.FromRippleTime(10),
+	}))
+	for _, name := range []string{"cancel", "transient", "pending", "replacement"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			wantErr := svcerr.ErrLedgerNotFound
+			store := &fetchErrorDatabase{Database: db}
+			if name == "transient" {
+				wantErr = errors.New("temporary read failure")
+				store.err = wantErr
+			}
+			var svc *Service
+			var token uint64
+			wantHash := hash
+			read := false
+			hook := ledgerHeaderReadHook{Database: store, afterRead: func() {
+				read = true
+				switch name {
+				case "cancel":
+					cancel()
+					wantErr = context.Canceled
+				case "pending":
+					token = svc.trackValidatedPersistence(seq, hash, false)
+				case "replacement":
+					wantHash = [32]byte{2}
+					svc.recordValidatedPersistence(seq, svc.trackValidatedPersistence(seq, wantHash, false), true)
+				}
+			}}
+			var err error
+			svc, err = New(Config{NodeStore: hook, SHAMapFamily: backend.New(hook), RelationalDB: repos})
+			require.NoError(t, err)
+			svc.validatedLedger = makeStubLedger(t, seq+257, [32]byte{3}, [32]byte{4})
+			svc.recordValidatedPersistence(seq, svc.trackValidatedPersistence(seq, hash, false), true)
+			_, err = svc.GetLedgerBySequenceContext(ctx, seq)
+			require.True(t, read)
+			require.ErrorIs(t, err, wantErr)
+			if name == "pending" {
+				require.Equal(t, token, svc.completeLedgerTokens[seq])
+				svc.recordValidatedPersistence(seq, token, true)
+			}
+			require.Equal(t, wantHash, svc.completeLedgerHashes[seq])
+			require.True(t, svc.historyOnlyLedgers.contains(seq))
+		})
+	}
 }
 
 func TestEvictedAccountTxDuringStatePersistence(t *testing.T) {

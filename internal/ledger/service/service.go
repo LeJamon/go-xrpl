@@ -1793,6 +1793,9 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 			if err != nil || retained != nil {
 				return retained, err
 			}
+			if history == nil && open == nil && hash != ([32]byte{}) && s.nodeStore != nil && s.shamapFamily != nil {
+				return s.lookupEvictedHistory(ctx, tip, seq, hash)
+			}
 		}
 		canonical, known, err := s.canonicalLedgerHashFromTip(ctx, tip, seq)
 		if err != nil {
@@ -1893,6 +1896,40 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 		return nil, err
 	}
 	return loaded, nil
+}
+
+func (s *Service) lookupEvictedHistory(ctx context.Context, tip *ledger.Ledger, seq uint32, hash [32]byte) (*ledger.Ledger, error) {
+	// A direct skip-list lookup is a hash read. Only a failed fallback
+	// through the sequence index clears the ledger from published ranges.
+	direct, known, err := tip.HashOfSeqContext(ctx, seq)
+	if err != nil && !canonicalProofUnavailable(err) {
+		return nil, err
+	}
+	if known {
+		return s.getLedgerByHash(ctx, direct)
+	}
+	s.completeMu.RLock()
+	saved := s.savedHistoryOnlyLocked(seq, hash)
+	s.completeMu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !saved {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	l, err := s.getLedgerByHash(ctx, hash)
+	if !errors.Is(err, svcerr.ErrLedgerNotFound) {
+		return l, err
+	}
+	s.completeMu.Lock()
+	defer s.completeMu.Unlock()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if s.savedHistoryOnlyLocked(seq, hash) {
+		s.removeCoverageLocked(seq)
+	}
+	return nil, err
 }
 
 // AdoptedLedgerBySequence returns a closed ledger from adopted history only,
@@ -2088,10 +2125,9 @@ func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) 
 		// can authorize reuse of a live leaf. Ancestry still decides validation.
 		seq := loaded.Sequence()
 		s.completeMu.RLock()
-		_, pending := s.completeLedgerTokens[seq]
-		saved := s.historyOnlyLedgers.contains(seq) && s.completeLedgerHashes[seq] == hash
+		saved := s.savedHistoryOnlyLocked(seq, hash)
 		s.completeMu.RUnlock()
-		if pending || !saved {
+		if !saved {
 			return nil, svcerr.ErrLedgerNotFound
 		}
 	} else if !storedHeaderMatchesInfo(loaded.Header(), info) {

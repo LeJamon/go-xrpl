@@ -332,6 +332,11 @@ func (s *Service) durableCompleteLocked(seq uint32) bool {
 	return hasHash && !pending && s.completedLedgers != nil && s.completedLedgers.contains(seq)
 }
 
+func (s *Service) savedHistoryOnlyLocked(seq uint32, hash [32]byte) bool {
+	_, pending := s.completeLedgerTokens[seq]
+	return !pending && s.historyOnlyLedgers.contains(seq) && s.completeLedgerHashes[seq] == hash
+}
+
 func (s *Service) ledgerBelowFloor() (seq uint32, hash [32]byte, ok bool) {
 	s.completeMu.RLock()
 	defer s.completeMu.RUnlock()
