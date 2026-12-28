@@ -33,9 +33,15 @@ func (l *observedListener) Accept() (net.Conn, error) {
 
 type observedConn struct {
 	net.Conn
-	stalled atomic.Bool
-	writing chan struct{}
-	release chan struct{}
+	readDeadline atomic.Int64
+	stalled      atomic.Bool
+	writing      chan struct{}
+	release      chan struct{}
+}
+
+func (c *observedConn) SetReadDeadline(deadline time.Time) error {
+	c.readDeadline.Store(deadline.UnixNano())
+	return c.Conn.SetReadDeadline(deadline)
 }
 
 func (c *observedConn) Write(data []byte) (int, error) {
@@ -56,7 +62,7 @@ func (c *observedConn) Close() error {
 	return c.Conn.Close()
 }
 
-func dialObservedWebSocket(t *testing.T, options WebSocketServerOptions) (*WebSocketServer, *observedConn, *websocketConnection) {
+func dialObservedWebSocket(t *testing.T, options WebSocketServerOptions) (*WebSocketServer, *websocket.Conn, *observedConn, *websocketConnection) {
 	t.Helper()
 	ws := NewWebSocketServer(options)
 	server := httptest.NewUnstartedServer(PortMiddleware(&PortContext{SendQueue: 1}, http.HandlerFunc(ws.ServeHTTP)))
@@ -81,11 +87,25 @@ func dialObservedWebSocket(t *testing.T, options WebSocketServerOptions) (*WebSo
 		}
 		return connection != nil
 	}, 5*time.Second, time.Millisecond)
-	return ws, <-listener.accepted, connection
+	return ws, client, <-listener.accepted, connection
+}
+
+func TestWebSocketReadDeadlineOutlivesPingInterval(t *testing.T) {
+	const pingInterval = 5 * time.Minute
+	_, client, conn, _ := dialObservedWebSocket(t, WebSocketServerOptions{Timeout: time.Second, PingInterval: pingInterval})
+	outlivesPing := func() bool {
+		return time.Until(time.Unix(0, conn.readDeadline.Load())) > pingInterval
+	}
+	require.Eventually(t, outlivesPing, 5*time.Second, time.Millisecond)
+
+	initial := conn.readDeadline.Load()
+	require.NoError(t, client.WriteControl(websocket.PongMessage, nil, time.Now().Add(time.Second)))
+	require.Eventually(t, func() bool { return conn.readDeadline.Load() != initial }, 5*time.Second, time.Millisecond)
+	require.True(t, outlivesPing())
 }
 
 func TestSlowWebSocketConsumerDoesNotBlockPublisher(t *testing.T) {
-	ws, conn, connection := dialObservedWebSocket(t, WebSocketServerOptions{Timeout: time.Second})
+	ws, _, conn, connection := dialObservedWebSocket(t, WebSocketServerOptions{Timeout: time.Second})
 	manager := ws.subscriptionManager
 	require.Nil(t, manager.HandleSubscribe(connection.registration, types.SubscriptionRequest{
 		Streams: []types.SubscriptionType{types.SubLedger},

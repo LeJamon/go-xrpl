@@ -12,13 +12,14 @@ func (ws *WebSocketServer) handleConnection(wsConn *websocketConnection) {
 	defer ws.closeConnection(wsConn)
 	defer recoverPanic("handleConnection", wsConn.ID())
 
+	readTimeout := max(90*time.Second, 3*ws.pingInterval)
 	wsConn.conn.SetPongHandler(func(string) error {
-		wsConn.conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+		wsConn.conn.SetReadDeadline(time.Now().Add(readTimeout))
 		return nil
 	})
 
 	for {
-		wsConn.conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+		wsConn.conn.SetReadDeadline(time.Now().Add(readTimeout))
 
 		messageType, reader, err := wsConn.conn.NextReader()
 		if err != nil {
@@ -105,7 +106,7 @@ func (ws *WebSocketServer) writeMessage(wsConn *websocketConnection, message []b
 	if err := wsConn.conn.WriteMessage(websocket.TextMessage, message); err != nil {
 		wsLog().Debug("WebSocket send failed", "err", err)
 		// Close the socket so the read loop unblocks and tears the
-		// connection down now, not at the 90 s read deadline.
+		// connection down now, not at the read deadline.
 		wsConn.closeSocket()
 		return false
 	}

@@ -53,7 +53,7 @@ func (ws *WebSocketServer) detachConnection(wsConn *websocketConnection) {
 
 // closeSocket cancels the connection context and closes the underlying
 // socket. Closing the socket releases its listener-owned connection slot and
-// unblocks a read loop parked in ReadMessage without waiting out the 90 s read
+// unblocks a read loop parked in ReadMessage without waiting out the read
 // deadline. Used by the slow-consumer
 // Disconnect callback and the send-error path; idempotent — closeConnection
 // closes again and gorilla tolerates the double close.
