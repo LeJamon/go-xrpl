@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
@@ -101,7 +100,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 
 	ledgerService := ctx.Services.Ledger()
 	serverInfo := ledgerService.GetServerInfo()
-	ledgerIndexMin, ledgerIndexMax, ledgerErr := resolveAccountTxLedgerSelection(ctx, ledgerSelection, serverInfo.CompleteLedgers)
+	ledgerIndexMin, ledgerIndexMax, ledgerErr := resolveAccountTxLedgerSelection(ctx, ledgerSelection, &serverInfo)
 	if ledgerErr != nil {
 		return nil, ledgerErr
 	}
@@ -109,7 +108,10 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	setLoadMedium(ctx)
 	var result *types.AccountTxResult
 	var err error
-	if delegate == nil {
+	if ledgerIndexMin == 0 && ledgerIndexMax == 0 {
+		// All saves are pending. The storage API treats zero bounds as unbounded.
+		result = &types.AccountTxResult{Account: account, Limit: limit, Validated: true}
+	} else if delegate == nil {
 		result, err = ledgerService.GetAccountTransactions(
 			ctx.Context,
 			account,
@@ -408,15 +410,15 @@ func parseAccountTxLedgerSelection(ctx *types.RpcContext, fields map[string]json
 	}
 }
 
-func resolveAccountTxLedgerSelection(ctx *types.RpcContext, selection accountTxLedgerSelection, completeLedgers string) (int64, int64, *rpcerrors.RpcError) {
-	validatedMin, validatedMax, ok := accountTxValidatedRange(completeLedgers)
-	if !ok {
+func resolveAccountTxLedgerSelection(ctx *types.RpcContext, selection accountTxLedgerSelection, info *types.LedgerServerInfo) (int64, int64, *rpcerrors.RpcError) {
+	if !info.HaveValidatedRange {
 		if ctx.ApiVersion == types.ApiVersion1 {
 			return 0, 0, rpcerrors.NewRpcError(rpcerrors.RpcLGR_IDXS_INVALID, "lgrIdxsInvalid", "lgrIdxsInvalid", "Ledger indexes invalid.")
 		}
 		return 0, 0, rpcerrors.NewRpcError(rpcerrors.RpcNOT_SYNCED, "notSynced", "notSynced", "Not synced to the network.")
 	}
 
+	validatedMin, validatedMax := info.ValidatedRangeMin, info.ValidatedRangeMax
 	if selection.hasRange {
 		if ctx.ApiVersion > 1 &&
 			((selection.max > validatedMax && selection.max != math.MaxUint32) ||
@@ -450,23 +452,6 @@ func resolveAccountTxLedgerSelection(ctx *types.RpcContext, selection accountTxL
 		return 0, 0, rpcerrors.NewRpcError(rpcerrors.RpcLGR_NOT_VALIDATED, "lgrNotValidated", "lgrNotValidated", "Ledger not validated.")
 	}
 	return int64(ledger.Sequence()), int64(ledger.Sequence()), nil
-}
-
-func accountTxValidatedRange(complete string) (uint32, uint32, bool) {
-	parts := strings.Split(complete, ",")
-	if len(parts) == 0 || strings.TrimSpace(parts[0]) == "" {
-		return 0, 0, false
-	}
-	bounds := strings.Split(strings.TrimSpace(parts[len(parts)-1]), "-")
-	minParsed, minErr := strconv.ParseUint(bounds[0], 10, 32)
-	maxParsed := minParsed
-	var maxErr error
-	if len(bounds) > 1 {
-		maxParsed, maxErr = strconv.ParseUint(bounds[len(bounds)-1], 10, 32)
-	}
-	min, max := uint32(minParsed), uint32(maxParsed)
-	minOK, maxOK := minErr == nil, maxErr == nil
-	return min, max, minOK && maxOK && min <= max
 }
 
 func accountTxRangeBound(raw json.RawMessage, negativeDefault uint32) (uint32, *rpcerrors.RpcError) {

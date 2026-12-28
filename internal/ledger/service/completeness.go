@@ -133,6 +133,22 @@ func (c *completeLedgerSet) prevPresent(below uint32) (uint32, bool) {
 	return c.ranges[index-1].end, true
 }
 
+func (c *completeLedgerSet) publishedRange(published uint32) (uint32, uint32, bool) {
+	if published == 0 {
+		return 0, 0, false
+	}
+	if current, ok := c.rangeContaining(published); ok {
+		return current.start, published, true
+	}
+	// A failed save can remove the published tip from the live range.
+	last, ok := c.prevPresent(published)
+	if !ok {
+		return 0, 0, false
+	}
+	current, _ := c.rangeContaining(last)
+	return current.start, last, true
+}
+
 func (c *completeLedgerSet) String() string {
 	if len(c.ranges) == 0 {
 		return "empty"

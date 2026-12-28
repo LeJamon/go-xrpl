@@ -46,10 +46,6 @@ func TestValidatedLedgerRangeExcludesPendingTipUntilPersistenceCompletes(t *test
 	require.Equal(t, uint32(60), min)
 	require.Equal(t, uint32(100), max)
 
-	min, max, ok = svc.validatedLedgerRange()
-	require.True(t, ok)
-	require.Equal(t, uint32(60), min)
-	require.Equal(t, uint32(99), max)
 	info := svc.GetServerInfo()
 	require.True(t, info.HaveValidatedRange)
 	require.Equal(t, uint32(60), info.ValidatedRangeMin)
@@ -60,10 +56,10 @@ func TestValidatedLedgerRangeExcludesPendingTipUntilPersistenceCompletes(t *test
 	require.True(t, ok)
 	require.Equal(t, uint32(60), min)
 	require.Equal(t, uint32(100), max)
-	min, max, ok = svc.validatedLedgerRange()
-	require.True(t, ok)
-	require.Equal(t, uint32(60), min)
-	require.Equal(t, uint32(100), max)
+	info = svc.GetServerInfo()
+	require.True(t, info.HaveValidatedRange)
+	require.Equal(t, uint32(60), info.ValidatedRangeMin)
+	require.Equal(t, uint32(100), info.ValidatedRangeMax)
 }
 
 func TestValidatedLedgerRangeTracksSetValidatedLedgerPersistence(t *testing.T) {

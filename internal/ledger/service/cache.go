@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 )
@@ -409,13 +410,38 @@ func (s *Service) ValidatedPersistFailures() (consecutive, lastFailed uint32) {
 	return s.persistFailures, s.lastFailedPersist
 }
 
-func (s *Service) completeLedgersString() string {
+// A resident-only ledger can be served while its exact validated tree is
+// still held, but must never qualify as a cold recovery base.
+func (s *Service) liveLedgerCoverage() (completeLedgerSet, []uint32) {
+	s.historyComponent.mu.RLock()
 	s.completeMu.RLock()
-	defer s.completeMu.RUnlock()
-	if s.completedLedgers == nil {
-		return "empty"
+	var live completeLedgerSet
+	if s.completedLedgers != nil {
+		live.ranges = slices.Clone(s.completedLedgers.ranges)
 	}
-	return s.completedLedgers.String()
+	resident := make([]uint32, 0, len(s.residentOnlyHistory))
+	for seq := range s.residentOnlyHistory {
+		if seq >= s.completeLedgerFloor && s.hasHistoryWriteLocked(s.ledgerHistory[seq]) {
+			resident = append(resident, seq)
+		}
+	}
+	pending := make([]uint32, 0, len(s.completeLedgerTokens))
+	for seq := range s.completeLedgerTokens {
+		pending = append(pending, seq)
+	}
+	s.completeMu.RUnlock()
+	s.historyComponent.mu.RUnlock()
+
+	slices.Sort(resident)
+	for i := 0; i < len(resident); {
+		start := resident[i]
+		i++
+		for i < len(resident) && resident[i]-resident[i-1] == 1 {
+			i++
+		}
+		live.addRange(start, resident[i-1])
+	}
+	return live, pending
 }
 
 func (s *Service) completeLedgerEvictionStatus(seq uint32) (tracked, durable bool) {
@@ -503,6 +529,14 @@ func (s *historyComponent) putHistoryLocked(l *ledger.Ledger) {
 	}
 	s.ledgerHistory[seq] = l
 	s.ledgerByHash[l.Hash()] = seq
+	if l.HasResidentOnlyState() {
+		if s.residentOnlyHistory == nil {
+			s.residentOnlyHistory = make(map[uint32]struct{})
+		}
+		s.residentOnlyHistory[seq] = struct{}{}
+	} else {
+		delete(s.residentOnlyHistory, seq)
+	}
 }
 
 // deleteHistoryLocked removes seq from ledgerHistory and the by-hash index.
@@ -511,6 +545,7 @@ func (s *historyComponent) deleteHistoryLocked(seq uint32) {
 	if old, ok := s.ledgerHistory[seq]; ok {
 		delete(s.ledgerByHash, old.Hash())
 		delete(s.ledgerHistory, seq)
+		delete(s.residentOnlyHistory, seq)
 	}
 }
 

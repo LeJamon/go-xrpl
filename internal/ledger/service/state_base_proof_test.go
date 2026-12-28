@@ -33,6 +33,7 @@ func TestValidatedStateBaseLastMajorityLoss(t *testing.T) {
 			require.NoError(t, svc.Start())
 			t.Cleanup(svc.Stop)
 			svc.StopStateBaseRecertification()
+			first := svc.GetClosedLedger().Sequence()
 
 			id := amendment.FeatureFixBatchV1_2
 			closeLedger := func(votes int, majority bool) *ledger.Ledger {
@@ -57,6 +58,15 @@ func TestValidatedStateBaseLastMajorityLoss(t *testing.T) {
 				svc.SetValidatedLedgerAt(seq, closed.Hash(), at)
 				svc.FlushPersists()
 				require.Equal(t, closed.Hash(), svc.GetValidatedLedger().Hash())
+				require.Eventually(t, func() bool {
+					info := svc.GetServerInfo()
+					return info.HavePublished && info.PublishedLedgerSeq == seq
+				}, progressTimeout, time.Millisecond)
+				info := svc.GetServerInfo()
+				require.Equal(t, formatRange(first, seq), info.CompleteLedgers)
+				require.True(t, info.HaveValidatedRange)
+				require.Equal(t, first, info.ValidatedRangeMin)
+				require.Equal(t, seq, info.ValidatedRangeMax)
 				failures, _ := svc.ValidatedPersistFailures()
 				require.Zero(t, failures)
 				return closed

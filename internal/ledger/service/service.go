@@ -2086,48 +2086,16 @@ func (s *Service) MaxPersistedLedgerSeq(ctx context.Context) uint32 {
 	return uint32(*seq)
 }
 
-// AvailableLedgerRange returns the complete contiguous range ending at the
-// published ledger, or ok=false before any ledger has been published.
+// AvailableLedgerRange returns the newest live range up to the published ledger.
 func (s *Service) AvailableLedgerRange() (min, max uint32, ok bool) {
 	s.mu.RLock()
-	max = s.publishedLedgerSeq
-	ok = s.havePublished && max != 0
+	published, havePublished := s.publishedLedgerSeq, s.havePublished
 	s.mu.RUnlock()
-	if !ok {
+	if !havePublished {
 		return 0, 0, false
 	}
-
-	min = max
-	s.completeMu.RLock()
-	if s.completedLedgers != nil {
-		if current, found := s.completedLedgers.rangeContaining(max); found && current.start > 0 {
-			min = current.start
-		}
-	}
-	s.completeMu.RUnlock()
-	return min, max, true
-}
-
-// validatedLedgerRange returns the complete range currently safe for indexed
-// transaction lookup. Pending persistence is excluded from the full range
-// used by ledger availability and cleanup.
-func (s *Service) validatedLedgerRange() (min, max uint32, ok bool) {
-	min, max, ok = s.AvailableLedgerRange()
-	if !ok {
-		return 0, 0, false
-	}
-
-	var pending []uint32
-	s.completeMu.RLock()
-	if len(s.completeLedgerTokens) != 0 {
-		pending = make([]uint32, 0, len(s.completeLedgerTokens))
-		for seq := range s.completeLedgerTokens {
-			pending = append(pending, seq)
-		}
-	}
-	s.completeMu.RUnlock()
-	min, max = trimPendingValidatedRange(min, max, pending)
-	return min, max, true
+	live, _ := s.liveLedgerCoverage()
+	return live.publishedRange(published)
 }
 
 func (s *Service) contiguousValidatedRangeLocked() (first, last uint32, ok bool) {
@@ -2347,12 +2315,12 @@ func (s *Service) GetServerInfo() query.ServerInfo {
 	if minimumOnlineFunc != nil {
 		s.AdvanceMinimumOnlineFloor(minimumOnlineFunc())
 	}
-	info.CompleteLedgers = s.completeLedgersString()
+	live, pending := s.liveLedgerCoverage()
+	info.CompleteLedgers = live.String()
 	info.PersistFailures, info.LastFailedPersist = s.ValidatedPersistFailures()
-	if min, max, ok := s.validatedLedgerRange(); ok {
+	if min, max, ok := live.publishedRange(info.PublishedLedgerSeq); info.HavePublished && ok {
 		info.HaveValidatedRange = true
-		info.ValidatedRangeMin = min
-		info.ValidatedRangeMax = max
+		info.ValidatedRangeMin, info.ValidatedRangeMax = trimPendingValidatedRange(min, max, pending)
 	}
 
 	return info

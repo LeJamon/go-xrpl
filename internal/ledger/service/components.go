@@ -60,6 +60,7 @@ type historyComponent struct {
 	// Service.mu first, then mu. History-only queries take only mu.
 	mu                   sync.RWMutex
 	ledgerHistory        map[uint32]*ledger.Ledger
+	residentOnlyHistory  map[uint32]struct{}
 	ledgerByHash         map[[32]byte]uint32
 	persistedLedgers     map[[32]byte]*ledger.Ledger
 	persistedLedgerFIFO  [][32]byte
