@@ -331,11 +331,6 @@ func multiplyByQuality(amount tx.Amount, quality uint64, currency, issuer string
 	return numberContext.ToAmount(prod, prototype, state.RoundToNearest)
 }
 
-// divideByQuality divides an amount by a quality rate, reproducing rippled's
-// divide(amount, rate, asset): muldiv(amount, 10^17, rate) + 5 canonicalized to
-// nearest (ties to even). This is the same core GetRate uses, so the offer's
-// tick-rounded amount and the quality recomputed from it stay consistent.
-// The result type is determined by currency/issuer parameters.
 func divideByQualityWithNumberContext(
 	amount tx.Amount,
 	quality uint64,
@@ -351,6 +346,14 @@ func divideByQualityWithNumberContext(
 	}
 
 	rate := rateAmountFromQuality(quality)
+	if !native && numberContext.MPTokensV2Enabled() && amount.IsMPT() {
+		// Integral MPT quantities can overflow the scaled quotient below.
+		// Divide to nearest before assigning the IOU issue.
+		result := state.DivideNoIssueWithNumberContext(amount, rate, numberContext)
+		result.Currency, result.Issuer = currency, issuer
+		return result
+	}
+
 	numVal, numOff := state.PrepareMulDivOperand(amount)
 	denVal, denOff := state.PrepareMulDivOperand(rate)
 	resultNegative := amount.IsNegative() != rate.IsNegative()
