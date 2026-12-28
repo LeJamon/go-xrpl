@@ -560,7 +560,7 @@ func (e *Engine) validationPreferredForLedgerLocked(ledger consensus.Ledger) (co
 	if seq > ourSeq {
 		return id, true
 	}
-	if e.ancestorFromLedgerLocked(ledger, seq) != id {
+	if hash, ok := e.candidateHashAtSeq(ledger, seq); !ok || hash != id {
 		return id, true
 	}
 	return ourID, true
@@ -579,31 +579,6 @@ func (e *Engine) isCurrentPreferredLCLLocked(ledger consensus.Ledger) bool {
 	}
 	id, ok := e.validationPreferredForLedgerLocked(ledger)
 	return !ok || id == ledger.ID()
-}
-
-// ancestorFromLedgerLocked resolves ledger's chain ID at targetSeq by walking
-// locally-held parents. Caller holds e.mu.
-func (e *Engine) ancestorFromLedgerLocked(ledger consensus.Ledger, targetSeq uint32) consensus.LedgerID {
-	if ledger == nil {
-		return consensus.LedgerID{}
-	}
-	const maxWalk = 256 // rippled's skip-list reach
-	seq := ledger.Seq()
-	if targetSeq > seq || seq-targetSeq > maxWalk {
-		return consensus.LedgerID{}
-	}
-	if targetSeq == seq {
-		return ledger.ID()
-	}
-	cur := ledger.ParentID()
-	for s := seq - 1; s > targetSeq; s-- {
-		l, err := e.adaptor.GetLedger(cur)
-		if err != nil || l == nil {
-			return consensus.LedgerID{}
-		}
-		cur = l.ParentID()
-	}
-	return cur
 }
 
 // resolveTargetLedger returns the locally-held ledger for id (by-hash

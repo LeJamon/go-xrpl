@@ -74,3 +74,49 @@ func TestEngine_PreferredLedgerKnownOnlyAsAncestor(t *testing.T) {
 		})
 	}
 }
+
+func TestEngine_PreferredAncestorReadFromSkipList(t *testing.T) {
+	preferred := consensus.LedgerID{0x98}
+	for _, tt := range []struct {
+		name  string
+		ours  map[uint32]consensus.LedgerID
+		stays bool
+	}{
+		{"our ancestor", map[uint32]consensus.LedgerID{98: preferred}, true},
+		{"another chain", map[uint32]consensus.LedgerID{98: {0x97}}, false},
+		{"unknown ancestor", nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			adaptor, engine := newManualEngine(t, consensus.NodeID{2})
+			ours := &hashOfSeqTestLedger{mockLedger: chainLedger(100, 0x10, 0x99), hashes: tt.ours}
+			adaptor.lastLCL = ours
+			engine.prevLedger = ours
+			require.NoError(t, engine.StartRound(consensus.RoundID{Seq: 101, ParentHash: ours.ID()}, true))
+			require.NoError(t, engine.OnValidation(makeTrustedValidation(consensus.NodeID{2}, preferred, 98, adaptor.Now()), 1))
+
+			engine.TimerEntry()
+
+			require.Equal(t, ours.ID(), engine.prevLedger.ID())
+			if tt.stays {
+				require.Equal(t, consensus.ModeProposing, engine.Mode())
+				require.Empty(t, adaptor.ledgersRequested)
+			} else {
+				require.Equal(t, consensus.ModeWrongLedger, engine.Mode())
+				require.Equal(t, []consensus.LedgerID{preferred}, adaptor.ledgersRequested)
+			}
+		})
+	}
+}
+
+func newManualEngine(t *testing.T, trusted ...consensus.NodeID) (*mockAdaptor, *Engine) {
+	t.Helper()
+	adaptor := newMockAdaptor()
+	adaptor.setTrusted(trusted)
+	adaptor.quorum = len(trusted)
+	config := DefaultConfig()
+	config.ManualTick = true
+	engine := NewEngine(adaptor, config)
+	require.NoError(t, engine.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, engine.Stop()) })
+	return adaptor, engine
+}
