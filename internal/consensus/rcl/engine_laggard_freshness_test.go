@@ -389,6 +389,34 @@ func TestLaggardAfterKeyRotation(t *testing.T) {
 	require.Equal(t, 1, offline)
 }
 
+func TestLaggardExpiryAtMinimumConsensus(t *testing.T) {
+	decision := time.Unix(1_800_000_000, 0).UTC()
+	a := newMockAdaptor()
+	peer := consensus.NodeID{3}
+	a.setTrusted([]consensus.NodeID{a.nodeID, {2}, peer})
+	a.quorum = 3
+	a.now = decision.Add(-5 * time.Second)
+	e := startLaggardRound(t, a, decision)
+	e.roundStartTime = decision.Add(-1950500 * time.Microsecond)
+	seen := decision.Add(-20 * time.Second)
+	require.True(t, e.validationTracker.Add(makeTrustedValidation(peer, a.lastLCL.ParentID(), 99, seen)))
+
+	a.now = decision.Add(-time.Microsecond)
+	require.True(t, e.shouldPause(a.now.Sub(e.roundStartTime)))
+	a.now = decision
+	require.False(t, e.shouldPause(a.now.Sub(e.roundStartTime)))
+	e.TimerEntry()
+	require.Equal(t, consensus.PhaseEstablish, e.Phase())
+	require.Equal(t, 1950*time.Millisecond, e.currentRoundTime)
+	require.Len(t, a.validationsBroadcast, 1)
+
+	a.now = a.now.Add(500 * time.Microsecond)
+	e.TimerEntry()
+	require.Equal(t, consensus.PhaseOpen, e.Phase())
+	require.Equal(t, uint32(101), a.lastLCL.Seq())
+	require.Len(t, a.validationsBroadcast, 2)
+}
+
 func TestLaggardPeerFreshness(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
