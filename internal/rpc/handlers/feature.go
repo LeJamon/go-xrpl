@@ -1,11 +1,12 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/internal/xrpljson"
 	"github.com/LeJamon/go-xrpl/protocol"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -31,15 +32,16 @@ type amendmentVoteController interface {
 }
 
 func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
-	fields, rpcErr := rawJSONFields(params)
-	if rpcErr != nil || fields == nil {
+	if len(params) == 0 {
+		params = json.RawMessage(`{}`)
+	}
+	doc, err := (xrpljson.Reader{StrictSurrogates: true}).Parse(params)
+	fields, isObject := doc.Value.(map[string]any)
+	if err != nil || (!isObject && doc.Value != nil) {
 		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 	}
-	if rpcErr := validateJsonCppIntegerRange(params); rpcErr != nil {
-		return nil, rpcErr
-	}
 	rawFeature, hasFeature := fields["feature"]
-	feature, isString := rawJSONString(rawFeature)
+	feature, isString := rawFeature.(string)
 	if hasFeature && !isString {
 		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 	}
@@ -70,7 +72,7 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 		}, nil
 	}
 
-	id, ok := resolveFeatureID(feature, tbl)
+	id, ok := resolveFeatureID(feature, tbl, enabledSet, majorities)
 	if !ok {
 		return nil, rpcerrors.RpcErrorBadFeature(badFeatureMessage)
 	}
@@ -80,7 +82,7 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 		if !isAdmin {
 			return nil, rpcerrors.RpcErrorNoPermission("feature")
 		}
-		vetoed, isBool := rawJSONBool(raw)
+		vetoed, isBool := raw.(bool)
 		if !isBool {
 			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 		}
@@ -182,33 +184,30 @@ func listedFeatureIDs(enabledSet map[[32]byte]bool, majorities map[[32]byte]uint
 // featureName returns the name rippled's table holds for the amendment: a
 // supported amendment's own name, or the name the vote that added it carried.
 func featureName(id [32]byte, tbl *amendment.Table) string {
-	if f := knownFeature(id); f != nil {
-		return f.Name
-	}
 	if tbl != nil {
-		if name, ok := tbl.EntryName(id); ok {
+		if name, ok := tbl.EntryName(id); ok && name != "" {
 			return name
 		}
+	}
+	if f := knownFeature(id); f != nil {
+		return f.Name
 	}
 	return ""
 }
 
-// resolveFeatureID looks up an amendment by the name rippled's table holds, or
-// by its 64-character hex ID.
-func resolveFeatureID(feature string, tbl *amendment.Table) ([32]byte, bool) {
-	if f := amendment.FeatureByName(feature); f != nil && featureName(f.ID, tbl) == feature {
-		return f.ID, true
+func resolveFeatureID(feature string, tbl *amendment.Table, enabled map[[32]byte]bool, majorities map[[32]byte]uint32) ([32]byte, bool) {
+	// Names, even ones that look like IDs, take precedence over hexadecimal input.
+	var match [32]byte
+	found := false
+	for _, id := range listedFeatureIDs(enabled, majorities, tbl) {
+		if featureName(id, tbl) == feature && (!found || bytes.Compare(id[:], match[:]) < 0) {
+			match, found = id, true
+		}
 	}
-	var id [32]byte
-	if len(feature) != 64 {
-		return id, false
+	if match != ([32]byte{}) {
+		return match, true
 	}
-	idBytes, err := hex.DecodeString(feature)
-	if err != nil {
-		return id, false
-	}
-	copy(id[:], idBytes)
-	return id, true
+	return parseUint256Hex(feature)
 }
 
 // amendmentController returns the live amendment-vote controller if the wired

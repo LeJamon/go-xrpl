@@ -28,6 +28,12 @@ func TestFeatureParameterCase(t *testing.T) {
 			return result.(map[string]any)
 		}
 		all := query(`{}`)
+		require.Equal(t, all, query(`null`))
+		for _, raw := range []string{`1`, `1.1`, `true`, `null`, `{}`, `[]`} {
+			_, err := method.Handle(ctx, json.RawMessage(`{"feature":`+raw+`,"Feature":"DID"}`))
+			require.NotNil(t, err)
+			require.Equal(t, rpcerrors.RpcINVALID_PARAMS, err.Code)
+		}
 		did := featureHex(amendment.FeatureDID)
 		entries := all["features"].(map[string]any)
 		require.Contains(t, entries, did)
@@ -47,8 +53,40 @@ func TestFeatureParameterCase(t *testing.T) {
 		_, err := method.Handle(ctx, json.RawMessage(`{"feature":"did","FEATURE":"DID"}`))
 		require.NotNil(t, err)
 		require.Equal(t, rpcerrors.RpcBAD_FEATURE, err.Code)
+		_, err = method.Handle(ctx, json.RawMessage(`{"feature":"0","Feature":"DID","vetoed":true}`))
+		require.NotNil(t, err)
+		require.Equal(t, rpcerrors.RpcNO_PERMISSION, err.Code)
+		ctx.Role = types.RoleAdmin
+		query(`{"Feature":"DID","vetoed":false}`)
+		query(`{"feature":"DID","Vetoed":false}`)
 		require.Zero(t, controller.persisted)
+		for i, params := range []string{
+			`{"feature":"DID","vetoed":false,"Vetoed":true}`,
+			`{"feature":"DID","Vetoed":false,"vetoed":true}`,
+		} {
+			info := query(params)[did].(map[string]any)
+			require.Equal(t, i == 1, info["vetoed"])
+			require.Equal(t, i+1, controller.persisted)
+		}
 	}
+}
+
+func TestFeatureSelectorBeforeHex(t *testing.T) {
+	ctrl := &voteRecordingController{table: amendment.NewTable()}
+	ctx := &types.RpcContext{
+		Context: t.Context(), Role: types.RoleAdmin,
+		Services: types.NewTestServiceGraph(&types.ServiceContainer{Ledger: ctrl}),
+	}
+	id := amendment.FeatureDID
+	ctrl.table.AddEntry(id, "0")
+	result, rpcErr := (&FeatureMethod{}).Handle(ctx, json.RawMessage(`{"feature":"0","Feature":"AMM","vetoed":false}`))
+	require.Nil(t, rpcErr)
+	info := result.(map[string]any)[featureHex(id)].(map[string]any)
+	require.Equal(t, "0", info["name"])
+	require.True(t, ctrl.table.IsUpVoted(id))
+	require.Equal(t, 1, ctrl.persisted)
+	_, ok := ctrl.table.EntryName([32]byte{})
+	require.False(t, ok)
 }
 
 func TestBuildFeatureInfo_TableVetoOverride(t *testing.T) {
