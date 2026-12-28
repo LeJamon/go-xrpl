@@ -2130,32 +2130,6 @@ func (s *Service) validatedLedgerRange() (min, max uint32, ok bool) {
 	return min, max, true
 }
 
-func (s *Service) contiguousValidatedRangeLocked() (first, last uint32, ok bool) {
-	s.historyComponent.mu.RLock()
-	defer s.historyComponent.mu.RUnlock()
-	if s.validatedLedger == nil {
-		return 0, 0, false
-	}
-
-	last = s.validatedLedger.Sequence()
-	tip, found := s.ledgerHistory[last]
-	if !found || tip.Hash() != s.validatedLedger.Hash() {
-		return 0, 0, false
-	}
-
-	first = last
-	current := tip
-	for first > 0 {
-		previous, found := s.ledgerHistory[first-1]
-		if !found || current.ParentHash() != previous.Hash() {
-			break
-		}
-		first--
-		current = previous
-	}
-	return first, last, true
-}
-
 func earliestFetch(closed, depth uint32) uint32 {
 	if depth == 0 || closed <= depth {
 		return 0
@@ -2173,30 +2147,19 @@ func (s *Service) EarliestFetch() uint32 {
 	return earliestFetch(s.closedLedger.Sequence(), s.config.FetchDepth)
 }
 
-// AdvertisableLedgerRange returns the parent-consistent retained range ending
-// at the validated ledger, clamped to the configured and online-delete floors.
+// AdvertisableLedgerRange returns the available range, clamped to the
+// configured and online-delete floors.
 func (s *Service) AdvertisableLedgerRange() (first, last uint32, ok bool) {
-	s.mu.RLock()
-	first, last, ok = s.contiguousValidatedRangeLocked()
-	var closed uint32
-	if s.closedLedger != nil {
-		closed = s.closedLedger.Sequence()
-	}
-	depth := s.config.FetchDepth
-	minimumOnlineFunc := s.minimumOnlineFunc
-	s.mu.RUnlock()
+	first, last, ok = s.AvailableLedgerRange()
 	if !ok {
 		return 0, 0, false
 	}
-
-	floor := earliestFetch(closed, depth)
+	first = max(first, s.EarliestFetch())
+	s.mu.RLock()
+	minimumOnlineFunc := s.minimumOnlineFunc
+	s.mu.RUnlock()
 	if minimumOnlineFunc != nil {
-		if minimumOnline := minimumOnlineFunc(); minimumOnline > floor {
-			floor = minimumOnline
-		}
-	}
-	if floor > first {
-		first = floor
+		first = max(first, minimumOnlineFunc())
 	}
 	if first > last {
 		return 0, 0, false
