@@ -226,6 +226,118 @@ func computeFreezeFlags(
 	return uFlags
 }
 
+func (t *TrustSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {
+	accountID, err := state.DecodeAccountID(t.Account)
+	if err != nil {
+		return ter.TemBAD_SRC_ACCOUNT
+	}
+	account, err := tx.ReadAccountRoot(view, accountID)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if account == nil {
+		return ter.TerNO_ACCOUNT
+	}
+
+	flags := t.GetFlags()
+	if flags&TrustSetFlagSetfAuth != 0 && account.Flags&state.LsfRequireAuth == 0 {
+		return ter.TefNO_AUTH_REQUIRED
+	}
+
+	limit := t.GetLimitAmount()
+	issuerID, err := state.DecodeAccountID(limit.Issuer)
+	if err != nil {
+		return ter.TemBAD_ISSUER
+	}
+	if accountID == issuerID {
+		return ter.TemDST_IS_SRC
+	}
+
+	issuer, err := tx.ReadAccountRoot(view, issuerID)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	rules := config.RequireRules()
+	if issuer == nil && (rules.Enabled(amendment.FeatureAMM) || rules.Enabled(amendment.FeatureSingleAssetVault)) {
+		return ter.TecNO_DST
+	}
+	if issuer != nil && (issuer.Flags&state.LsfDisallowIncomingTrustline != 0 || issuer.IsPseudoAccount()) {
+		exists, err := view.Exists(keylet.Line(accountID, issuerID, limit.Currency))
+		if err != nil {
+			return ter.TefINTERNAL
+		}
+		if !exists && issuer.Flags&state.LsfDisallowIncomingTrustline != 0 {
+			return ter.TecNO_PERMISSION
+		}
+		if issuer.IsPseudoAccount() {
+			if result := checkPseudoIssuer(view, issuer, limit.Currency, exists); result != ter.TesSUCCESS {
+				return result
+			}
+		}
+	}
+
+	if !rules.DeepFreezeEnabled() {
+		return ter.TesSUCCESS
+	}
+	noFreeze := account.Flags&state.LsfNoFreeze != 0
+	setFreeze := flags&TrustSetFlagSetFreeze != 0
+	clearFreeze := flags&TrustSetFlagClearFreeze != 0
+	setDeepFreeze := flags&TrustSetFlagSetDeepFreeze != 0
+	clearDeepFreeze := flags&TrustSetFlagClearDeepFreeze != 0
+	if (setFreeze || setDeepFreeze) && (noFreeze || clearFreeze || clearDeepFreeze) {
+		return ter.TecNO_PERMISSION
+	}
+
+	line, err := tx.ReadRippleState(view, accountID, issuerID, limit.Currency)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	var currentFlags uint32
+	if line != nil {
+		currentFlags = line.Flags
+	}
+	high := state.CompareAccountIDs(accountID, issuerID) > 0
+	resultFlags := computeFreezeFlags(currentFlags, high, noFreeze, setFreeze, clearFreeze, setDeepFreeze, clearDeepFreeze)
+	freeze, deep := state.LsfLowFreeze, state.LsfLowDeepFreeze
+	if high {
+		freeze, deep = state.LsfHighFreeze, state.LsfHighDeepFreeze
+	}
+	if resultFlags&deep != 0 && resultFlags&freeze == 0 {
+		return ter.TecNO_PERMISSION
+	}
+	return ter.TesSUCCESS
+}
+
+func checkPseudoIssuer(view tx.ReadOnlyLedgerView, issuer *state.AccountRoot, currency string, exists bool) ter.Result {
+	switch {
+	case issuer.HasAMMID():
+		if exists {
+			return ter.TesSUCCESS
+		}
+		data, err := view.Read(keylet.AMMByID(issuer.AMMID))
+		if err != nil || data == nil {
+			return ter.TecINTERNAL
+		}
+		pool, err := amm.ParseAMMData(data)
+		if err != nil {
+			return ter.TecINTERNAL
+		}
+		if amm.IsAMMEmpty(pool) {
+			return ter.TecAMM_EMPTY
+		}
+		if keylet.CurrencyBytes(pool.LPTokenBalance.Currency) != keylet.CurrencyBytes(currency) {
+			return ter.TecNO_PERMISSION
+		}
+	case issuer.HasVaultID() || issuer.HasLoanBrokerID():
+		if !exists {
+			return ter.TecNO_PERMISSION
+		}
+	default:
+		return ter.TecPSEUDO_ACCOUNT
+	}
+	return ter.TesSUCCESS
+}
+
 // Apply applies a TrustSet transaction to the ledger state.
 // Reference: rippled SetTrust.cpp doApply
 func (t *TrustSet) Apply(ctx *tx.ApplyContext) ter.Result {
@@ -250,11 +362,7 @@ func (t *TrustSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 	issuerKey := keylet.Account(issuerAccountID)
 
-	// Parse transaction flags up front — tfSetfAuth gates the first preclaim check.
-	txFlags := uint32(0)
-	if t.Flags != nil {
-		txFlags = *t.Flags
-	}
+	txFlags := t.GetFlags()
 	bSetAuth := (txFlags & TrustSetFlagSetfAuth) != 0
 	bSetNoRipple := (txFlags & TrustSetFlagSetNoRipple) != 0
 	bClearNoRipple := (txFlags & TrustSetFlagClearNoRipple) != 0
@@ -262,39 +370,6 @@ func (t *TrustSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	bClearFreeze := (txFlags & TrustSetFlagClearFreeze) != 0
 	bSetDeepFreeze := (txFlags & TrustSetFlagSetDeepFreeze) != 0
 	bClearDeepFreeze := (txFlags & TrustSetFlagClearDeepFreeze) != 0
-
-	// tefNO_AUTH_REQUIRED — tfSetfAuth requires the sender to have lsfRequireAuth.
-	// rippled SetTrust::preclaim evaluates this right after loading the sender
-	// account, before the self-issuer and destination-existence checks.
-	if bSetAuth && (ctx.Account.Flags&state.LsfRequireAuth) == 0 {
-		return ter.TefNO_AUTH_REQUIRED
-	}
-
-	// Get or create the trust line.
-	trustLineKey := keylet.Line(accountID, issuerAccountID, limitAmount.Currency)
-	trustLineExists, err := ctx.View.Exists(trustLineKey)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-
-	// temDST_IS_SRC — a trust line to self is always rejected. rippled
-	// SetTrust::preclaim orders this after the tfSetfAuth check and before the
-	// destination read.
-	if accountID == issuerAccountID {
-		return ter.TemDST_IS_SRC
-	}
-
-	// Without AMM or SingleAssetVault a missing destination is only rejected
-	// after the deep-freeze invariants, so issuerAccount stays nil until then.
-	var issuerAccount *state.AccountRoot
-	issuerData, err := ctx.View.Read(issuerKey)
-	if err != nil || issuerData == nil {
-		if ctx.Rules().Enabled(amendment.FeatureAMM) || ctx.Rules().Enabled(amendment.FeatureSingleAssetVault) {
-			return ter.TecNO_DST
-		}
-	} else if issuerAccount, err = state.ParseAccountRoot(issuerData); err != nil {
-		return ter.TefINTERNAL
-	}
 
 	usesReserveSponsor, result := ctx.UsesReserveSponsorFor(ctx.AccountID, ctx.Account)
 	if result != ter.TesSUCCESS {
@@ -311,108 +386,19 @@ func (t *TrustSet) Apply(ctx *tx.ApplyContext) ter.Result {
 
 	// Determine low/high accounts (for consistent trust line ordering)
 	bHigh := state.CompareAccountIDs(accountID, issuerAccountID) > 0
-
-	// If the destination has opted to disallow incoming trustlines, honour that flag.
-	if issuerAccount != nil && issuerAccount.Flags&state.LsfDisallowIncomingTrustline != 0 && !trustLineExists {
-		return ter.TecNO_PERMISSION
-	}
-
-	// In general, trust lines to pseudo-accounts (AMM) are not permitted
-	// unless the trust line already exists or it's an LP token trust line
-	// for a non-empty AMM.
-	// Reference: rippled SetTrust.cpp lines 273-309
-	if issuerAccount != nil && issuerAccount.IsPseudoAccount() {
-		if issuerAccount.HasAMMID() {
-			if trustLineExists {
-				// Allow modification of existing trust lines to AMM accounts.
-			} else {
-				// Read the AMM SLE to check LP token balance and currency.
-				ammKey := keylet.AMMByID(issuerAccount.AMMID)
-				ammRawData, err := ctx.View.Read(ammKey)
-				if err != nil || ammRawData == nil {
-					return ter.TecINTERNAL
-				}
-				ammData, err := amm.ParseAMMData(ammRawData)
-				if err != nil {
-					return ter.TecINTERNAL
-				}
-				if amm.IsAMMEmpty(ammData) {
-					return ter.TecAMM_EMPTY
-				}
-				// Compute LP token currency from the AMM's asset pair
-				lptCurrency := amm.GenerateAMMLPTCurrencyForAssets(ammData.Asset, ammData.Asset2)
-				if lptCurrency != limitAmount.Currency {
-					return ter.TecNO_PERMISSION
-				}
-				// LP token trust line to non-empty AMM — allow creation
-			}
-		} else if issuerAccount.HasVaultID() || issuerAccount.HasLoanBrokerID() {
-			if !trustLineExists {
-				return ter.TecNO_PERMISSION
-			}
-		} else {
-			return ter.TecPSEUDO_ACCOUNT
-		}
-	}
-
 	bNoFreeze := (ctx.Account.Flags & state.LsfNoFreeze) != 0
 
-	// Deep freeze preclaim invariants. The amendment-disabled flag rejection is a
-	// preflight check; only these ledger-state invariants remain.
-	// Reference: rippled SetTrust.cpp preclaim() freeze/deep-freeze checks.
-	if ctx.Rules().DeepFreezeEnabled() {
-		// Check #1: Cannot freeze if account has lsfNoFreeze set.
-		// Reference: rippled preclaim() lines 318-322
-		if bNoFreeze && (bSetFreeze || bSetDeepFreeze) {
-			return ter.TecNO_PERMISSION
-		}
-
-		// Check #2: Cannot set and clear freeze in same transaction.
-		// Reference: rippled preclaim() lines 326-332
-		if (bSetFreeze || bSetDeepFreeze) && (bClearFreeze || bClearDeepFreeze) {
-			return ter.TecNO_PERMISSION
-		}
-
-		// Check #3: Compute what the trust line flags WOULD be after applying,
-		// and reject if deep frozen without being frozen.
-		// Reference: rippled preclaim() lines 334-360
-		var currentFlags uint32
-		if trustLineExists {
-			trustLineData, readErr := ctx.View.Read(trustLineKey)
-			if readErr != nil {
-				return ter.TefINTERNAL
-			}
-			if trustLineData != nil {
-				rs, parseErr := state.ParseRippleState(trustLineData)
-				if parseErr != nil {
-					return ter.TefINTERNAL
-				}
-				currentFlags = rs.Flags
-			}
-		}
-
-		resultFlags := computeFreezeFlags(
-			currentFlags, bHigh, bNoFreeze,
-			bSetFreeze, bClearFreeze,
-			bSetDeepFreeze, bClearDeepFreeze,
-		)
-
-		var frozen, deepFrozen bool
-		if bHigh {
-			frozen = resultFlags&state.LsfHighFreeze != 0
-			deepFrozen = resultFlags&state.LsfHighDeepFreeze != 0
-		} else {
-			frozen = resultFlags&state.LsfLowFreeze != 0
-			deepFrozen = resultFlags&state.LsfLowDeepFreeze != 0
-		}
-
-		if deepFrozen && !frozen {
-			return ter.TecNO_PERMISSION
-		}
+	issuerAccount, err := tx.ReadAccountRoot(ctx.View, issuerAccountID)
+	if err != nil {
+		return ter.TefINTERNAL
 	}
-
 	if issuerAccount == nil {
 		return ter.TecNO_DST
+	}
+	trustLineKey := keylet.Line(accountID, issuerAccountID, limitAmount.Currency)
+	trustLineExists, err := ctx.View.Exists(trustLineKey)
+	if err != nil {
+		return ter.TefINTERNAL
 	}
 
 	// Parse quality values from transaction
