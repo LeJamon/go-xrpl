@@ -1786,15 +1786,15 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 		if seq == tip.Sequence() {
 			return tip, nil
 		}
-		if !complete {
-			retained, err := s.tryRestoreRetainedLedger(ctx, tip, seq)
-			if err != nil || retained != nil {
-				return retained, err
-			}
-		}
 		canonical, known, err := s.canonicalLedgerHashFromTip(ctx, tip, seq)
 		if err != nil {
 			return nil, err
+		}
+		if known && !complete {
+			retained, err := s.tryRestoreRetainedLedger(ctx, seq, canonical)
+			if err != nil || retained != nil {
+				return retained, err
+			}
 		}
 		switch {
 		case known && history != nil && history.Hash() == canonical:

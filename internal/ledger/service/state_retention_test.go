@@ -161,6 +161,85 @@ func TestStateRetentionKeepsOnlyReadableLedgerBelowFloor(t *testing.T) {
 	}
 }
 
+type retainedWalkDatabase struct {
+	*nodestore.RotatingKVDatabase
+	root   nodestore.Hash256
+	walks  int
+	onWalk func()
+}
+
+func (d *retainedWalkDatabase) FetchDataUncached(ctx context.Context, hash nodestore.Hash256) ([]byte, error) {
+	if hash == d.root {
+		d.walks++
+		if d.walks == 1 {
+			d.onWalk()
+		}
+	}
+	return d.RotatingKVDatabase.FetchDataUncached(ctx, hash)
+}
+
+func TestRetainedLedgerIsRestoredByOneWalk(t *testing.T) {
+	const tip, floor = 6, 5
+	for _, tc := range []struct {
+		name       string
+		duringWalk func(t *testing.T, svc *Service, want [32]byte)
+	}{
+		{name: "ledgers validated during the walk", duringWalk: func(t *testing.T, svc *Service, _ [32]byte) {
+			for range 2 {
+				_, err := svc.AcceptLedger(t.Context())
+				require.NoError(t, err)
+			}
+		}},
+		{name: "read during the walk", duringWalk: func(t *testing.T, svc *Service, want [32]byte) {
+			got, err := svc.GetLedgerBySequence(floor - 1)
+			require.NoError(t, err)
+			require.Equal(t, want, got.Hash())
+			require.True(t, got.IsValidated())
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, rotating, _ := newRetentionTestService(t)
+			db := &retainedWalkDatabase{RotatingKVDatabase: rotating}
+			cfg := DefaultConfig()
+			cfg.NodeStore = db
+			cfg.SHAMapFamily = shamapbackend.New(db)
+			cfg.RelationalDB = newTestRepositories(t, t.Context())
+			cfg.FastLoad = true
+			writer, err := New(cfg)
+			require.NoError(t, err)
+			require.NoError(t, writer.Start())
+			for writer.GetValidatedLedgerIndex() < tip {
+				_, err := writer.AcceptLedger(t.Context())
+				require.NoError(t, err)
+			}
+			want, err := writer.GetLedgerBySequence(floor - 1)
+			require.NoError(t, err)
+			writer.Stop()
+			committed, err := rotating.RotateGeneration(t.Context(), tip, floor)
+			require.NoError(t, err)
+			require.True(t, committed)
+
+			svc, err := New(cfg)
+			require.NoError(t, err)
+			require.NoError(t, svc.Start())
+			t.Cleanup(svc.Stop)
+			svc.AdvanceMinimumOnlineFloor(floor)
+			require.False(t, svc.HasCompleteLedger(floor-1))
+			db.root = nodestore.Hash256(want.Header().AccountHash)
+			db.onWalk = func() { tc.duringWalk(t, svc, want.Hash()) }
+
+			for range 3 {
+				got, err := svc.GetLedgerBySequence(floor - 1)
+				require.NoError(t, err)
+				require.Equal(t, want.Hash(), got.Hash())
+				require.True(t, got.IsValidated())
+			}
+			require.True(t, svc.HasCompleteLedgerHash(floor-1, want.Hash()))
+			require.Equal(t, 1, db.walks)
+		})
+	}
+}
+
 func TestStateRetentionReconcilesOpenIngressAtAdmission(t *testing.T) {
 	for _, size := range []int{1, 8192} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
