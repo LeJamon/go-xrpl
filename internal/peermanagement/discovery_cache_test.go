@@ -94,6 +94,21 @@ func TestBootCacheRecordsClosedListeningPort(t *testing.T) {
 	assert.Equal(t, map[string]int{address: -1}, bootCacheValences(o.discovery))
 }
 
+func TestAnnouncedEndpointsReachBootCache(t *testing.T) {
+	const near, far, connected, private = "65.0.0.6:51235", "65.0.0.7:51235", "65.0.0.8:51235", "10.0.0.9:51235"
+	now := time.Unix(10_000, 0)
+	o := newHandoutOverlay(t, &now, WithDataDir(t.TempDir()), WithVerifyEndpoints(false))
+	o.discovery.MarkConnected(connected, 2)
+	from := addHandoutPeer(t, o, 1, "203.0.113.2")
+	announceEndpoints(t, o, from,
+		message.Endpointv2{Endpoint: near, Hops: 1},
+		message.Endpointv2{Endpoint: far, Hops: maxGossipHops},
+		message.Endpointv2{Endpoint: connected, Hops: 1},
+		message.Endpointv2{Endpoint: private, Hops: 1},
+	)
+	assert.Equal(t, map[string]int{near: 0, far: 0, connected: 1}, bootCacheValences(o.discovery))
+}
+
 func TestBootCacheKeepsRanksAcrossRestart(t *testing.T) {
 	dir := t.TempDir()
 	first := newBootCacheTestDiscovery(t, dir, time.Now)

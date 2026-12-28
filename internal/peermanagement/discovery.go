@@ -375,6 +375,9 @@ func (d *Discovery) addAnnounced(address string, hops uint32, source PeerID) {
 	if hops <= maxGossipHops {
 		d.live.insert(address, hops, d.now())
 	}
+	if endpoint, err := ParseEndpoint(address); err == nil {
+		d.bootCache.Insert(endpointKey(endpoint), endpoint.Port)
+	}
 	d.AddPeer(address, hops, source)
 }
 
