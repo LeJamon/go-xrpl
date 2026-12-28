@@ -1,6 +1,7 @@
 package rcl
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -132,6 +133,67 @@ func TestLaggardFutureBoundaries(t *testing.T) {
 	require.NotNil(t, tracker.latestValidation(peers[2]))
 }
 
+type laggardValidator struct {
+	*mockAdaptor
+	configured bool
+	validated  uint32
+}
+
+func (a *laggardValidator) HasValidatorKeys() bool          { return a.configured }
+func (a *laggardValidator) GetValidatedLedgerIndex() uint32 { return a.validated }
+
+func TestLaggardPauseCountsLocalValidator(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		total, quorum     int
+		validated         uint32
+		self, peer        uint32
+		age, elapsed      time.Duration
+		configured, pause bool
+	}{
+		{"local only", 11, 9, 97, 99, 100, 0, 0, true, false},
+		{"local and peer", 11, 9, 97, 99, 99, 0, 0, true, true},
+		{"local silent", 5, 4, 99, 0, 99, 0, 0, true, true},
+		{"unavailable quorum", 5, math.MaxInt, 99, 99, 100, 0, 0, true, false},
+		{"boundary", 14, 12, 97, 100, 99, 19200 * time.Millisecond, 0, true, false},
+		{"before boundary", 14, 12, 97, 100, 99, 19 * time.Second, 0, true, true},
+		{"timeout fraction", 5, 4, 99, 99, 99, 0, 15000500 * time.Microsecond, true, true},
+		{"past timeout", 5, 4, 99, 99, 99, 0, 15001 * time.Millisecond, true, false},
+		{"no validated ledger", 5, 4, 0, 99, 99, 0, 0, true, false},
+		{"observer", 5, 4, 99, 0, 99, 0, 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &laggardValidator{mockAdaptor: newMockAdaptor(), configured: tc.configured, validated: tc.validated}
+			a.now = time.Unix(1_800_000_000, 0).UTC()
+			a.validator, a.quorum = false, tc.quorum
+			for i := 1; i <= tc.total; i++ {
+				a.trusted[consensus.NodeID{byte(i)}] = true
+			}
+			e := NewEngine(a, DefaultConfig())
+			e.prevLedger = a.lastLCL
+			e.validationTracker = NewValidationTracker(tc.quorum)
+			e.validationTracker.SetNow(a.Now)
+			e.validationTracker.setTrusted(a.GetTrustedValidators())
+			for i := 1; i <= tc.total; i++ {
+				seq, seen := uint32(100), a.now
+				switch i {
+				case 1:
+					seq = tc.self
+				case 2:
+					seq, seen = tc.peer, seen.Add(-tc.age)
+				}
+				if seq == 0 {
+					continue
+				}
+				v := makeTrustedValidation(consensus.NodeID{byte(i)}, consensus.LedgerID{byte(seq)}, seq, seen)
+				v.Full = false
+				require.True(t, e.validationTracker.Add(v))
+			}
+			require.Equal(t, tc.pause, e.shouldPause(tc.elapsed))
+		})
+	}
+}
+
 func TestPeerExpiryKeepsLocalLaggard(t *testing.T) {
 	a := newMockAdaptor()
 	a.now = time.Unix(1_800_000_000, 0).UTC()
@@ -179,7 +241,8 @@ func checkSuccessorExpiry(t *testing.T, beforePause bool) {
 	tracker.flushStale()
 	require.Equal(t, 1, tracker.proposersFinished(parent))
 
-	e := &Engine{adaptor: a, validationTracker: tracker, prevLedger: parent, ourLastValidatedSeq: parent.Seq()}
+	e := NewEngine(a, DefaultConfig())
+	e.validationTracker, e.prevLedger = tracker, parent
 	if beforePause {
 		a.now = a.now.Add(time.Second)
 	}
@@ -190,8 +253,6 @@ func checkSuccessorExpiry(t *testing.T, beforePause bool) {
 		require.NotNil(t, tracker.latestValidation(peer))
 		a.now = a.now.Add(time.Second)
 	}
-	e.timing = consensus.DefaultTiming()
-	e.thresholds = consensus.DefaultThresholds()
 	state, finished := e.checkConsensusState(3*time.Second, 1, 1)
 	require.Equal(t, consensusStateYes, state)
 	require.Zero(t, finished)

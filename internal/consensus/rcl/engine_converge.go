@@ -115,47 +115,55 @@ func (e *Engine) shouldPause(roundTime time.Duration) bool {
 	totalValidators := len(trusted)
 	// The scan also expires stale support needed by the next consensus check.
 	laggards, offline := e.countLaggardsAndOfflineLocked(prevSeq, trusted)
-	if !e.adaptor.IsValidator() || e.ourLastValidatedSeq == 0 || validatedSeq >= prevSeq ||
-		laggards == 0 || totalValidators == 0 || quorum == 0 {
+	if !e.validatorConfigured() || validatedSeq == 0 || validatedSeq >= prevSeq ||
+		laggards == 0 || totalValidators == 0 {
 		return false
 	}
-	if e.timing.LedgerMaxConsensus > 0 && roundTime > e.timing.LedgerMaxConsensus {
+	if e.timing.LedgerMaxConsensus > 0 && roundTime.Truncate(time.Millisecond) > e.timing.LedgerMaxConsensus {
 		return false
 	}
 	ahead := prevSeq - validatedSeq
 
-	// Phase-progressive threshold: each ledger we're ahead cycles through 5
-	// phases of increasing strictness — phase 0 pauses on a single laggard,
-	// maxPausePhase pauses unconditionally.
+	// Each ledger ahead advances the threshold from quorum to unanimity.
 	const maxPausePhase = 4
 	phase := int(ahead-1) % (maxPausePhase + 1)
 
 	switch phase {
 	case 0:
-		// Pause when laggards+offline exceed quorum slack.
-		if laggards+offline > totalValidators-quorum {
+		// An unavailable quorum exceeds the trusted count, so its unsigned slack wraps.
+		if quorum <= totalValidators && laggards+offline > totalValidators-quorum {
 			return logPauseLocked(e, ahead, laggards, offline, totalValidators, quorum, phase)
 		}
 	case maxPausePhase:
 		// No tolerance — strictest phase.
 		return logPauseLocked(e, ahead, laggards, offline, totalValidators, quorum, phase)
 	default:
-		// Intermediate: require the non-laggard ratio to clear quorum + a
-		// linear share of slack.
-		nonLaggards := float64(totalValidators - laggards - offline)
-		quorumRatio := float64(quorum) / float64(totalValidators)
+		// Round the product separately to preserve the single-precision pause threshold.
+		total := float32(totalValidators)
+		nonLaggards := float32(totalValidators - laggards - offline)
+		quorumRatio := float32(quorum) / total
 		allowedDissent := 1.0 - quorumRatio
-		phaseFactor := float64(phase) / float64(maxPausePhase)
-		if nonLaggards/float64(totalValidators) < quorumRatio+(allowedDissent*phaseFactor) {
+		phaseFactor := float32(phase) / maxPausePhase
+		threshold := quorumRatio + float32(allowedDissent*phaseFactor)
+		if nonLaggards/total < threshold {
 			return logPauseLocked(e, ahead, laggards, offline, totalValidators, quorum, phase)
 		}
 	}
 	return false
 }
 
-// validatedSeqLocked returns the most-recently fully-validated seq (0 if
-// none), from the adaptor's validated hash+ledger. Caller must hold e.mu.
+func (e *Engine) validatorConfigured() bool {
+	if source, ok := e.adaptor.(interface{ HasValidatorKeys() bool }); ok {
+		return source.HasValidatorKeys()
+	}
+	return e.adaptor.IsValidator()
+}
+
+// The installed validated ledger can outlive its entry in the history cache.
 func (e *Engine) validatedSeqLocked() uint32 {
+	if source, ok := e.adaptor.(interface{ GetValidatedLedgerIndex() uint32 }); ok {
+		return source.GetValidatedLedgerIndex()
+	}
 	vh := e.adaptor.GetValidatedLedgerHash()
 	if vh == (consensus.LedgerID{}) {
 		return 0
