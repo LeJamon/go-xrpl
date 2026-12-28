@@ -1,13 +1,11 @@
 package clawback
 
 import (
-	"encoding/hex"
-
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
-	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
@@ -106,7 +104,108 @@ func (c *Clawback) PreflightRules(rules *amendment.Rules) error {
 	return nil
 }
 
-// Reference: rippled Clawback.cpp preclaim() + applyHelper<Issue>() / applyHelper<MPTIssue>()
+func (c *Clawback) holderID() ([20]byte, ter.Result) {
+	if c.Amount.IsMPT() {
+		id, err := tx.DecodeAccountIDField(c.Holder, c.FieldPresent("Holder", c.Holder != ""))
+		if err != nil {
+			return id, ter.TecNO_DST
+		}
+		return id, ter.TesSUCCESS
+	}
+	id, err := state.DecodeAccountID(c.Amount.Issuer)
+	if err != nil {
+		return id, ter.TecNO_TARGET
+	}
+	return id, ter.TesSUCCESS
+}
+
+func (c *Clawback) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {
+	issuerID, err := state.DecodeAccountID(c.Account)
+	if err != nil {
+		return ter.TemBAD_SRC_ACCOUNT
+	}
+	holderID, result := c.holderID()
+	if result != ter.TesSUCCESS {
+		return result
+	}
+
+	// A missing account is retryable even when the issuer lacks permission.
+	issuer, err := tx.ReadAccountRoot(view, issuerID)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	holder, err := tx.ReadAccountRoot(view, holderID)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if issuer == nil || holder == nil {
+		return ter.TerNO_ACCOUNT
+	}
+	if config.RequireRules().Enabled(amendment.FeatureSingleAssetVault) && holder.IsPseudoAccount() {
+		return ter.TecPSEUDO_ACCOUNT
+	}
+	if holder.HasAMMID() {
+		return ter.TecAMM_ACCOUNT
+	}
+
+	if c.Amount.IsMPT() {
+		return c.preclaimMPT(view, issuerID, holderID)
+	}
+	if issuer.Flags&state.LsfAllowTrustLineClawback == 0 || issuer.Flags&state.LsfNoFreeze != 0 {
+		return ter.TecNO_PERMISSION
+	}
+	_, _, result = c.iouHolding(view, issuerID, holderID)
+	return result
+}
+
+func (c *Clawback) preclaimMPT(view tx.ReadOnlyLedgerView, issuerID, holderID [20]byte) ter.Result {
+	id, err := mptutil.DecodeID(c.Amount.MPTIssuanceID())
+	if err != nil {
+		return ter.TecOBJECT_NOT_FOUND
+	}
+	issuance, _, result := mptutil.ReadIssuance(view, id)
+	if result != ter.TesSUCCESS {
+		return result
+	}
+	if issuance.Flags&entry.LsfMPTCanClawback == 0 || issuance.Issuer != issuerID {
+		return ter.TecNO_PERMISSION
+	}
+	balance, result := mptutil.Funds(view, id, holderID, false)
+	if result == ter.TecNO_AUTH {
+		return ter.TecOBJECT_NOT_FOUND
+	}
+	if result != ter.TesSUCCESS {
+		return result
+	}
+	if balance <= 0 {
+		return ter.TecINSUFFICIENT_FUNDS
+	}
+	return ter.TesSUCCESS
+}
+
+func (c *Clawback) iouHolding(view tx.ReadOnlyLedgerView, issuerID, holderID [20]byte) (state.Amount, string, ter.Result) {
+	line, err := tx.ReadRippleState(view, holderID, issuerID, c.Amount.Currency)
+	if err != nil {
+		return state.Amount{}, "", ter.TefINTERNAL
+	}
+	if line == nil {
+		return state.Amount{}, "", ter.TecNO_LINE
+	}
+
+	// The ledger stores the balance from the low account's perspective.
+	balance, sponsor := line.Balance, line.LowSponsor
+	if state.CompareAccountIDs(holderID, issuerID) > 0 {
+		balance, sponsor = balance.Negate(), line.HighSponsor
+	}
+	if balance.Signum() < 0 {
+		return state.Amount{}, "", ter.TecNO_PERMISSION
+	}
+	if balance.IsZero() {
+		return state.Amount{}, "", ter.TecINSUFFICIENT_FUNDS
+	}
+	return balance, sponsor, ter.TesSUCCESS
+}
+
 func (c *Clawback) Apply(ctx *tx.ApplyContext) ter.Result {
 	ctx.Log.Trace("clawback apply",
 		"account", c.Account,
@@ -114,79 +213,28 @@ func (c *Clawback) Apply(ctx *tx.ApplyContext) ter.Result {
 		"holder", c.Holder,
 	)
 
-	if c.Amount.IsMPT() {
-		return c.applyMPT(ctx)
-	}
-	return c.applyIOU(ctx)
-}
-
-// applyMPT handles MPToken clawback when Amount is an MPT type.
-// Reference: rippled Clawback.cpp preclaimHelper<MPTIssue>() + applyHelper<MPTIssue>()
-func (c *Clawback) applyMPT(ctx *tx.ApplyContext) ter.Result {
-	// Read the holder's AccountRoot and reject a pseudo-account / AMM holder
-	// before the per-issue preclaim checks, mirroring rippled's preclaim order.
-	// Reference: rippled Clawback.cpp:202-216
-	holderID, err := tx.DecodeAccountIDField(c.Holder, c.FieldPresent("Holder", c.Holder != ""))
-	if err != nil {
-		return ter.TecNO_DST
-	}
-	holderAccountData, err := ctx.View.Read(keylet.Account(holderID))
-	if err != nil || holderAccountData == nil {
-		return ter.TerNO_ACCOUNT
-	}
-	holderAccount, err := state.ParseAccountRoot(holderAccountData)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-	if result := clawbackHolderGuard(ctx, holderAccount); result != ter.TesSUCCESS {
+	holderID, result := c.holderID()
+	if result != ter.TesSUCCESS {
 		return result
 	}
-
-	var mptID [24]byte
-	issuanceIDBytes, err := hex.DecodeString(c.Amount.MPTIssuanceID())
-	if err != nil || len(issuanceIDBytes) != 24 {
-		// If the ID is invalid/empty, the issuance won't be found
-		return ter.TecOBJECT_NOT_FOUND
+	if c.Amount.IsMPT() {
+		return c.applyMPT(ctx, holderID)
 	}
-	copy(mptID[:], issuanceIDBytes)
+	return c.applyIOU(ctx, holderID)
+}
 
-	// Look up the issuance
-	issuanceKey := keylet.MPTIssuance(mptID)
-	issuanceRaw, err := ctx.View.Read(issuanceKey)
-	if err != nil || issuanceRaw == nil {
-		return ter.TecOBJECT_NOT_FOUND
-	}
-
-	issuance, err := state.ParseMPTokenIssuance(issuanceRaw)
+func (c *Clawback) applyMPT(ctx *tx.ApplyContext, holderID [20]byte) ter.Result {
+	id, err := mptutil.DecodeID(c.Amount.MPTIssuanceID())
 	if err != nil {
-		return ter.TefINTERNAL
-	}
-
-	// Issuance must have CanClawback flag
-	if issuance.Flags&entry.LsfMPTCanClawback == 0 {
-		return ter.TecNO_PERMISSION
-	}
-
-	// Caller must be the issuer
-	if issuance.Issuer != ctx.AccountID {
-		return ter.TecNO_PERMISSION
-	}
-
-	// Look up holder's MPToken
-	tokenKey := keylet.MPToken(issuanceKey.Key, holderID)
-	tokenRaw, err := ctx.View.Read(tokenKey)
-	if err != nil || tokenRaw == nil {
 		return ter.TecOBJECT_NOT_FOUND
 	}
-
-	token, err := state.ParseMPToken(tokenRaw)
-	if err != nil {
-		return ter.TefINTERNAL
+	issuance, issuanceKey, result := mptutil.ReadIssuance(ctx.View, id)
+	if result != ter.TesSUCCESS {
+		return result
 	}
-
-	// Holder must have a positive balance
-	if token.MPTAmount == 0 {
-		return ter.TecINSUFFICIENT_FUNDS
+	token, tokenKey, result := mptutil.ReadHolding(ctx.View, id, holderID)
+	if result != ter.TesSUCCESS {
+		return result
 	}
 
 	requested, ok := c.Amount.MPTUint64()
@@ -222,128 +270,22 @@ func (c *Clawback) applyMPT(ctx *tx.ApplyContext) ter.Result {
 	return ter.TesSUCCESS
 }
 
-// clawbackHolderGuard rejects clawing back from a pseudo-account or AMM holder.
-// Reference: rippled Clawback.cpp:210-216. When featureSingleAssetVault is
-// enabled the pseudo-account check subsumes the sfAMMID check (an AMM account is
-// itself a pseudo-account), so the order is preserved.
-func clawbackHolderGuard(ctx *tx.ApplyContext, holder *state.AccountRoot) ter.Result {
-	if ctx.Rules().Enabled(amendment.FeatureSingleAssetVault) && holder.IsPseudoAccount() {
-		return ter.TecPSEUDO_ACCOUNT
-	}
-	if holder.HasAMMID() {
-		return ter.TecAMM_ACCOUNT
-	}
-	return ter.TesSUCCESS
-}
-
-// applyIOU handles IOU token clawback (original path).
-// Reference: rippled Clawback.cpp preclaim() + applyHelper<Issue>()
-func (c *Clawback) applyIOU(ctx *tx.ApplyContext) ter.Result {
-	// --- Preclaim checks ---
-
-	// 1. Decode holder from Amount.Issuer
-	holderID, err := state.DecodeAccountID(c.Amount.Issuer)
-	if err != nil {
-		return ter.TecNO_TARGET
-	}
-
-	// 2. Read holder's account — terNO_ACCOUNT if missing
-	// Reference: rippled Clawback.cpp:206-208
-	holderAccountKey := keylet.Account(holderID)
-	holderAccountData, err := ctx.View.Read(holderAccountKey)
-	if err != nil || holderAccountData == nil {
-		return ter.TerNO_ACCOUNT
-	}
-	holderAccount, err := state.ParseAccountRoot(holderAccountData)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-
-	// 3. Reject a pseudo-account / AMM holder.
-	// Reference: rippled Clawback.cpp:210-216, evaluated before the per-issue
-	// preclaim checks.
-	if result := clawbackHolderGuard(ctx, holderAccount); result != ter.TesSUCCESS {
+func (c *Clawback) applyIOU(ctx *tx.ApplyContext, holderID [20]byte) ter.Result {
+	balance, sponsor, result := c.iouHolding(ctx.View, ctx.AccountID, holderID)
+	if result != ter.TesSUCCESS {
 		return result
 	}
-
-	// 4. Check issuer flags (ctx.Account is the issuer)
-	// Reference: rippled Clawback.cpp preclaimHelper<Issue>() lines 117-123
-	// AllowTrustLineClawback must be set, NoFreeze must NOT be set
-	if (ctx.Account.Flags & state.LsfAllowTrustLineClawback) == 0 {
-		return ter.TecNO_PERMISSION
+	actual := c.Amount
+	actual.Issuer = ctx.Account.Account
+	if balance.Compare(actual) < 0 {
+		actual = balance
 	}
-	if (ctx.Account.Flags & state.LsfNoFreeze) != 0 {
-		return ter.TecNO_PERMISSION
-	}
-
-	// 5. Read trust line
-	// Reference: rippled Clawback.cpp:125-128
-	trustKey := keylet.Line(holderID, ctx.AccountID, c.Amount.Currency)
-	trustData, err := ctx.View.Read(trustKey)
-	if err != nil || trustData == nil {
-		return ter.TecNO_LINE
-	}
-	rs, err := state.ParseRippleState(trustData)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-
-	// 6. Balance direction check
-	// Reference: rippled Clawback.cpp:132-138
-	// Balance is from LOW account's perspective:
-	//   Positive: HIGH owes LOW (HIGH is the issuer)
-	//   Negative: LOW owes HIGH (LOW is the issuer)
-	// If balance > 0, issuer must be HIGH (issuer > holder)
-	// If balance < 0, issuer must be LOW (issuer < holder)
-	issuerIsLow := state.CompareAccountIDs(ctx.AccountID, holderID) < 0
-	if rs.Balance.Signum() > 0 && issuerIsLow {
-		return ter.TecNO_PERMISSION
-	}
-	if rs.Balance.Signum() < 0 && !issuerIsLow {
-		return ter.TecNO_PERMISSION
-	}
-
-	// 7. Check holder has funds (accountHolds equivalent, ignoring freeze)
-	// Reference: rippled Clawback.cpp:149-156
-	// Get balance from holder's perspective
-	holderIsLow := !issuerIsLow
-	var holderBalance state.Amount
-	if holderIsLow {
-		holderBalance = rs.Balance
-	} else {
-		holderBalance = rs.Balance.Negate()
-	}
-	if holderBalance.Signum() <= 0 {
-		return ter.TecINSUFFICIENT_FUNDS
-	}
-
-	// --- Apply ---
-	// Reference: rippled Clawback.cpp applyHelper<Issue>() lines 230-259
-
-	// 8. Compute actual claw amount = min(holderBalance, clawAmount)
-	// Set the issuer field to the actual issuer (matching rippled line 239)
-	clawAmount := c.Amount
-	clawAmount.Issuer = ctx.Account.Account
-
-	var actualAmount state.Amount
-	if holderBalance.Compare(clawAmount) < 0 {
-		actualAmount = holderBalance
-	} else {
-		actualAmount = clawAmount
-	}
-
 	if result := tx.RippleCreditWithNumberContext(
-		ctx.View, holderID, ctx.AccountID, actualAmount, ctx.NumberContext(),
+		ctx.View, holderID, ctx.AccountID, actual, ctx.NumberContext(),
 	); result != ter.TesSUCCESS {
 		return result
 	}
-
-	holderSponsor := rs.HighSponsor
-	if holderIsLow {
-		holderSponsor = rs.LowSponsor
-	}
-	ctx.SyncSenderSponsorCounts(holderSponsor)
-
+	ctx.SyncSenderSponsorCounts(sponsor)
 	return ter.TesSUCCESS
 }
 

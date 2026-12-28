@@ -12,6 +12,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/clawback"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
 const clawbackInvariantHolder = "rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH"
@@ -46,8 +47,18 @@ func prepareClawbackInvariantTx(c *clawback.Clawback) {
 	c.Sequence = &sequence
 }
 
-func fundClawbackInvariantHolder(t *testing.T, view *recordingBaseView) {
+func fundClawbackInvariantAccounts(t *testing.T, view *recordingBaseView) keylet.Keylet {
 	t.Helper()
+	issuerKey := fundRecoveryAccount(t, view, 1_000_000, 1)
+	issuer := readRecoveryAccount(t, view, issuerKey)
+	issuer.Flags |= state.LsfAllowTrustLineClawback
+	data, err := state.SerializeAccountRoot(issuer)
+	if err != nil {
+		t.Fatalf("serialize issuer: %v", err)
+	}
+	if err := view.Update(issuerKey, data); err != nil {
+		t.Fatalf("update issuer: %v", err)
+	}
 	holder, err := state.DecodeAccountID(clawbackInvariantHolder)
 	if err != nil {
 		t.Fatalf("decode holder: %v", err)
@@ -55,6 +66,7 @@ func fundClawbackInvariantHolder(t *testing.T, view *recordingBaseView) {
 	if err := view.Insert(keylet.Account(holder), mustAccount(t, clawbackInvariantHolder, 1_000_000, 1)); err != nil {
 		t.Fatalf("insert holder: %v", err)
 	}
+	return issuerKey
 }
 
 func serializeClawbackInvariantLine(t *testing.T, holderBalance int64) (keylet.Keylet, []byte) {
@@ -110,8 +122,7 @@ func requireClawbackRecovery(t *testing.T, view *recordingBaseView, accountKey k
 func TestApplyClawbackInvariantRecovery(t *testing.T) {
 	t.Run("valid full IOU deletion", func(t *testing.T) {
 		view := newRecordingBaseView()
-		fundRecoveryAccount(t, view, 1_000_000, 1)
-		fundClawbackInvariantHolder(t, view)
+		fundClawbackInvariantAccounts(t, view)
 		lineKey, before := serializeClawbackInvariantLine(t, 100)
 		if err := view.Insert(lineKey, before); err != nil {
 			t.Fatalf("insert trust line: %v", err)
@@ -140,8 +151,7 @@ func TestApplyClawbackInvariantRecovery(t *testing.T) {
 
 	t.Run("invalid IOU delta", func(t *testing.T) {
 		view := newRecordingBaseView()
-		accountKey := fundRecoveryAccount(t, view, 1_000_000, 1)
-		fundClawbackInvariantHolder(t, view)
+		accountKey := fundClawbackInvariantAccounts(t, view)
 		lineKey, before := serializeClawbackInvariantLine(t, 100)
 		_, invalidAfter := serializeClawbackInvariantLine(t, 80)
 		if err := view.Insert(lineKey, before); err != nil {
@@ -169,7 +179,7 @@ func TestApplyClawbackInvariantRecovery(t *testing.T) {
 
 	t.Run("invalid MPT delta", func(t *testing.T) {
 		view := newRecordingBaseView()
-		accountKey := fundRecoveryAccount(t, view, 1_000_000, 1)
+		accountKey := fundClawbackInvariantAccounts(t, view)
 		issuer, err := state.DecodeAccountID(recoveryTestAccount)
 		if err != nil {
 			t.Fatalf("decode issuer: %v", err)
@@ -182,13 +192,13 @@ func TestApplyClawbackInvariantRecovery(t *testing.T) {
 		issuanceKey := keylet.MPTIssuance(issuanceID)
 		tokenKey := keylet.MPToken(issuanceKey.Key, holder)
 		beforeIssuance, err := state.SerializeMPTokenIssuance(&state.MPTokenIssuanceData{
-			Issuer: issuer, Sequence: 1, OutstandingAmount: 100,
+			Issuer: issuer, Sequence: 1, OutstandingAmount: 100, Flags: entry.LsfMPTCanClawback,
 		})
 		if err != nil {
 			t.Fatalf("serialize issuance: %v", err)
 		}
 		invalidIssuance, err := state.SerializeMPTokenIssuance(&state.MPTokenIssuanceData{
-			Issuer: issuer, Sequence: 1, OutstandingAmount: 80,
+			Issuer: issuer, Sequence: 1, OutstandingAmount: 80, Flags: entry.LsfMPTCanClawback,
 		})
 		if err != nil {
 			t.Fatalf("serialize invalid issuance: %v", err)
