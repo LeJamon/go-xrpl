@@ -1196,7 +1196,7 @@ func TestEngine_FirstRoundSeedsPrevRoundTime(t *testing.T) {
 	// convergePercent must divide by the seeded idle interval (15s), not the
 	// 5s avMinConsensusTime floor: 3s elapsed → 20%, not 60%.
 	now = now.Add(3 * time.Second)
-	if got := engine.convergePercent(); got != 20 {
+	if got := engine.convergePercent(now.Sub(engine.roundStartTime)); got != 20 {
 		t.Errorf("round-1 convergePercent = %d, want 20 (15s divisor, not the 5s floor)", got)
 	}
 }

@@ -16,7 +16,7 @@ import (
 func expireRoundSetup(t *testing.T, adaptor *mockAdaptor, engine *Engine, round consensus.RoundID, nidBase byte) {
 	t.Helper()
 	engine.setPhase(consensus.PhaseEstablish)
-	engine.roundStartTime = time.Now().Add(-121 * time.Second)
+	engine.currentRoundTime = 121 * time.Second
 	engine.prevRoundTime = 60 * time.Second
 	engine.establishCounter = engine.parms.AvalancheCutoffCount()*engine.parms.MinRounds + 1
 	base := time.Now().Truncate(time.Second)
