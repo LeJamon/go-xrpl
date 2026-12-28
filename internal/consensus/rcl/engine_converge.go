@@ -232,12 +232,8 @@ func (e *Engine) canReplaceFastLoadProvisionalLocked(candidate consensus.Ledger)
 	if !ok || !reporter.IsFastLoadProvisional() {
 		return false
 	}
-	validatedID := e.adaptor.GetValidatedLedgerHash()
-	if validatedID == (consensus.LedgerID{}) || candidate.ID() == validatedID {
-		return false
-	}
-	validated, err := e.adaptor.GetLedger(validatedID)
-	if err != nil || validated == nil || candidate.Seq() != validated.Seq() {
+	validated := e.validatedLedger()
+	if validated == nil || candidate.ID() == validated.ID() || candidate.Seq() != validated.Seq() {
 		return false
 	}
 	return e.isQuorumValidatedCandidateLocked(candidate)

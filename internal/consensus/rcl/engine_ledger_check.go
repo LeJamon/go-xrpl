@@ -623,10 +623,19 @@ func (e *Engine) ancestorFromLedgerLocked(ledger consensus.Ledger, targetSeq uin
 	return cur
 }
 
-// resolveTargetLedger returns the locally-held ledger for id (by-hash
-// store, then the just-adopted LCL), or nil if not held yet.
+// A busy history cache does not make the installed validated tip unavailable.
+func (e *Engine) heldLedger(id consensus.LedgerID) (consensus.Ledger, error) {
+	l, err := e.adaptor.GetLedger(id)
+	if err != nil || l == nil {
+		if validated := e.validatedLedger(); validated != nil && validated.ID() == id {
+			return validated, nil
+		}
+	}
+	return l, err
+}
+
 func (e *Engine) resolveTargetLedger(id consensus.LedgerID) consensus.Ledger {
-	if l, err := e.adaptor.GetLedger(id); err == nil && l != nil {
+	if l, err := e.heldLedger(id); err == nil && l != nil {
 		return l
 	}
 	if lcl, err := e.adaptor.GetLastClosedLedger(); err == nil && lcl != nil && lcl.ID() == id {

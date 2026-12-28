@@ -161,6 +161,7 @@ func TestPeerPreferenceBeforeBufferedClose(t *testing.T) {
 	}{
 		{name: "no reports"},
 		{name: "peer majority", reports: []consensus.LedgerID{{101}, {101}}, switched: true},
+		{name: "uncached validated child", reports: []consensus.LedgerID{{101}, {101}}, switched: true, uncached: true},
 		{name: "higher hash wins tie", reports: []consensus.LedgerID{{101}}, switched: true},
 		{name: "our parent", reports: []consensus.LedgerID{{99}, {99}}},
 		{name: "incompatible fork", reports: []consensus.LedgerID{{102}, {102}}},
@@ -219,6 +220,7 @@ func TestPeerPreferenceBeforeBufferedClose(t *testing.T) {
 			if tc.switched {
 				require.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
 				require.Equal(t, []consensus.Ledger{child}, a.switchedLedgers)
+				require.Empty(t, a.ledgersRequested)
 				require.Equal(t, child.ID(), e.prevLedger.ID())
 				require.Empty(t, a.proposalsBroadcast)
 				require.Equal(t, consensus.ModeObserving, e.Mode())
