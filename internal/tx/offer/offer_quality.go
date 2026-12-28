@@ -1,6 +1,8 @@
 package offer
 
 import (
+	"math"
+
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -358,8 +360,13 @@ func divideByQualityWithNumberContext(
 	denVal, denOff := state.PrepareMulDivOperand(rate)
 	resultNegative := amount.IsNegative() != rate.IsNegative()
 
-	mantissa := state.DivMantissas(numVal, denVal, false) + 5
+	mantissa := state.DivMantissas(numVal, denVal, false)
 	offset := numOff - denOff - 17
+	if numberContext.MPTokensV2Enabled() && mantissa > math.MaxInt64-5 {
+		mantissa /= 10
+		offset++
+	}
+	mantissa += 5
 	if native {
 		return offerNativeDropsWithNumberContext(mantissa, offset, resultNegative, false, false, false, numberContext)
 	}
