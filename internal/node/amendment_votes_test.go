@@ -1,15 +1,18 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
+	"testing/synctest"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/config"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/rpc/adapter"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
+	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -145,6 +148,68 @@ func TestStoredAmendmentVoteNamesAndEligibility(t *testing.T) {
 	table = load()
 	require.NotContains(t, table.Desired(), up)
 	require.Contains(t, table.Desired(), down)
+}
+
+type blockingVoteStore struct {
+	relationaldb.RepositoryManager
+	relationaldb.AmendmentVoteRepository
+	release chan struct{}
+	saved   []bool
+}
+
+func (s *blockingVoteStore) Amendment() relationaldb.AmendmentVoteRepository {
+	return s
+}
+
+func (s *blockingVoteStore) SaveAmendmentVote(_ context.Context, vote relationaldb.AmendmentVoteRecord) error {
+	if vote.Vetoed {
+		<-s.release
+	}
+	s.saved = append(s.saved, vote.Vetoed)
+	return nil
+}
+
+func TestConcurrentAmendmentVotesPersistInOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &blockingVoteStore{release: make(chan struct{})}
+		table := amendment.NewTable()
+		svc, err := service.New(service.Config{Table: table, RelationalDB: store})
+		require.NoError(t, err)
+		ledger := voteLedger{adapter.NewLedgerServiceAdapter(svc)}
+		services := types.NewTestServiceGraph(types.NewServiceContainer(ledger))
+		id := amendment.FeatureFixBatchV1_2
+		done := make(chan error, 1)
+		go func() { done <- svc.SetAmendmentVote(context.Background(), id, true) }()
+		synctest.Wait()
+
+		// Both RPCs see the veto before either can write the new vote.
+		var rpcErrs [2]*rpcerrors.RpcError
+		for i := range rpcErrs {
+			go func() {
+				ctx := &types.RpcContext{Context: context.Background(), Services: services, Role: types.RoleAdmin, ApiVersion: types.ApiVersion1}
+				_, rpcErrs[i] = (&handlers.FeatureMethod{}).Handle(ctx, json.RawMessage(`{"feature":"fixBatchV1_2","vetoed":false}`))
+			}()
+		}
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(context.Background())
+		canceled := make(chan error, 1)
+		go func() { canceled <- svc.SetAmendmentVote(ctx, id, false) }()
+		synctest.Wait()
+		cancel()
+		cancelErr := <-canceled
+		stillVetoed := table.IsVetoed(id)
+		close(store.release)
+		synctest.Wait()
+
+		require.NoError(t, <-done)
+		for _, rpcErr := range rpcErrs {
+			require.Nil(t, rpcErr)
+		}
+		require.ErrorIs(t, cancelErr, context.Canceled)
+		require.True(t, stillVetoed)
+		require.True(t, table.IsUpVoted(id))
+		require.Equal(t, []bool{true, false}, store.saved)
+	})
 }
 
 func TestAmendmentVoteLoadFailure(t *testing.T) {
