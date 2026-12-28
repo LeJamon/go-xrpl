@@ -372,6 +372,23 @@ func (a *AMMClawback) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		return ter.TecAMM_BALANCE
 	}
 
+	newLPBalance, err := lptAMMBalance.SubWithNumberContext(lpTokensToWithdraw, math.ctx, state.RoundToNearest)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	postAsset1, err := subtractAMMPoolAmount(assetBalance1, withdrawAmount1, math.ctx)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	postAsset2, err := subtractAMMPoolAmount(assetBalance2, withdrawAmount2, math.ctx)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if ctx.Rules().Enabled(amendment.FeatureMPTokensV2) &&
+		(postAsset1.IsZero() != newLPBalance.IsZero() || postAsset2.IsZero() != newLPBalance.IsZero()) {
+		return ter.TecAMM_BALANCE
+	}
+
 	// Credit both assets before clawing them back: the intermediate IOU
 	// balance can round or overflow even when the net transfer is zero.
 	options := clawbackWithdrawalOptions(issuerID)
@@ -402,19 +419,7 @@ func (a *AMMClawback) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		}
 	}
 
-	newLPBalance, err := lptAMMBalance.SubWithNumberContext(lpTokensToWithdraw, math.ctx, state.RoundToNearest)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
 	withdrawAllActive = false
-	postAsset1, err := subtractAMMPoolAmount(assetBalance1, withdrawAmount1, math.ctx)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-	postAsset2, err := subtractAMMPoolAmount(assetBalance2, withdrawAmount2, math.ctx)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
 	if ctx.Rules().Enabled(amendment.FeatureFixCleanup3_3_0) && fixV1_3 {
 		if result := checkAMMPrecisionLoss(postAsset1, postAsset2, newLPBalance, math.ctx); result != ter.TesSUCCESS {
 			return result
