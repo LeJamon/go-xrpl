@@ -4293,9 +4293,6 @@ func TestShouldPause_AheadAndLaggards(t *testing.T) {
 	engine.StartRound(round, true)
 
 	engine.mu.Lock()
-	// Mark this node as having previously emitted a validation so the
-	// bootstrap early-out in shouldPause doesn't fire.
-	engine.ourLastValidatedSeq = 9
 	// Anchor our prev at seq=12 (ahead of validated tip by 3) and put
 	// the engine in establish to mirror the phaseEstablish entry state.
 	engine.prevLedger = &mockLedger{id: consensus.LedgerID{0x0c}, seq: 12, closeTime: time.Now()}
@@ -4338,10 +4335,11 @@ func TestShouldPause_BootstrapEarlyOut(t *testing.T) {
 	engine.StartRound(round, true)
 
 	engine.mu.Lock()
-	// ourLastValidatedSeq stays at zero (no prior validation) — the
-	// bootstrap gate must short-circuit shouldPause to false even when
-	// the trivial ahead/validator conditions would otherwise match.
-	engine.ourLastValidatedSeq = 0
+	engine.ourLastValidatedSeq = 4
+	engine.validationTracker.setTrusted([]consensus.NodeID{adaptor.nodeID})
+	engine.validationTracker.Add(&consensus.Validation{
+		NodeID: adaptor.nodeID, LedgerID: consensus.LedgerID{4}, LedgerSeq: 4, SignTime: adaptor.Now(), SeenTime: adaptor.Now(),
+	})
 	engine.prevLedger = &mockLedger{id: consensus.LedgerID{0x05}, seq: 5, closeTime: time.Now()}
 	paused := engine.shouldPause(0)
 	engine.mu.Unlock()

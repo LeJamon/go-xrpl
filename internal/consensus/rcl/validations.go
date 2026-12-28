@@ -1351,8 +1351,15 @@ func (vt *ValidationTracker) currentNodeIDs() []consensus.NodeID {
 }
 
 func (vt *ValidationTracker) expireCurrentLocked(now time.Time) {
+	vt.visitCurrentLocked(now, nil)
+}
+
+func (vt *ValidationTracker) visitCurrentLocked(now time.Time, visit func(consensus.NodeID, *consensus.Validation)) {
 	for nodeID, v := range vt.byNode {
 		if IsCurrent(now, v.SignTime, v.SeenTime) {
+			if visit != nil {
+				visit(nodeID, v)
+			}
 			continue
 		}
 		delete(vt.byNode, nodeID)

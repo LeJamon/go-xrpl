@@ -344,18 +344,24 @@ func (e *Engine) countLaggardsAndOfflineLocked(prevSeq uint32, trusted []consens
 	vt := e.validationTracker
 	vt.mu.Lock()
 	defer vt.mu.Unlock()
-	// Eligibility uses one snapshot, but freshness can expire during the scan.
-	vt.expireCurrentLocked(e.adaptor.Now().Truncate(time.Second))
-	for _, k := range trusted {
-		v := vt.byNode[k]
-		if v == nil || e.adaptor.Now().Unix() >= v.SeenTime.Add(validationLaggardFreshness).Unix() {
-			offline++
-			continue
+	pending := make(map[consensus.NodeID]struct{}, len(trusted))
+	for _, id := range trusted {
+		pending[id] = struct{}{}
+	}
+	// The admission cutoff is fixed, but freshness can expire during the scan.
+	vt.visitCurrentLocked(e.adaptor.Now().Truncate(time.Second), func(id consensus.NodeID, v *consensus.Validation) {
+		if e.adaptor.Now().Unix() >= v.SeenTime.Add(validationLaggardFreshness).Unix() {
+			return
 		}
+		if _, ok := pending[id]; !ok {
+			return
+		}
+		delete(pending, id)
 		if v.LedgerSeq < prevSeq {
 			laggards++
 		}
-	}
+	})
+	offline = len(pending)
 	return laggards, offline
 }
 

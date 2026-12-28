@@ -80,14 +80,25 @@ func (a *laggardClock) Now() time.Time {
 func TestLaggardScan(t *testing.T) {
 	decision := time.Unix(1_800_000_000, 0).UTC()
 	a := &laggardClock{mockAdaptor: newMockAdaptor(), next: decision}
-	peers := []consensus.NodeID{{2}, {3}, {4}, {5}, {6}}
-	tracker := NewValidationTracker(4)
+	peers := []consensus.NodeID{{2}, {3}, {4}}
+	tracker := NewValidationTracker(3)
 	tracker.SetNow(func() time.Time { return decision.Add(-time.Second) })
 	tracker.setTrusted(peers)
 	seen := decision.Add(-18 * time.Second)
+	for _, id := range peers[:2] {
+		require.True(t, tracker.Add(makeTrustedValidation(id, consensus.LedgerID{99}, 99, seen)))
+	}
+	e := &Engine{adaptor: a, validationTracker: tracker}
+	lagging, offline := e.countLaggardsAndOfflineLocked(100, peers[:2])
+	require.Equal(t, 1, lagging)
+	require.Equal(t, 1, offline)
+	require.NotNil(t, tracker.latestValidation(peers[1]))
+
+	a.next = decision
+	tracker = NewValidationTracker(3)
+	tracker.SetNow(func() time.Time { return decision.Add(-time.Second) })
+	tracker.setTrusted(peers)
 	for i, times := range []struct{ signed, received time.Time }{
-		{seen, seen}, // 19 seconds old when examined
-		{seen, seen}, // 20 seconds old when examined
 		{seen, time.Time{}},
 		{decision.Add(-validationCurrentEarly), decision},
 		{decision.Add(-validationCurrentEarly + time.Second), decision},
@@ -97,12 +108,46 @@ func TestLaggardScan(t *testing.T) {
 			SignTime: times.signed, SeenTime: times.received,
 		}))
 	}
-	e := &Engine{adaptor: a, validationTracker: tracker}
-	lagging, offline := e.countLaggardsAndOfflineLocked(100, peers)
-	require.Equal(t, 2, lagging)
-	require.Equal(t, 3, offline)
-	require.NotNil(t, tracker.latestValidation(peers[1]))
-	require.Nil(t, tracker.latestValidation(peers[3]))
+	e.validationTracker = tracker
+	lagging, offline = e.countLaggardsAndOfflineLocked(100, peers)
+	require.Equal(t, 1, lagging)
+	require.Equal(t, 2, offline)
+	require.Nil(t, tracker.latestValidation(peers[1]))
+}
+
+func TestListedValidationDuringLaggardScan(t *testing.T) {
+	a := &laggardClock{mockAdaptor: newMockAdaptor()}
+	a.now = time.Unix(1_800_000_000, 0).UTC()
+	peer, listed := consensus.NodeID{2}, consensus.NodeID{3}
+	a.setTrusted([]consensus.NodeID{peer})
+	e := NewEngine(a, DefaultConfig())
+	vt := NewValidationTracker(1)
+	vt.SetNow(a.mockAdaptor.Now)
+	vt.setTrusted(a.GetTrustedValidators())
+	b := ledgertrietest.NewTestLedgerBuilder()
+	prev, child := b.Build("a"), b.Build("ab")
+	provider := newMapAncestryProvider()
+	provider.add(prev)
+	provider.add(child)
+	vt.setLedgerAncestryProvider(provider)
+	require.True(t, vt.Add(&consensus.Validation{
+		NodeID: peer, LedgerID: child.ID(), LedgerSeq: child.Seq(),
+		SignTime: a.now.Add(-validationCurrentEarly + 3*time.Second), SeenTime: a.now,
+	}))
+	require.True(t, vt.Add(&consensus.Validation{
+		NodeID: listed, LedgerID: prev.ID(), LedgerSeq: prev.Seq(), SignTime: a.now, SeenTime: a.now,
+	}))
+	e.prevLedger = &mockLedger{id: prev.ID(), seq: prev.Seq()}
+	e.validationTracker = vt
+	require.Equal(t, 1, vt.proposersFinished(e.prevLedger))
+	a.next = a.now
+	vt.SetNow(a.Now)
+	require.False(t, e.shouldPause(time.Second))
+	state, finished := e.checkConsensusState(3*time.Second, 0, 1)
+	require.Equal(t, consensusStateNo, state)
+	require.Zero(t, finished)
+	require.Nil(t, vt.latestValidation(peer))
+	require.NotNil(t, vt.latestValidation(listed))
 }
 
 func TestLaggardFutureBoundaries(t *testing.T) {
