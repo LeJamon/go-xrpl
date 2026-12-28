@@ -177,10 +177,7 @@ type Engine struct {
 
 	firstRound bool
 
-	// lastConvergePercent retains convergePercent() from the last
-	// phaseEstablish tick (reset at round start) so consensus_info reports a
-	// meaningful value between rounds. The live convergePercent() still
-	// drives establish-phase avalanche logic.
+	// lastConvergePercent is the progress used for all votes on this tick.
 	lastConvergePercent int
 	// currentRoundTime is the establish-phase round time from the last
 	// phaseEstablish tick, frozen at consensus so consensus_info reports the
@@ -1025,7 +1022,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	// to the idle interval so round-1 convergePercent uses the 15s divisor, not
 	// the 5s floor (else avalanche state escalates ~3x faster than rippled).
 	if e.firstRound {
-		e.prevRoundTime = e.timing.LedgerIdleInterval
+		e.prevRoundTime = e.timing.LedgerIdleInterval.Truncate(time.Millisecond)
 		e.firstRound = false
 	}
 

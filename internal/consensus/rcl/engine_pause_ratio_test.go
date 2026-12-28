@@ -68,6 +68,10 @@ func TestPauseRatioThresholds(t *testing.T) {
 		{20, 16, 2, 2, false},
 		{20, 16, 3, 1, false},
 		{20, 16, 3, 2, true},
+		{102, 82, 3, 4, false},
+		{102, 82, 3, 5, true},
+		{142, 114, 3, 7, false},
+		{142, 114, 3, 8, true},
 		{20, 16, 4, 1, true},
 		{20, 16, 4, 0, false},
 	} {
