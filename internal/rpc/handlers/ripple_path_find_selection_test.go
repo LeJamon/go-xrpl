@@ -95,7 +95,7 @@ func checkPathSelectionErrors(t *testing.T, ctx *types.RpcContext, view *pathFin
 				require.Equal(t, "lgrNotFound", rpcErr.ErrorString)
 			} else {
 				require.Equal(t, tc.token, rpcErr.ErrorString)
-				require.Equal(t, tc.code, int(rpcErr.Code))
+				require.Equal(t, tc.code, rpcErr.Code)
 			}
 			require.Equal(t, fields, rpcErr.Extra)
 		})
