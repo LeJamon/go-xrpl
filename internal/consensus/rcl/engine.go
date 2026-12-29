@@ -28,7 +28,6 @@ type roundState struct {
 	StartTime      time.Time
 	PhaseStart     time.Time
 	HaveCorrectLCL bool
-	PreRoundTarget consensus.LedgerID
 }
 
 // Engine implements the RCL consensus algorithm.
@@ -1030,6 +1029,9 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	// NegativeUNL deltas and proposal replay must use this round's trusted set.
 	e.refreshUNLStateDeferredLocked()
 
+	// Before the mode switch so it runs in every mode (preStartRound parity).
+	e.driveNegativeUNLNewValidatorsLocked()
+
 	// Carry our observed close time across normal round boundaries. A recovery
 	// switch restarts the current round internally and must retain the existing
 	// baseline rather than treating the abandoned round as completed.
@@ -1038,7 +1040,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 			if e.prevLedger != nil {
 				e.prevCloseTime = e.prevLedger.CloseTime()
 			}
-		} else if e.state.PreRoundTarget == (consensus.LedgerID{}) {
+		} else {
 			e.prevCloseTime = e.state.CloseTimes.Self
 		}
 	}
@@ -1062,7 +1064,8 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	}
 	e.bowedOut.Store(bowedOut)
 
-	// Only a mid-round switch suppresses the close-time adjustment.
+	// Determine mode. recovering forces switchedLedger for exactly one round
+	// even when we'd otherwise propose; the next round gets normal treatment.
 	// belowFloor holds a restarted validator in observing until the network
 	// passes the pre-restart persisted tip, so it can't re-sign a sequence it
 	// may already have validated (round.Seq is prevLedger.Seq()+1, making
@@ -1074,14 +1077,10 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		!belowFloor &&
 		!e.adaptor.IsAmendmentBlocked() &&
 		!bowedOut)
-	preferredLCL, peerTarget := e.roundPreferenceLocked(e.prevLedger)
-	// A held peer ledger changes the sequence used for the disable grace period.
-	if recovering || peerTarget.ledger == nil {
-		e.driveNegativeUNLNewValidatorsLocked()
-	}
+	preferredLCL := e.isCurrentPreferredLCLLocked(e.prevLedger)
 	if e.adaptor.GetOperatingMode() == consensus.OpModeFull && !preferredLCL {
 		e.adaptor.SetOperatingMode(consensus.OpModeConnected)
-		slog.Info("Observing: another LCL is preferred",
+		slog.Info("Observing: trusted validations prefer another LCL",
 			"t", "consensus",
 			"event", "preferred-lcl-observe",
 			"round_seq", round.Seq,
@@ -1100,9 +1099,6 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 				"floor", e.adaptor.GetMaxDisallowedLedgerSeq(),
 			)
 		}
-		e.setMode(consensus.ModeObserving)
-	case recovering && e.state != nil && e.state.PreRoundTarget != (consensus.LedgerID{}) &&
-		e.state.PreRoundTarget == round.ParentHash:
 		e.setMode(consensus.ModeObserving)
 	case recovering:
 		e.setMode(consensus.ModeSwitchedLedger)
@@ -1143,14 +1139,6 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	e.roundStartTime = e.now()
 
 	e.setPhase(consensus.PhaseOpen)
-	if !recovering && peerTarget.id != (consensus.LedgerID{}) {
-		e.roundGeneration++
-		if peerTarget.ledger != nil {
-			e.state.PreRoundTarget = peerTarget.id
-		}
-		e.handleWrongLedger(peerTarget.id, peerTarget.ledger)
-		return nil
-	}
 
 	e.eventBus.Publish(&consensus.RoundStartedEvent{
 		Round:     round,
@@ -1740,20 +1728,6 @@ func (e *Engine) closeOnTimers(openTime, timeSincePrevClose time.Duration) bool 
 
 // phaseOpen closes the ledger if shouldCloseLedger. Caller must hold e.mu.
 func (e *Engine) phaseOpen() {
-	if e.state != nil && e.state.PreRoundTarget != (consensus.LedgerID{}) {
-		if _, pending := e.preferredRecoveryTarget(); pending || e.mode == consensus.ModeWrongLedger {
-			return
-		}
-		// Preparation ended without adoption. Retry a still-preferred parent,
-		// or initialize the skipped round if the preference was withdrawn.
-		id := e.state.PreRoundTarget
-		if target := e.resolveTargetLedger(id); target != nil && e.preferredSwitchEligibleLocked(id, target) {
-			e.handleWrongLedger(id, target)
-			return
-		}
-		e.startRoundLocked(e.state.Round, false, false)
-		return
-	}
 	if e.shouldCloseLedger() {
 		e.eventBus.Publish(&consensus.TimerFiredEvent{
 			Timer:     consensus.TimerLedgerClose,

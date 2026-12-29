@@ -456,14 +456,16 @@ func (e *Engine) checkLedger() {
 			return
 		}
 
-		// Reject an incompatible peer report before demoting a healthy round.
-		target := e.resolveTargetLedger(netLgr)
-		if target == nil && e.mode == consensus.ModeWrongLedger && e.wrongLedgerID == netLgr {
-			e.enqueueLedgerRequestLocked(netLgr)
-			return
-		}
-		if target != nil && !e.canSwitchToLedgerLocked(target) {
-			return
+		// Already targeting this hash: re-resolve once in case it became
+		// locally available and
+		// complete the switch. Still missing, retry the adaptor request; its
+		// acquisition deadline suppresses duplicates until the retry window opens.
+		var target consensus.Ledger
+		if e.mode == consensus.ModeWrongLedger && e.wrongLedgerID == netLgr {
+			if target = e.resolveTargetLedger(netLgr); target == nil {
+				e.enqueueLedgerRequestLocked(netLgr)
+				return
+			}
 		}
 		slog.Warn("Consensus view changed",
 			"phase", e.phase,
@@ -501,10 +503,6 @@ func (e *Engine) getNetworkLedger() consensus.LedgerID {
 		return ourID
 	}
 
-	return e.peerPreferredLedger(ourID)
-}
-
-func (e *Engine) peerPreferredLedger(ourID consensus.LedgerID) consensus.LedgerID {
 	counts := map[consensus.LedgerID]uint32{ourID: 0}
 	if e.adaptor.GetOperatingMode() >= consensus.OpModeTracking {
 		counts[ourID]++
@@ -539,10 +537,9 @@ func (e *Engine) validationPreferredForLedgerLocked(ledger consensus.Ledger) (co
 		return consensus.LedgerID{}, false
 	}
 	minSeq := e.validatedSeqLocked()
-	e.validationTracker.flushStale()
 	pref, ok := e.validationTracker.GetPreferred(e.ourLastValidatedSeq)
 	if !ok {
-		pref.ID, pref.Seq, ok = e.validationTracker.PreferredFromValidations(0)
+		pref.ID, pref.Seq, ok = e.validationTracker.PreferredFromValidations(minSeq)
 	}
 	if !ok {
 		return consensus.LedgerID{}, false
@@ -569,33 +566,19 @@ func (e *Engine) validationPreferredForLedgerLocked(ledger consensus.Ledger) (co
 	return ourID, true
 }
 
-type roundPeerTarget struct {
-	id     consensus.LedgerID
-	ledger consensus.Ledger
-}
-
-// A validated child may be the ledger we're about to build. Without a trusted
-// preference, check peer reports before replay can close on the older parent.
-func (e *Engine) roundPreferenceLocked(ledger consensus.Ledger) (current bool, peerTarget roundPeerTarget) {
+// isCurrentPreferredLCLLocked reports whether ledger remains the correct LCL
+// under the trusted-validation preference rules. No validation signal means
+// there is nothing to switch to. A directly preferred child also keeps its
+// parent current, matching the stay-on-parent rule used by getNetworkLedger.
+func (e *Engine) isCurrentPreferredLCLLocked(ledger consensus.Ledger) bool {
 	if ledger == nil {
-		return true, peerTarget
+		return true
 	}
-	validated, seq := e.validatedSeqLocked(), ledger.Seq()
-	if validated > seq && validated-seq > 1 {
-		return false, peerTarget
+	if e.validatedSeqLocked() > ledger.Seq() {
+		return false
 	}
-	if id, ok := e.validationPreferredForLedgerLocked(ledger); ok {
-		return id == ledger.ID(), peerTarget
-	}
-	if validated > seq && e.adaptor.GetOperatingMode() == consensus.OpModeFull {
-		id := e.peerPreferredLedger(ledger.ID())
-		if id != ledger.ID() && id != ledger.ParentID() {
-			if target := e.resolveTargetLedger(id); target == nil || e.canSwitchToLedgerLocked(target) {
-				return false, roundPeerTarget{id: id, ledger: target}
-			}
-		}
-	}
-	return true, peerTarget
+	id, ok := e.validationPreferredForLedgerLocked(ledger)
+	return !ok || id == ledger.ID()
 }
 
 // ancestorFromLedgerLocked resolves ledger's chain ID at targetSeq by walking
@@ -623,19 +606,10 @@ func (e *Engine) ancestorFromLedgerLocked(ledger consensus.Ledger, targetSeq uin
 	return cur
 }
 
-// A busy history cache does not make the installed validated tip unavailable.
-func (e *Engine) heldLedger(id consensus.LedgerID) (consensus.Ledger, error) {
-	l, err := e.adaptor.GetLedger(id)
-	if err != nil || l == nil {
-		if validated := e.validatedLedger(); validated != nil && validated.ID() == id {
-			return validated, nil
-		}
-	}
-	return l, err
-}
-
+// resolveTargetLedger returns the locally-held ledger for id (by-hash
+// store, then the just-adopted LCL), or nil if not held yet.
 func (e *Engine) resolveTargetLedger(id consensus.LedgerID) consensus.Ledger {
-	if l, err := e.heldLedger(id); err == nil && l != nil {
+	if l, err := e.adaptor.GetLedger(id); err == nil && l != nil {
 		return l
 	}
 	if lcl, err := e.adaptor.GetLastClosedLedger(); err == nil && lcl != nil && lcl.ID() == id {
@@ -687,10 +661,10 @@ func (e *Engine) handleWrongLedger(netLedgerID consensus.LedgerID, target consen
 		}
 		return
 	}
-	// A pre-round handoff has no live positions. Round startup replays them once.
-	resetPositions := e.state == nil || e.state.PreRoundTarget == (consensus.LedgerID{})
 	if newLedger != nil && e.preferredSwitchEligibleLocked(netLedgerID, newLedger) &&
-		e.preparePreferredSwitchLocked(netLedgerID, newLedger, resetPositions) {
+		e.preparePreferredSwitchLocked(netLedgerID, newLedger, true) {
+		// The worker will reset round-scoped proposals and adopt the engine
+		// parent only after the service publication fence succeeds.
 		e.leaveConsensusLocked()
 		return
 	}

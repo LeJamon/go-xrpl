@@ -358,7 +358,7 @@ func (s *Service) fixMismatchLocked(adopted *ledger.Ledger, ancestors []ancestor
 			s.deleteHistoryLocked(seq)
 			purged++
 		}
-		if a.known && s.HasCompleteLedger(seq) && !s.HasCompleteLedgerHash(seq, ancestor) {
+		if a.known && s.historyHashMismatch(seq, ancestor) {
 			s.invalidateCompleteLedger(seq)
 		}
 	}

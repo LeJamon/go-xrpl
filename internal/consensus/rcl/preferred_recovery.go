@@ -304,7 +304,7 @@ func (e *Engine) commitPreparedRecovery(
 		e.mu.Unlock()
 		return preferredCommitResult{status: preferredCommitStale}
 	}
-	l, err := e.heldLedger(job.request.id)
+	l, err := e.adaptor.GetLedger(job.request.id)
 	if err != nil || l == nil || !e.preferredSwitchEligibleLocked(job.request.id, l) {
 		e.mu.Unlock()
 		return preferredCommitResult{status: preferredCommitStale}

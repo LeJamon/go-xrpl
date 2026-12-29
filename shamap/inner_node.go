@@ -29,6 +29,8 @@ type innerNode struct {
 	children [BranchFactor]mapNode
 	hashes   [BranchFactor][32]byte
 	isBranch uint16
+	// Short replacement leaves cannot be reloaded from a serialized prefix.
+	pinned uint16
 	// fullBelowGen caches the FullBelowCache generation at which this node
 	// was last proven to have every descendant resident. It is meaningful
 	// only while it equals the cache's current generation; a fresh or
@@ -94,6 +96,19 @@ func (n *innerNode) Child(index int) (mapNode, error) {
 	return n.children[index], nil
 }
 
+func needsResidency(child mapNode) bool {
+	switch node := child.(type) {
+	case *innerNode:
+		node.mu.RLock()
+		defer node.mu.RUnlock()
+		return node.pinned != 0
+	case mapLeaf:
+		item := node.Item()
+		return item != nil && item.DataSize() < minItemBytes
+	}
+	return false
+}
+
 // SetChild sets the child node at the given branch index
 func (n *innerNode) SetChild(index int, child mapNode) error {
 	if index < 0 || index >= BranchFactor {
@@ -104,7 +119,11 @@ func (n *innerNode) SetChild(index int, child mapNode) error {
 	defer n.mu.Unlock()
 
 	n.children[index] = child
+	n.pinned &^= 1 << index
 	if child != nil {
+		if needsResidency(child) {
+			n.pinned |= 1 << index
+		}
 		n.hashes[index] = child.Hash()
 		n.isBranch |= 1 << index
 	} else {
@@ -154,7 +173,7 @@ func (n *innerNode) ReleaseChild(index int, child mapNode) bool {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.children[index] != child {
+	if n.children[index] != child || n.pinned&(1<<index) != 0 {
 		return false
 	}
 	n.children[index] = nil
@@ -420,6 +439,7 @@ func (n *innerNode) shallowClone() *innerNode {
 	defer n.mu.RUnlock()
 	clone := &innerNode{
 		isBranch:     n.isBranch,
+		pinned:       n.pinned,
 		hashes:       n.hashes,
 		children:     n.children,
 		fullBelowGen: n.fullBelowGen,
@@ -437,12 +457,19 @@ func (n *innerNode) cloneSharedHeader() *innerNode {
 	n.mu.RLock()
 	clone := &innerNode{
 		isBranch:     n.isBranch,
+		pinned:       n.pinned,
 		hashes:       n.hashes,
 		children:     n.children,
 		fullBelowGen: n.fullBelowGen,
 	}
 	clone.hash = n.hash
 	dirty := n.IsDirty()
+	// A release can descend along pinned paths even after the root is detached.
+	for i, child := range clone.children {
+		if inner, ok := child.(*innerNode); ok && clone.pinned&(1<<i) != 0 {
+			clone.children[i] = inner.cloneSharedHeader()
+		}
+	}
 	n.mu.RUnlock()
 	clone.SetDirty(dirty)
 	return clone
@@ -459,7 +486,11 @@ func (n *innerNode) HasChildren() bool {
 func (n *innerNode) ReleaseChildren() {
 	n.mu.Lock()
 	for i := range BranchFactor {
-		n.children[i] = nil
+		if n.pinned&(1<<i) == 0 {
+			n.children[i] = nil
+		} else if inner, ok := n.children[i].(*innerNode); ok {
+			inner.ReleaseChildren()
+		}
 	}
 	n.mu.Unlock()
 }

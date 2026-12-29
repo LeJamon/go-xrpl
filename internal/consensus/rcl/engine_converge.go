@@ -159,50 +159,84 @@ func (e *Engine) validatorConfigured() bool {
 	return e.adaptor.IsValidator()
 }
 
-// A history cache miss must not hide the installed validated ledger.
-func (e *Engine) validatedLedger() consensus.Ledger {
-	if source, ok := e.adaptor.(interface{ GetValidatedLedger() consensus.Ledger }); ok {
-		return source.GetValidatedLedger()
-	}
-	vh := e.adaptor.GetValidatedLedgerHash()
-	if vh == (consensus.LedgerID{}) {
-		return nil
-	}
-	vl, err := e.adaptor.GetLedger(vh)
-	if err != nil {
-		return nil
-	}
-	return vl
-}
-
+// The installed validated ledger can outlive its entry in the history cache.
 func (e *Engine) validatedSeqLocked() uint32 {
 	if source, ok := e.adaptor.(interface{ GetValidatedLedgerIndex() uint32 }); ok {
 		return source.GetValidatedLedgerIndex()
 	}
-	if vl := e.validatedLedger(); vl != nil {
-		return vl.Seq()
+	vh := e.adaptor.GetValidatedLedgerHash()
+	if vh == (consensus.LedgerID{}) {
+		return 0
 	}
-	return 0
+	vl, err := e.adaptor.GetLedger(vh)
+	if err != nil || vl == nil {
+		return 0
+	}
+	return vl.Seq()
 }
 
-// Missing ancestry permits a switch unless a retained quorum proves a conflict.
+// isBuildCompatibleWithValidatedLocked reports whether the built ledger
+// has the validated tip on its ancestry (rippled's areCompatible). Three
+// branches by validatedSeq vs builtSeq: walk the higher back to the lower
+// via ParentID and compare, or compare hashes at equal seq. Missing
+// intermediate ancestors → true (compatible), matching rippled's
+// nullopt-hashOfSeq rule. Caller must hold e.mu.
 func (e *Engine) isBuildCompatibleWithValidatedLocked(built consensus.Ledger) bool {
 	if built == nil {
 		return true
 	}
+	// The retained quorum floor remains authoritative even when its ledger is
+	// not resident. Check it before consulting the installed validated tip so a
+	// detached descendant cannot be emitted from a superseded local fork.
 	if _, conflict := e.authenticatedQuorumConflictLocked(built); conflict {
 		return false
 	}
-	vl := e.validatedLedger()
-	if vl == nil {
+	vh := e.adaptor.GetValidatedLedgerHash()
+	if vh == (consensus.LedgerID{}) {
 		return true
 	}
-	higher, lower := built, vl
-	if built.Seq() < vl.Seq() {
-		higher, lower = vl, built
+	vl, err := e.adaptor.GetLedger(vh)
+	if err != nil || vl == nil {
+		return true
 	}
-	ancestor, known := e.candidateHashAtSeq(higher, lower.Seq())
-	return !known || ancestor == lower.ID()
+	validatedSeq := vl.Seq()
+	builtSeq := built.Seq()
+
+	if validatedSeq == builtSeq {
+		return built.ID() == vh
+	}
+
+	if validatedSeq < builtSeq {
+		current := built
+		// Walk built back to validatedSeq via parents (first hop is
+		// prevLedger, always known; deeper hops may miss → compatible per
+		// rippled).
+		for current != nil && current.Seq() > validatedSeq {
+			parent, err := e.adaptor.GetLedger(current.ParentID())
+			if err != nil || parent == nil {
+				return true
+			}
+			current = parent
+		}
+		if current == nil || current.Seq() != validatedSeq {
+			return true
+		}
+		return current.ID() == vh
+	}
+
+	// validatedSeq > builtSeq: walk validated back to builtSeq.
+	current := vl
+	for current != nil && current.Seq() > builtSeq {
+		parent, err := e.adaptor.GetLedger(current.ParentID())
+		if err != nil || parent == nil {
+			return true
+		}
+		current = parent
+	}
+	if current == nil || current.Seq() != builtSeq {
+		return true
+	}
+	return current.ID() == built.ID()
 }
 
 // canSwitchToLedgerLocked applies rippled's pre-switch sanity checks to an
@@ -232,8 +266,12 @@ func (e *Engine) canReplaceFastLoadProvisionalLocked(candidate consensus.Ledger)
 	if !ok || !reporter.IsFastLoadProvisional() {
 		return false
 	}
-	validated := e.validatedLedger()
-	if validated == nil || candidate.ID() == validated.ID() || candidate.Seq() != validated.Seq() {
+	validatedID := e.adaptor.GetValidatedLedgerHash()
+	if validatedID == (consensus.LedgerID{}) || candidate.ID() == validatedID {
+		return false
+	}
+	validated, err := e.adaptor.GetLedger(validatedID)
+	if err != nil || validated == nil || candidate.Seq() != validated.Seq() {
 		return false
 	}
 	return e.isQuorumValidatedCandidateLocked(candidate)
@@ -251,18 +289,23 @@ func (e *Engine) canBeCurrentLocked(candidate consensus.Ledger) bool {
 			return false
 		}
 	}
-	validated := e.validatedLedger()
+	now := e.adaptor.Now()
+	var validated consensus.Ledger
+	if vh := e.adaptor.GetValidatedLedgerHash(); vh != (consensus.LedgerID{}) {
+		if vl, err := e.adaptor.GetLedger(vh); err == nil {
+			validated = vl
+		}
+	}
 	if validated != nil && candidate.Seq() < validated.Seq() {
 		return false
 	}
-	now := e.adaptor.Now().Truncate(time.Second)
 	if validated != nil || candidate.Seq() > 10 {
 		closeTime := candidate.CloseTime()
 		if reporter, ok := candidate.(parentCloseTimeReporter); ok &&
 			!reporter.ParentCloseTime().IsZero() {
 			closeTime = reporter.ParentCloseTime()
 		}
-		gap := now.Sub(closeTime.Truncate(time.Second))
+		gap := now.Sub(closeTime)
 		if gap < 0 {
 			gap = -gap
 		}
@@ -277,7 +320,7 @@ func (e *Engine) canBeCurrentLocked(candidate consensus.Ledger) bool {
 			!reporter.ParentCloseTime().IsZero() {
 			validatedCloseTime = reporter.ParentCloseTime()
 		}
-		if elapsed := now.Sub(validatedCloseTime.Truncate(time.Second)); elapsed > 0 {
+		if elapsed := now.Sub(validatedCloseTime); elapsed > 0 {
 			maxSeq += uint32(elapsed / (2 * time.Second))
 		}
 		if candidate.Seq() > maxSeq {

@@ -64,8 +64,8 @@ func (e *Engine) OnProposal(proposal *consensus.Proposal, originPeer uint64) err
 	// Buffer for future playback, even between rounds.
 	e.proposalTracker.bufferRecent(proposal)
 
-	// Until the next parent is installed, only buffer proposals for replay.
-	if e.phase == consensus.PhaseAccepted || (e.state != nil && e.state.PreRoundTarget != (consensus.LedgerID{})) {
+	// Between rounds (accepted phase) only buffer, don't process.
+	if e.phase == consensus.PhaseAccepted {
 		return nil
 	}
 
@@ -429,7 +429,7 @@ func (e *Engine) TrySwitchToLedger(id consensus.LedgerID) (consensus.LedgerSwitc
 	exactRecoveryTarget := e.mode == consensus.ModeWrongLedger && id == e.wrongLedgerID
 	networkPreferred := e.prevLedger != nil && e.getNetworkLedger() == id
 
-	l, err := e.heldLedger(id)
+	l, err := e.adaptor.GetLedger(id)
 	if err != nil {
 		return consensus.LedgerSwitchIrrelevant, err
 	}

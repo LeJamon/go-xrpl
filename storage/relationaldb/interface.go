@@ -86,6 +86,9 @@ type AccountTxPageOptions struct {
 	Marker    *AccountTxMarker         `json:"marker,omitempty"`
 	Limit     uint32                   `json:"limit"`
 	Delegate  *AccountTxDelegateFilter `json:"delegate,omitempty"`
+	// InclusiveMarker scans the cursor ledger even when the range has moved.
+	// Plain pages return the cursor row, delegated pages skip it.
+	InclusiveMarker bool `json:"inclusive_marker,omitempty"`
 }
 
 // AccountTxResult contains the result of an account transaction query

@@ -611,6 +611,22 @@ func runAccountTransactionRepository(t *testing.T, factory Factory) {
 		t.Fatalf("last newest page marker = %+v, want nil", newest.Marker)
 	}
 
+	inclusive := options
+	inclusive.Marker = nil
+	inclusive.InclusiveMarker = true
+	first, err := repository.GetOldestAccountTxsPage(ctx, inclusive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAccountPage(t, first, inclusive, values[0], values[1])
+	assertMarker(t, first.Marker, 11, 1)
+	inclusive.Marker = first.Marker
+	second, err := repository.GetOldestAccountTxsPage(ctx, inclusive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAccountPage(t, second, inclusive, values[2], values[3])
+
 	boundedOptions := relationaldb.AccountTxPageOptions{
 		Account:   account,
 		MinLedger: 11,
@@ -748,6 +764,17 @@ func runDelegateAccountTransactionRepository(t *testing.T, factory Factory) {
 	if third.Marker != nil {
 		t.Fatalf("last authorizer page marker = %+v, want nil", third.Marker)
 	}
+
+	narrowed := authorizerOptions
+	narrowed.InclusiveMarker = true
+	narrowed.MinLedger, narrowed.MaxLedger = 21, 21
+	narrowed.Marker = second.Marker
+	resumed, err := repository.GetNewestAccountTxsPage(ctx, narrowed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAccountPage(t, resumed, narrowed, transactions[1])
+	assertMarker(t, resumed.Marker, 21, 1)
 
 	reverseOptions := relationaldb.AccountTxPageOptions{
 		Account:  owner,
