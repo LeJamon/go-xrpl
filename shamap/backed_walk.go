@@ -74,7 +74,9 @@ func WithTraversalBudget(ctx context.Context, maxVisits int64) context.Context {
 	return context.WithValue(ctx, traversalBudgetKey{}, budget)
 }
 
-func takeTraversalVisit(ctx context.Context) bool {
+// TakeTraversalVisit charges one node to the shared traversal budget. It returns
+// false when a resumable walk must yield before reading the node.
+func TakeTraversalVisit(ctx context.Context) bool {
 	budget, _ := ctx.Value(traversalBudgetKey{}).(*traversalBudget)
 	return budget == nil || budget.remaining.Add(-1) >= 0
 }

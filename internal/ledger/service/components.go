@@ -55,28 +55,37 @@ type eventPublisher struct {
 	serverStatusCallback    ServerStatusCallback
 }
 
+type failedValidatedLedger struct {
+	tree        *ledger.Ledger
+	historyOnly bool
+}
+
 type historyComponent struct {
 	// mu owns ledger history, hash/cache indexes, and transaction indexes.
 	// Operations that also change the open/closed/validated frontier take
 	// Service.mu first, then mu. History-only queries take only mu.
-	mu                   sync.RWMutex
-	ledgerHistory        map[uint32]*ledger.Ledger
-	ledgerByHash         map[[32]byte]uint32
-	persistedLedgers     map[[32]byte]*ledger.Ledger
-	persistedLedgerFIFO  [][32]byte
-	txIndex              map[[32]byte]uint32
-	txPositionIndex      map[[32]byte]uint32
-	txHashesBySeq        map[uint32][][32]byte
-	completeMu           sync.RWMutex
-	completedLedgers     *completeLedgerSet
+	mu                  sync.RWMutex
+	ledgerHistory       map[uint32]*ledger.Ledger
+	ledgerByHash        map[[32]byte]uint32
+	persistedLedgers    map[[32]byte]*ledger.Ledger
+	persistedLedgerFIFO [][32]byte
+	txIndex             map[[32]byte]uint32
+	txPositionIndex     map[[32]byte]uint32
+	txHashesBySeq       map[uint32][][32]byte
+	completeMu          sync.RWMutex
+	completedLedgers    *completeLedgerSet
+	// historyOnlyLedgers tracks validated writes without reloadable state.
+	// It shares hashes, pending tokens and invalidation with completedLedgers.
+	historyOnlyLedgers   completeLedgerSet
 	completeLedgerHashes map[uint32][32]byte
 	completeLedgerFloor  uint32
 	completeLedgerTokens map[uint32]uint64
+	historyLookups       map[uint32]*historyLookup
 	// failedValidatedLedgers retains the bounded set of validated trees whose
 	// persistence failed after they left the completion set. History eviction
 	// may remove their normal lookup entry, but a local retry still owns these
 	// trees until they are repaired, invalidated, or cross the retention floor.
-	failedValidatedLedgers map[uint32]*ledger.Ledger
+	failedValidatedLedgers map[uint32]failedValidatedLedger
 	// persistFailures counts consecutive failed validated-ledger persists;
 	// completeMu guards it and lastFailedPersist.
 	persistFailures   uint32

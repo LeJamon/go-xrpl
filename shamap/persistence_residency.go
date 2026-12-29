@@ -1,6 +1,134 @@
 package shamap
 
-import "sync"
+import (
+	"bytes"
+	"context"
+	"sync"
+)
+
+// HasResidentOnlyLeaves reports whether the live tree holds leaves that cannot
+// be reloaded from their stored prefix encoding.
+func (sm *SHAMap) HasResidentOnlyLeaves() bool {
+	if sm == nil {
+		return false
+	}
+	sm.tree.mu.RLock()
+	defer sm.tree.mu.RUnlock()
+	return sm.tree.root != nil && needsResidency(sm.tree.root)
+}
+
+// ResidentNode follows only paths to live leaves that cannot be decoded cold.
+type ResidentNode struct {
+	node mapNode
+}
+
+// ResidentStateRoot captures the live paths and their backing, if any.
+func (sm *SHAMap) ResidentStateRoot() (*ResidentNode, Family) {
+	if sm == nil {
+		return nil, nil
+	}
+	sm.tree.mu.RLock()
+	defer sm.tree.mu.RUnlock()
+	if sm.tree.mapType != TypeState || sm.tree.root == nil || !needsResidency(sm.tree.root) {
+		return nil, nil
+	}
+	root := &ResidentNode{node: sm.tree.root}
+	sm.backing.mu.RLock()
+	defer sm.backing.mu.RUnlock()
+	if !sm.backing.access.available() {
+		return root, nil
+	}
+	return root, sm.backing.access.Family
+}
+
+// Child returns nil once the walk leaves a resident path.
+func (r *ResidentNode) Child(branch int) *ResidentNode {
+	if r == nil {
+		return nil
+	}
+	inner, ok := r.node.(*innerNode)
+	if !ok {
+		return nil
+	}
+	child, err := inner.Child(branch)
+	if err != nil || !needsResidency(child) {
+		return nil
+	}
+	return &ResidentNode{node: child}
+}
+
+// MatchLeaf returns the live leaf only for its exact stored encoding.
+func (r *ResidentNode) MatchLeaf(data []byte) LeafReader {
+	if r == nil {
+		return nil
+	}
+	leaf, ok := r.node.(*leafNode)
+	if !ok {
+		return nil
+	}
+	prefix, err := leaf.SerializeWithPrefix()
+	if err != nil || !bytes.Equal(data, prefix) {
+		return nil
+	}
+	return leaf
+}
+
+// ReopenState reuses a live leaf in an older tree. Its path may have split
+// or collapsed, so follow the stored hashes independently of the live path.
+func (r *ResidentNode) ReopenState(ctx context.Context, root [32]byte, family Family, key [32]byte) (*SHAMap, error) {
+	for depth := 0; r != nil && depth < maxDepth; depth++ {
+		if _, ok := r.node.(*leafNode); ok {
+			break
+		}
+		r = r.Child(getBranchAtDepth(key, depth))
+	}
+	if r == nil {
+		return nil, ErrInvalidNodeData
+	}
+	leaf, ok := r.node.(*leafNode)
+	if !ok || leaf.Type() != NodeTypeAccountState || leaf.Item().Key() != key {
+		return nil, ErrInvalidNodeData
+	}
+	sm, err := NewFromRootHashContext(ctx, TypeState, root, family)
+	if err != nil {
+		return nil, err
+	}
+	// Each inner node is private to the new map until the whole path matches.
+	parent := sm.tree.root
+	for depth := range maxDepth {
+		branch := getBranchAtDepth(key, depth)
+		hash := parent.hashes[branch]
+		if isZeroHash(hash) {
+			return nil, ErrInvalidNodeData
+		}
+		data, err := family.Fetch(ctx, hash)
+		if err != nil {
+			return nil, err
+		}
+		if data == nil {
+			return nil, &MissingNodeError{Hash: hash}
+		}
+		parent.pinned |= 1 << branch
+		if hash == leaf.Hash() {
+			if r.MatchLeaf(data) == nil {
+				return nil, ErrInvalidNodeData
+			}
+			parent.children[branch] = leaf
+			return sm, nil
+		}
+		child, err := decodeAndVerifyPrefixNode(data, hash)
+		if err != nil {
+			return nil, err
+		}
+		inner, ok := child.(*innerNode)
+		if !ok {
+			return nil, ErrInvalidNodeData
+		}
+		parent.children[branch] = inner
+		parent = inner
+	}
+	return nil, ErrInvalidNodeData
+}
 
 // CleanResidencyRelease is a one-shot proof that a particular backed-map root
 // may be detached after the caller's storage durability fence completes. It

@@ -872,6 +872,15 @@ func (a *Adaptor) GetValidatedLedgerHash() consensus.LedgerID {
 	return consensus.LedgerID(vl.Hash())
 }
 
+// GetValidatedLedgerIndex returns the installed validated sequence, or zero
+// when no ledger has reached validation quorum.
+func (a *Adaptor) GetValidatedLedgerIndex() uint32 {
+	if a.ledgerService == nil {
+		return 0
+	}
+	return a.ledgerService.GetValidatedLedgerIndex()
+}
+
 func (a *Adaptor) GetMaxDisallowedLedgerSeq() uint32 {
 	return a.maxDisallowedSeq
 }

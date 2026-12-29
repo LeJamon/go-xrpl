@@ -396,6 +396,9 @@ func (s *Service) stateRetentionRootsLocked(ctx context.Context, persist bool) (
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if l.HasResidentOnlyState() {
+			return nil, fmt.Errorf("cannot rotate storage while ledger %d requires resident state", l.Sequence())
+		}
 		if persist {
 			kind := nodestore.NodeAccount
 			store := func(entries []shamap.FlushEntry) error {
@@ -467,8 +470,8 @@ func (s *Service) stateRetentionLedgersLocked() []*ledger.Ledger {
 		add(l)
 	}
 	s.completeMu.RLock()
-	for _, l := range s.failedValidatedLedgers {
-		add(l)
+	for _, failed := range s.failedValidatedLedgers {
+		add(failed.tree)
 	}
 	s.completeMu.RUnlock()
 	for _, job := range s.persistQueue {
@@ -535,7 +538,7 @@ func (s *Service) preserveStateDifference(ctx context.Context, root retainedStat
 		if limit > 0 && visited > limit {
 			return errStateRetentionChanged
 		}
-		node, stored, err := s.loadStoredSHAMapNodeWithFetch(ctx, storedSHAMapNode{hash, depth}, root.kind, fetch)
+		node, stored, err := s.loadStoredSHAMapNodeWithFetch(ctx, storedSHAMapNode{hash: hash, depth: depth}, root.kind, fetch)
 		if err != nil {
 			return err
 		}
@@ -558,7 +561,7 @@ func (s *Service) preserveStateDifference(ctx context.Context, root retainedStat
 		}
 		var prior shamap.InnerNodeReader
 		if old != ([32]byte{}) {
-			oldNode, _, err := s.loadStoredSHAMapNode(ctx, storedSHAMapNode{old, depth}, root.kind)
+			oldNode, _, err := s.loadStoredSHAMapNode(ctx, storedSHAMapNode{hash: old, depth: depth}, root.kind)
 			if err != nil {
 				return err
 			}

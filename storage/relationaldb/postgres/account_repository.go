@@ -80,27 +80,31 @@ func (r *accountTransactionRepository) queryAccountTxsPage(ctx context.Context, 
 	query := accountTxSelect
 	args := []any{options.Account.String()}
 
-	if options.MinLedger > 0 {
-		args = append(args, options.MinLedger)
-		query += fmt.Sprintf(" AND at.ledger_seq >= $%d", len(args))
-	}
-
-	if options.MaxLedger > 0 {
-		args = append(args, options.MaxLedger)
-		query += fmt.Sprintf(" AND at.ledger_seq <= $%d", len(args))
-	}
-
-	// Marker-based pagination: for ASC pages resume after the marker (>),
-	// for DESC pages resume before it (<).
-	if options.Marker != nil {
-		args = append(args, options.Marker.LedgerSeq, options.Marker.TxnSeq)
-		seqArg, txnArg := len(args)-1, len(args)
-		sequenceCmp := markerCmp
-		if options.Delegate != nil {
-			sequenceCmp += "="
+	if options.Marker != nil && options.InclusiveMarker {
+		adjacent := options.MarkerRange(markerCmp == ">")
+		args = append(args, adjacent.Min, adjacent.Max, options.Marker.LedgerSeq, options.Marker.TxnSeq)
+		query += " AND (at.ledger_seq BETWEEN $2 AND $3 OR (at.ledger_seq = $4 AND at.txn_seq " + markerCmp + "= $5))"
+	} else {
+		if options.MinLedger > 0 {
+			args = append(args, options.MinLedger)
+			query += fmt.Sprintf(" AND at.ledger_seq >= $%d", len(args))
 		}
-		query += fmt.Sprintf(" AND (at.ledger_seq %s $%d OR (at.ledger_seq = $%d AND at.txn_seq %s $%d))",
-			markerCmp, seqArg, seqArg, sequenceCmp, txnArg)
+
+		if options.MaxLedger > 0 {
+			args = append(args, options.MaxLedger)
+			query += fmt.Sprintf(" AND at.ledger_seq <= $%d", len(args))
+		}
+
+		if options.Marker != nil {
+			args = append(args, options.Marker.LedgerSeq, options.Marker.TxnSeq)
+			seqArg, txnArg := len(args)-1, len(args)
+			sequenceCmp := markerCmp
+			if options.Delegate != nil {
+				sequenceCmp += "="
+			}
+			query += fmt.Sprintf(" AND (at.ledger_seq %s $%d OR (at.ledger_seq = $%d AND at.txn_seq %s $%d))",
+				markerCmp, seqArg, seqArg, sequenceCmp, txnArg)
+		}
 	}
 
 	query += " ORDER BY at.ledger_seq " + orderDir + ", at.txn_seq " + orderDir

@@ -6,13 +6,138 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
+	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
+	"github.com/LeJamon/go-xrpl/internal/tx/all"
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/storage/nodestore"
 	"github.com/stretchr/testify/require"
 )
+
+func closeAmendmentVote(t *testing.T, svc *Service, votes int, majority bool) *ledger.Ledger {
+	t.Helper()
+	id := amendment.FeatureFixBatchV1_2
+	parent := svc.GetClosedLedger()
+	in := amendmentvote.Inputs{
+		UpcomingSeq:        parent.Sequence() + 1,
+		TrustedValidations: 1,
+		Votes:              map[[32]byte]int{id: votes},
+		Stances:            map[[32]byte]amendmentvote.Stance{id: amendmentvote.VoteUp},
+	}
+	if majority {
+		in.Majority = map[[32]byte]time.Time{id: parent.ParentCloseTime()}
+	}
+	blobs, err := amendmentvote.DoVoting(in)
+	require.NoError(t, err)
+	at := parent.CloseTime().Add(10 * time.Second)
+	seq, err := svc.AcceptConsensusResult(t.Context(), parent, blobs, nil, at, true)
+	require.NoError(t, err)
+	closed := svc.GetClosedLedger()
+	require.EqualValues(t, len(blobs), closed.TxCount())
+	svc.SetValidatedLedgerAt(seq, closed.Hash(), at)
+	svc.FlushPersists()
+	require.Equal(t, closed.Hash(), svc.GetValidatedLedger().Hash())
+	require.Eventually(t, func() bool {
+		info := svc.GetServerInfo()
+		return info.HavePublished && info.PublishedLedgerSeq == seq
+	}, progressTimeout, time.Millisecond)
+	return closed
+}
+
+func TestValidatedStateBaseLastMajorityLoss(t *testing.T) {
+	all.RegisterAll()
+	for _, restore := range []bool{false, true} {
+		name := "resident only"
+		if restore {
+			name = "majority regained"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			db := newTestNodeStore(t, 100_000)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			svc := newFastLoadCheckpointService(t, db, newTestRepositories(t, ctx), true)
+			svc.config.LedgerCacheSize = 1
+			require.NoError(t, svc.Start())
+			t.Cleanup(svc.Stop)
+			svc.StopStateBaseRecertification()
+			first := svc.GetClosedLedger().Sequence()
+
+			closeLedger := func(votes int, majority bool) *ledger.Ledger {
+				t.Helper()
+				closed := closeAmendmentVote(t, svc, votes, majority)
+				seq := closed.Sequence()
+				info := svc.GetServerInfo()
+				require.Equal(t, formatRange(first, seq), info.CompleteLedgers)
+				require.True(t, info.HaveValidatedRange)
+				require.Equal(t, first, info.ValidatedRangeMin)
+				require.Equal(t, seq, info.ValidatedRangeMax)
+				failures, _ := svc.ValidatedPersistFailures()
+				require.Zero(t, failures)
+				return closed
+			}
+
+			parent := closeLedger(1, false)
+			require.NoError(t, svc.recertifyValidatedStateBase(ctx))
+			cert, found := svc.currentValidatedStateBaseProof()
+			require.True(t, found)
+			require.Equal(t, parent.Hash(), cert.ledgerHash)
+			for _, majority := range []bool{true, false} {
+				child := closeLedger(0, majority)
+				data, err := child.Read(keylet.Amendments())
+				require.NoError(t, err)
+				require.Equal(t, []byte{0x11, 0, 0x66, 0x22, 0, 0, 0, 0}, data)
+				_, err = svc.loadStoredLedgerByHash(ctx, child.Hash())
+				require.ErrorIs(t, err, shamap.ErrInvalidNodeData)
+				require.False(t, svc.HasCompleteLedgerHash(child.Sequence(), child.Hash()))
+				require.False(t, svc.lookupReplayProof(child.Header(), cert.nodeStoreFingerprint, false))
+				proof, found := svc.currentValidatedStateBaseProof()
+				require.True(t, found)
+				require.Equal(t, cert, proof)
+				_, release, available, err := svc.AcquireValidatedStateBase(ctx)
+				require.NoError(t, err)
+				require.False(t, available)
+				require.Nil(t, release)
+			}
+			loss := parent.Sequence() + 1
+			require.Nil(t, svc.historyComponent.ledgerBySequence(loss))
+			require.False(t, svc.HasCompleteLedger(loss))
+			missing, ok := svc.NewestMissingLedger(loss + 2)
+			require.True(t, ok)
+			require.Equal(t, first-1, missing)
+			_, _, err := svc.PrepareStateRetention(ctx, parent.Sequence(), nil)
+			require.ErrorContains(t, err, "requires resident state")
+			require.False(t, svc.ReplayBlocked())
+
+			if restore {
+				recovered := closeLedger(1, false)
+				require.NoError(t, svc.recertifyValidatedStateBase(ctx))
+				root, release, available, err := svc.AcquireValidatedStateBase(ctx)
+				require.NoError(t, err)
+				require.True(t, available)
+				release()
+				require.Equal(t, recovered.Header().AccountHash, root)
+				cold, err := svc.loadStoredLedgerByHash(ctx, recovered.Hash())
+				require.NoError(t, err)
+				require.Equal(t, recovered.Hash(), cold.Hash())
+				require.Nil(t, svc.historyComponent.ledgerBySequence(recovered.Sequence()-1))
+				seq, guard, err := svc.PrepareStateRetention(ctx, parent.Sequence(), nil)
+				require.NoError(t, err)
+				require.Equal(t, recovered.Sequence(), seq)
+				unlock, err := guard(ctx)
+				require.NoError(t, err)
+				unlock()
+			}
+			svc.Stop()
+			prepared, err := svc.PrepareFastLoadCheckpoint(ctx)
+			require.NoError(t, err)
+			require.Equal(t, restore, prepared)
+		})
+	}
+}
 
 func newPendingStateBaseCandidate(t *testing.T) (*Service, *ledger.Ledger, []*ledger.Ledger) {
 	t.Helper()

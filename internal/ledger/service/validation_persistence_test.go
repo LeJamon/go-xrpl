@@ -10,6 +10,15 @@ import (
 )
 
 func TestValidationProgressesDuringTransactionPersistence(t *testing.T) {
+	testValidationDuringPersistence(t, false)
+}
+
+func TestValidationProgressesDuringStatePersistence(t *testing.T) {
+	testValidationDuringPersistence(t, true)
+}
+
+func testValidationDuringPersistence(t *testing.T, state bool) {
+	t.Helper()
 	svc, err := New(DefaultConfig())
 	require.NoError(t, err)
 	require.NoError(t, svc.Start())
@@ -27,8 +36,12 @@ func TestValidationProgressesDuringTransactionPersistence(t *testing.T) {
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
 	persisted := make(chan error, 1)
+	store := closed.StoreTransactionDirty
+	if state {
+		store = closed.StoreStateDirty
+	}
 	go func() {
-		persisted <- closed.StoreTransactionDirty(func([]shamap.FlushEntry) error {
+		persisted <- store(func([]shamap.FlushEntry) error {
 			close(entered)
 			<-release
 			return nil
@@ -37,7 +50,7 @@ func TestValidationProgressesDuringTransactionPersistence(t *testing.T) {
 	select {
 	case <-entered:
 	case <-time.After(progressTimeout):
-		t.Fatal("transaction persistence did not reach storage")
+		t.Fatal("persistence did not reach storage")
 	}
 
 	validated := make(chan struct{})
@@ -48,7 +61,7 @@ func TestValidationProgressesDuringTransactionPersistence(t *testing.T) {
 	select {
 	case <-validated:
 	case <-time.After(progressTimeout):
-		t.Fatal("validation blocked behind transaction persistence")
+		t.Fatal("validation blocked behind persistence")
 	}
 	require.Equal(t, hash, svc.GetValidatedLedger().Hash())
 	require.True(t, closed.IsValidated())
@@ -67,13 +80,13 @@ func TestValidationProgressesDuringTransactionPersistence(t *testing.T) {
 	case err := <-admitted:
 		require.NoError(t, err)
 	case <-time.After(progressTimeout):
-		t.Fatal("consensus admission blocked behind transaction persistence")
+		t.Fatal("consensus admission blocked behind persistence")
 	}
 	unblock()
 	select {
 	case err := <-persisted:
 		require.NoError(t, err)
 	case <-time.After(progressTimeout):
-		t.Fatal("transaction persistence did not finish")
+		t.Fatal("persistence did not finish")
 	}
 }
