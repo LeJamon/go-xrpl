@@ -9,6 +9,7 @@ import (
 	"math"
 	"time"
 
+	codec "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
@@ -71,6 +72,14 @@ func iterateBookDirectories(ctx context.Context, targetLedger *ledger.Ledger, af
 func BookOffers(ctx context.Context, targetLedger *ledger.Ledger, validated bool, takerGets, takerPays tx.Amount, taker, domainHex string, limit uint32, marker string, withProofs bool) (*BookOffersResult, error) {
 	view := contextLedgerView{Ledger: targetLedger, ctx: ctx}
 	numberContext := tx.NumberContextForRules(nil)
+
+	// Funds and decoded offers must use the same spelling of an issued currency.
+	for _, side := range []*tx.Amount{&takerGets, &takerPays} {
+		if len(side.Currency) == 40 {
+			raw := keylet.CurrencyBytes(side.Currency)
+			side.Currency, _ = codec.DecodeCurrencyCode(raw[:])
+		}
+	}
 
 	bookBase, err := computeBookBase(takerPays, takerGets, domainHex)
 	if err != nil {
