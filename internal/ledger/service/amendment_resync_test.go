@@ -7,6 +7,8 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/shamap"
+	"github.com/LeJamon/go-xrpl/shamap/backend"
 	"github.com/stretchr/testify/require"
 )
 
@@ -47,6 +49,43 @@ func TestService_TableResync(t *testing.T) {
 		"lastUpdateSeq must advance after the resync")
 
 	require.False(t, svc.IsAmendmentBlocked(), "all genesis amendments are supported")
+}
+
+func TestAmendmentResyncRetriesWithinWindow(t *testing.T) {
+	id := [32]byte{0xab}
+	data, err := pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{
+		Amendments: [][32]byte{amendment.FeatureDID},
+		Majorities: []pseudo.MajorityEntry{{Amendment: id, CloseTime: 123}},
+	})
+	require.NoError(t, err)
+	state := shamap.New(shamap.TypeState)
+	require.NoError(t, state.Put(keylet.Amendments().Key, data))
+	store := backend.NewMemory()
+	require.NoError(t, state.StoreDirty(func(entries []shamap.FlushEntry) error {
+		return store.StoreBatch(t.Context(), entries)
+	}))
+	first := replayAdmissionLedger(t, 257, [32]byte{1}, [32]byte{}, state, shamap.New(shamap.TypeTransaction))
+	missing := admissionMissingFamily{Family: store, root: first.Header().AccountHash}
+	first.SetStateMapFamily(missing)
+	release := first.PrepareCleanResidencyRelease(missing)
+	require.NotNil(t, release)
+	release()
+	_, err = first.Read(keylet.Amendments())
+	require.Error(t, err)
+
+	tbl := amendment.NewTable()
+	svc, err := New(Config{Table: tbl})
+	require.NoError(t, err)
+	svc.syncTable(first)
+	require.True(t, tbl.NeedValidatedLedger(258))
+	require.False(t, tbl.IsEnabled(amendment.FeatureDID))
+
+	next := replayAdmissionLedger(t, 258, [32]byte{2}, first.Hash(), state, shamap.New(shamap.TypeTransaction))
+	svc.syncTable(next)
+	require.False(t, tbl.NeedValidatedLedger(258))
+	require.True(t, tbl.IsEnabled(amendment.FeatureDID))
+	_, retained := tbl.EntryName(id)
+	require.True(t, retained)
 }
 
 // TestService_SetAmendmentVote verifies operator veto/upvote mutate the table.

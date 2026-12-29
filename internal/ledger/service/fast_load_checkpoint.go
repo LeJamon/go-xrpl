@@ -611,6 +611,10 @@ func (s *Service) PrepareFastLoadCheckpoint(ctx context.Context) (bool, error) {
 	if !stopped {
 		return false, errors.New("prepare fast-load checkpoint before ledger service stopped")
 	}
+	validated := s.GetValidatedLedger()
+	if validated != nil && validated.HasResidentOnlyState() {
+		return false, nil
+	}
 	if s.fastLoadCheckpointState.Load() != fastLoadCheckpointEligible {
 		if s.fastLoadCheckpointState.Load() != fastLoadCheckpointInvalidated {
 			s.logger.Info("Fast-load checkpoint not prepared", "reason", "run is not eligible")
@@ -624,9 +628,6 @@ func (s *Service) PrepareFastLoadCheckpoint(ctx context.Context) (bool, error) {
 	if err := s.nodeStore.database().Sync(ctx); err != nil {
 		return false, fmt.Errorf("sync NodeStore before fast-load checkpoint: %w", err)
 	}
-	s.mu.RLock()
-	validated := s.validatedLedger
-	s.mu.RUnlock()
 	if validated == nil || !validated.IsValidated() || !s.hasCompleteLedger(validated) {
 		return false, errors.New("latest validated ledger is not durably complete")
 	}

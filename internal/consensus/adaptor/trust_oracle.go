@@ -18,6 +18,11 @@ import (
 	"github.com/LeJamon/go-xrpl/version"
 )
 
+// HasValidatorKeys reports configuration independently of current signing eligibility.
+func (a *Adaptor) HasValidatorKeys() bool {
+	return a.identity != nil
+}
+
 func (a *Adaptor) IsValidator() bool {
 	return a.identity != nil && a.withCurrentSigningKey(func() {}) && !a.replayBlocked()
 }

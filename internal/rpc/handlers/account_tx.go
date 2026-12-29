@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
@@ -52,7 +51,8 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		}
 	}
 
-	limit, limitErr := readLimitField(params, limitAccountTx, ctx.Role.IsUnlimited())
+	unlimited := ctx.Role.IsUnlimited()
+	limit, limitErr := readLimitField(params, limitAccountTx, unlimited)
 	if limitErr != nil {
 		return nil, limitErr
 	}
@@ -101,12 +101,13 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 
 	ledgerService := ctx.Services.Ledger()
 	serverInfo := ledgerService.GetServerInfo()
-	ledgerIndexMin, ledgerIndexMax, ledgerErr := resolveAccountTxLedgerSelection(ctx, ledgerSelection, serverInfo.CompleteLedgers)
+	ledgerIndexMin, ledgerIndexMax, ledgerErr := resolveAccountTxLedgerSelection(ctx, ledgerSelection, &serverInfo)
 	if ledgerErr != nil {
 		return nil, ledgerErr
 	}
 
 	setLoadMedium(ctx)
+	pageSize := accountTxPageSize(limit, binary, unlimited)
 	var result *types.AccountTxResult
 	var err error
 	if delegate == nil {
@@ -115,7 +116,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 			account,
 			ledgerIndexMin,
 			ledgerIndexMax,
-			limit,
+			pageSize,
 			marker,
 			forward,
 		)
@@ -129,7 +130,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 			account,
 			ledgerIndexMin,
 			ledgerIndexMax,
-			limit,
+			pageSize,
 			marker,
 			forward,
 			delegate,
@@ -153,7 +154,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		"account":          result.Account,
 		"ledger_index_min": result.LedgerMin,
 		"ledger_index_max": result.LedgerMax,
-		"limit":            result.Limit,
+		"limit":            limit,
 		"transactions":     transactions,
 		"validated":        result.Validated,
 	}
@@ -170,6 +171,18 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	}
 
 	return response, nil
+}
+
+// The response echoes the RPC limit even when the database scans a smaller page.
+func accountTxPageSize(limit uint32, binary, unlimited bool) uint32 {
+	pageSize := uint32(200)
+	if binary {
+		pageSize = 500
+	}
+	if limit == math.MaxUint32 || (!unlimited && limit > pageSize) {
+		return pageSize
+	}
+	return limit
 }
 
 type binaryAccountTx struct {
@@ -408,15 +421,15 @@ func parseAccountTxLedgerSelection(ctx *types.RpcContext, fields map[string]json
 	}
 }
 
-func resolveAccountTxLedgerSelection(ctx *types.RpcContext, selection accountTxLedgerSelection, completeLedgers string) (int64, int64, *rpcerrors.RpcError) {
-	validatedMin, validatedMax, ok := accountTxValidatedRange(completeLedgers)
-	if !ok {
+func resolveAccountTxLedgerSelection(ctx *types.RpcContext, selection accountTxLedgerSelection, info *types.LedgerServerInfo) (int64, int64, *rpcerrors.RpcError) {
+	if !info.HaveValidatedRange {
 		if ctx.ApiVersion == types.ApiVersion1 {
 			return 0, 0, rpcerrors.NewRpcError(rpcerrors.RpcLGR_IDXS_INVALID, "lgrIdxsInvalid", "lgrIdxsInvalid", "Ledger indexes invalid.")
 		}
 		return 0, 0, rpcerrors.NewRpcError(rpcerrors.RpcNOT_SYNCED, "notSynced", "notSynced", "Not synced to the network.")
 	}
 
+	validatedMin, validatedMax := info.ValidatedRangeMin, info.ValidatedRangeMax
 	if selection.hasRange {
 		if ctx.ApiVersion > 1 &&
 			((selection.max > validatedMax && selection.max != math.MaxUint32) ||
@@ -450,23 +463,6 @@ func resolveAccountTxLedgerSelection(ctx *types.RpcContext, selection accountTxL
 		return 0, 0, rpcerrors.NewRpcError(rpcerrors.RpcLGR_NOT_VALIDATED, "lgrNotValidated", "lgrNotValidated", "Ledger not validated.")
 	}
 	return int64(ledger.Sequence()), int64(ledger.Sequence()), nil
-}
-
-func accountTxValidatedRange(complete string) (uint32, uint32, bool) {
-	parts := strings.Split(complete, ",")
-	if len(parts) == 0 || strings.TrimSpace(parts[0]) == "" {
-		return 0, 0, false
-	}
-	bounds := strings.Split(strings.TrimSpace(parts[len(parts)-1]), "-")
-	minParsed, minErr := strconv.ParseUint(bounds[0], 10, 32)
-	maxParsed := minParsed
-	var maxErr error
-	if len(bounds) > 1 {
-		maxParsed, maxErr = strconv.ParseUint(bounds[len(bounds)-1], 10, 32)
-	}
-	min, max := uint32(minParsed), uint32(maxParsed)
-	minOK, maxOK := minErr == nil, maxErr == nil
-	return min, max, minOK && maxOK && min <= max
 }
 
 func accountTxRangeBound(raw json.RawMessage, negativeDefault uint32) (uint32, *rpcerrors.RpcError) {

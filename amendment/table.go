@@ -21,6 +21,9 @@ const majorityTimeSeconds uint32 = 14 * 24 * 60 * 60
 type Table struct {
 	mu sync.RWMutex
 
+	// Accepted activations are visible to feature requests before validation.
+	accepted map[[32]byte]bool
+
 	// enabled tracks which amendments are currently enabled in the ledger
 	enabled map[[32]byte]bool
 
@@ -30,7 +33,7 @@ type Table struct {
 	// upVoted tracks amendments explicitly voted for by the operator
 	upVoted map[[32]byte]bool
 
-	// entries retains amendments learned through votes or validated majorities.
+	// Validated majority entries remain addressable after they lose majority.
 	entries map[[32]byte]string
 
 	// unsupportedEnabled is set once an amendment this build does not support
@@ -111,6 +114,7 @@ func (t *Table) IsSupported(featureID [32]byte) bool {
 func (t *Table) Enable(featureID [32]byte) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	delete(t.accepted, featureID)
 	t.enabled[featureID] = true
 	if !isSupported(featureID) {
 		t.unsupportedEnabled = true
@@ -195,6 +199,67 @@ func (t *Table) EntryName(featureID [32]byte) (string, bool) {
 	defer t.mu.RUnlock()
 	name, ok := t.entries[featureID]
 	return name, ok
+}
+
+// RecordFeatureActivations publishes successful local activations for feature
+// queries. A late validation of the parent still has its own majority window.
+func (t *Table) RecordFeatureActivations(ids [][32]byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.accepted == nil {
+		t.accepted = make(map[[32]byte]bool)
+	}
+	for _, id := range ids {
+		t.accepted[id] = true
+		if !isSupported(id) {
+			if _, named := t.entries[id]; !named {
+				t.entries[id] = ""
+			}
+		}
+	}
+}
+
+// FeatureSnapshot includes locally accepted activations before quorum.
+func (t *Table) FeatureSnapshot() *Table {
+	view := t.Clone()
+	for id := range view.accepted {
+		view.Enable(id)
+	}
+	return view
+}
+
+// FindEntry resolves a live table name. A stored name replaces the registry
+// name, even when the amendment is supported by this build.
+func (t *Table) FindEntry(name string) [32]byte {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	var match [32]byte
+	found := false
+	consider := func(id [32]byte) {
+		entry := t.entries[id]
+		if f := features[id]; entry == "" && f != nil && f.Supported == SupportedYes {
+			entry = f.Name
+		}
+		// Use a stable order when several entries have the same name.
+		if entry == name && (!found || bytes.Compare(id[:], match[:]) < 0) {
+			match, found = id, true
+		}
+	}
+	if f := featuresByName[name]; f != nil && f.Supported == SupportedYes {
+		consider(f.ID)
+	}
+	for id := range t.entries {
+		consider(id)
+	}
+	if name == "" {
+		for id := range t.enabled {
+			consider(id)
+		}
+		for id := range t.upVoted {
+			consider(id)
+		}
+	}
+	return match
 }
 
 // EntryIDs returns retained and explicitly upvoted amendment IDs.
@@ -406,6 +471,7 @@ func (t *Table) Clone() *Table {
 	for id, name := range t.entries {
 		clone.entries[id] = name
 	}
+	clone.accepted = maps.Clone(t.accepted)
 	clone.unsupportedEnabled = t.unsupportedEnabled
 	clone.blocked = t.blocked
 	clone.lastUpdateSeq = t.lastUpdateSeq

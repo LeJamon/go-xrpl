@@ -9,6 +9,23 @@ import "testing"
 // unknownAmendment is a hash not present in the registry.
 var unknownAmendment = [32]byte{0xDE, 0xAD, 0xBE, 0xEF}
 
+func TestFeatureSnapshotKeepsActivationAheadOfValidation(t *testing.T) {
+	table := NewTable()
+	table.DoValidatedLedger(256, nil, nil)
+	table.RecordFeatureActivations([][32]byte{unknownAmendment})
+	table.DoValidatedLedger(512, nil, map[[32]byte]uint32{unknownAmendment: 123})
+	if !table.FeatureSnapshot().IsEnabled(unknownAmendment) || table.FindEntry("") != unknownAmendment {
+		t.Fatal("late parent hid a live feature")
+	}
+	if at, ok := table.FirstUnsupportedExpected(); !ok || at != 123+majorityTimeSeconds {
+		t.Fatal("a feature query lost the validated majority warning")
+	}
+	table.DoValidatedLedger(513, map[[32]byte]bool{unknownAmendment: true}, nil)
+	if !table.IsBlocked() || !table.FeatureSnapshot().IsEnabled(unknownAmendment) {
+		t.Fatal("lost the validated activation")
+	}
+}
+
 func TestEnable_TracksUnsupported(t *testing.T) {
 	tbl := NewTable()
 
@@ -126,7 +143,13 @@ func TestDoValidatedLedger_KeepsMajorityEntries(t *testing.T) {
 		FeatureMPTokensV2: 100,
 		unknownAmendment:  200,
 	})
+	if at, ok := tbl.FirstUnsupportedExpected(); !ok || at != 100+majorityTimeSeconds {
+		t.Fatalf("first projected activation = (%d, %t), want the earlier majority", at, ok)
+	}
 	tbl.DoValidatedLedger(513, nil, nil)
+	if _, ok := tbl.FirstUnsupportedExpected(); ok {
+		t.Fatal("lost majorities must clear the projected activation")
+	}
 	if name, ok := tbl.EntryName(unknownAmendment); !ok || name != "" {
 		t.Fatalf("previous majority entry = (%q, %t), want an unnamed entry", name, ok)
 	}
