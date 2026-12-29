@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
@@ -57,6 +58,9 @@ func TestTxStoredCTID(t *testing.T) {
 			require.Equal(t, ter.TesSUCCESS, result.Result)
 			seq, err := live.AcceptLedger(t.Context())
 			require.NoError(t, err)
+			require.Eventually(t, func() bool {
+				return live.GetServerInfo().ValidatedRangeMax == seq
+			}, 5*time.Second, time.Millisecond)
 			stored, err := live.GetTransaction(result.Hash)
 			require.NoError(t, err)
 			id, encodable := handlers.EncodeCTID(seq, stored.TxIndex, network)
