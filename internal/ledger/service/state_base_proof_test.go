@@ -123,6 +123,13 @@ func TestValidatedStateBaseLastMajorityLoss(t *testing.T) {
 				cold, err := svc.loadStoredLedgerByHash(ctx, recovered.Hash())
 				require.NoError(t, err)
 				require.Equal(t, recovered.Hash(), cold.Hash())
+				require.Nil(t, svc.historyComponent.ledgerBySequence(recovered.Sequence()-1))
+				seq, guard, err := svc.PrepareStateRetention(ctx, parent.Sequence(), nil)
+				require.NoError(t, err)
+				require.Equal(t, recovered.Sequence(), seq)
+				unlock, err := guard(ctx)
+				require.NoError(t, err)
+				unlock()
 			}
 			svc.Stop()
 			prepared, err := svc.PrepareFastLoadCheckpoint(ctx)
