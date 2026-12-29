@@ -177,7 +177,7 @@ func (s *Service) storedLedgerByHash(ctx context.Context, hash [32]byte) (*ledge
 			return nil, err
 		}
 	}
-	if s.nodeStore == nil || s.shamapFamily == nil || s.relationalDB == nil || s.relationalDB.Ledger() == nil {
+	if s.nodeStore == nil || s.shamapFamily == nil {
 		return nil, svcerr.ErrLedgerNotFound
 	}
 	loaded, err := s.loadPersistedLedgerByHash(ctx, hash)

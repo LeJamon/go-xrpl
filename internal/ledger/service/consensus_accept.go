@@ -287,6 +287,12 @@ func (s *Service) acceptConsensusResult(
 			s.closedLedger = closed
 			s.putHistoryLocked(closed)
 		}
+		// Expose accepted activations without advancing the validated majority window.
+		if s.amendmentTable != nil {
+			for _, id := range stagedResults.activations {
+				s.amendmentTable.Enable(id)
+			}
+		}
 		// The closed-frontier assignment linearizes publication. Release before
 		// persistence; s.mu still hides the remaining successor transition.
 		if releasePublication != nil {

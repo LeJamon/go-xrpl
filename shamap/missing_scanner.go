@@ -296,7 +296,7 @@ func (sm *SHAMap) scanBackedLane(
 				sm.observeBackedScanFrame(lane, frame)
 				continue
 			}
-			if !takeTraversalVisit(ctx) {
+			if !TakeTraversalVisit(ctx) {
 				return false, ErrTraversalBudget
 			}
 			sm.acquisition.stats.nodesDescended.Add(1)
@@ -531,7 +531,7 @@ func (sm *SHAMap) scanBackedContext(
 	if root.IsDirty() {
 		return MissingNodesResult{Nodes: missing, Status: MissingNodesPersistence}, nil
 	}
-	if !takeTraversalVisit(ctx) {
+	if !TakeTraversalVisit(ctx) {
 		return MissingNodesResult{Nodes: missing, Status: MissingNodesMore, reason: missingNodesTraversalYield}, nil
 	}
 	sm.acquisition.stats.durableReads.Add(1)

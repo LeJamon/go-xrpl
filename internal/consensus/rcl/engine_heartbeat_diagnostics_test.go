@@ -50,14 +50,14 @@ func (a *heartbeatDiagnosticAdaptor) GetPendingTxs() [][]byte {
 	return a.mockAdaptor.GetPendingTxs()
 }
 
-func (a *heartbeatDiagnosticAdaptor) IsValidator() bool {
+func (a *heartbeatDiagnosticAdaptor) GetTrustedValidatorsAndQuorum() ([]consensus.NodeID, int) {
 	if a.validatorStarted != nil {
 		a.validatorStartOnce.Do(func() { close(a.validatorStarted) })
 	}
 	if a.validatorRelease != nil {
 		<-a.validatorRelease
 	}
-	return a.mockAdaptor.IsValidator()
+	return a.mockAdaptor.GetTrustedValidatorsAndQuorum()
 }
 
 func TestEngineHeartbeatSlowStageDiagnostics(t *testing.T) {

@@ -10,9 +10,13 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/config"
+	"github.com/LeJamon/go-xrpl/drops"
+	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/rpc"
@@ -20,6 +24,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/internal/tx/all"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/keylet"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
@@ -98,6 +103,94 @@ func TestFreshStandaloneFeatureVotes(t *testing.T) {
 			entry, rpcErr := method.Handle(ctx, json.RawMessage(fmt.Sprintf(`{"feature":%q}`, name)))
 			require.Nil(t, rpcErr)
 			require.Equal(t, map[string]any{hash: want}, entry)
+		}
+	}
+}
+
+func TestFeatureVoteBeforeActivationQuorum(t *testing.T) {
+	all.RegisterAll()
+	id := amendment.FeatureFixBatchV1_2
+	hash := protocol.Hash256Hex(id)
+	table := amendment.NewTable()
+	table.UpVote(id)
+	cfg := genesis.DefaultConfig()
+	cfg.Amendments = [][32]byte{amendment.FeatureXRPFees, amendment.FeatureFixPreviousTxnID}
+	svc, err := service.New(service.Config{GenesisConfig: cfg, Table: table})
+	require.NoError(t, err)
+	require.NoError(t, svc.Start())
+	t.Cleanup(svc.Stop)
+	g, err := genesis.Create(cfg)
+	require.NoError(t, err)
+	tip, err := ledger.FromGenesis(g.Header, g.StateMap, g.TxMap, drops.DefaultFees())
+	require.NoError(t, err)
+	since := protocol.FromRippleTime(850_000_000)
+	const hold = 14 * 24 * time.Hour
+	for seq := uint32(2); seq <= 513; seq++ {
+		at := since.Add((time.Duration(seq) - 256) * 10 * time.Second)
+		if seq >= 511 {
+			at = since.Add(hold + time.Duration(seq-511)*10*time.Second)
+		}
+		if seq == 257 || seq == 513 {
+			in := amendmentvote.Inputs{
+				UpcomingSeq: seq, CloseTime: tip.ParentCloseTime(), MajorityTimeout: hold,
+				TrustedValidations: 1, Votes: map[[32]byte]int{id: 1},
+				Stances: map[[32]byte]amendmentvote.Stance{id: amendmentvote.VoteUp},
+			}
+			if seq == 513 {
+				in.Majority = map[[32]byte]time.Time{id: since}
+			}
+			blobs, err := amendmentvote.DoVoting(in)
+			require.NoError(t, err)
+			require.Len(t, blobs, 1)
+			if seq == 513 {
+				_, err = svc.AcceptConsensusResultWithPublicationGuard(t.Context(), tip, blobs, nil, at, true, 0,
+					func(*ledger.Ledger) (func(), error) { return nil, service.ErrConsensusPublicationStale })
+				require.ErrorIs(t, err, service.ErrConsensusPublicationStale)
+				require.False(t, table.IsEnabled(id))
+			}
+			_, err = svc.AcceptConsensusResult(t.Context(), tip, blobs, nil, at, true)
+			require.NoError(t, err)
+			tip = svc.GetClosedLedger()
+			if seq == 257 {
+				svc.SetValidatedLedgerAt(seq, tip.Hash(), at)
+				require.False(t, table.IsEnabled(id))
+			}
+			continue
+		}
+		tip, err = ledger.NewOpen(tip, at)
+		require.NoError(t, err)
+		require.NoError(t, tip.Close(at, 0))
+		if seq == 256 || seq == 512 {
+			require.NoError(t, svc.SwitchToPreferredLedger(tip))
+			svc.SetValidatedLedgerAt(seq, tip.Hash(), at)
+		}
+	}
+	require.EqualValues(t, 512, svc.GetValidatedLedgerIndex())
+	require.EqualValues(t, 513, tip.Sequence())
+	require.True(t, table.IsEnabled(id))
+	services := types.NewTestServiceGraph(types.NewServiceContainer(adapter.NewLedgerServiceAdapter(svc)))
+	method := &handlers.FeatureMethod{}
+	for _, validated := range []bool{false, true} {
+		if validated {
+			svc.SetValidatedLedgerAt(513, tip.Hash(), tip.CloseTime())
+			require.EqualValues(t, 513, svc.GetValidatedLedgerIndex())
+		}
+		for _, role := range []types.Role{types.RoleGuest, types.RoleAdmin} {
+			ctx := &types.RpcContext{Context: t.Context(), Services: services, Role: role, ApiVersion: types.ApiVersion2}
+			info := map[string]any{"name": "fixBatchV1_2", "enabled": true, "supported": true}
+			want := map[string]any{hash: info}
+			if !validated {
+				want["majority"] = protocol.ToRippleTime(since)
+			}
+			entry, rpcErr := method.Handle(ctx, json.RawMessage(`{"feature":"fixBatchV1_2"}`))
+			require.Nil(t, rpcErr)
+			require.Equal(t, want, entry)
+			list, rpcErr := method.Handle(ctx, nil)
+			require.Nil(t, rpcErr)
+			if !validated {
+				info["majority"] = protocol.ToRippleTime(since)
+			}
+			require.Equal(t, info, list.(map[string]any)["features"].(map[string]any)[hash])
 		}
 	}
 }

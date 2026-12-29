@@ -32,11 +32,11 @@ type EnableAmendment struct {
 
 // Flags for EnableAmendment pseudo-transactions
 const (
-	// tfGotMajority indicates the amendment gained majority support
-	tfGotMajority uint32 = 0x00010000
+	// TfGotMajority indicates the amendment gained majority support
+	TfGotMajority uint32 = 0x00010000
 
-	// tfLostMajority indicates the amendment lost majority support
-	tfLostMajority uint32 = 0x00020000
+	// TfLostMajority indicates the amendment lost majority support
+	TfLostMajority uint32 = 0x00020000
 )
 
 func (e *EnableAmendment) TxType() tx.Type {
@@ -100,8 +100,8 @@ func (e *EnableAmendment) Apply(ctx *tx.ApplyContext) ter.Result {
 	if e.Common.Flags != nil {
 		flags = *e.Common.Flags
 	}
-	gotMajority := (flags & tfGotMajority) != 0
-	lostMajority := (flags & tfLostMajority) != 0
+	gotMajority := (flags & TfGotMajority) != 0
+	lostMajority := (flags & TfLostMajority) != 0
 
 	if gotMajority && lostMajority {
 		return ter.TemINVALID_FLAG
@@ -155,18 +155,13 @@ func (e *EnableAmendment) Apply(ctx *tx.ApplyContext) ter.Result {
 		ctx.Log.Info("enable amendment: amendment enabled",
 			"amendment", e.Amendment,
 		)
+		// The ledger service updates the live table only if the close is published.
 		sle.Amendments = append(sle.Amendments, amendmentHash)
 		if amendmentHash == amendment.FeatureSmartEscrow {
 			if res := initializeSmartEscrowFees(ctx); res != ter.TesSUCCESS {
 				return res
 			}
 		}
-
-		// The in-memory Table.enable() notification (Change.cpp:327)
-		// and setAmendmentBlocked() on unsupported activation (Change.cpp:329-334)
-		// are driven by the validated-ledger resync in the ledger service
-		// (Table.DoValidatedLedger), not from the pseudo-tx — the
-		// ledger SLE remains the single source of truth for enabled amendments.
 	}
 
 	// Reference: rippled lines 337-340

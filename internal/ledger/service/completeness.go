@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -69,7 +70,7 @@ func (c *completeLedgerSet) remove(seq uint32) {
 }
 
 func (c *completeLedgerSet) removeRange(start, end uint32) {
-	if start > end {
+	if start > end || len(c.ranges) == 0 {
 		return
 	}
 
@@ -133,6 +134,17 @@ func (c *completeLedgerSet) prevPresent(below uint32) (uint32, bool) {
 	return c.ranges[index-1].end, true
 }
 
+func (c *completeLedgerSet) publishedRange(published uint32) (uint32, uint32, bool) {
+	if published == 0 {
+		return 0, 0, false
+	}
+	// A failed save removes completeness but does not roll back publication.
+	if gap, ok := c.prevMissing(published, 0); ok {
+		return gap + 1, published, true
+	}
+	return published, published, true
+}
+
 func (c *completeLedgerSet) String() string {
 	if len(c.ranges) == 0 {
 		return "empty"
@@ -145,44 +157,38 @@ func (c *completeLedgerSet) String() string {
 	return strings.Join(parts, ",")
 }
 
-// trimPendingValidatedRange removes ledgers whose persistence is still in
-// progress from a complete validated range. The range keeps its widest
-// contiguous tip first, then chooses the larger remaining side for interior
-// gaps, matching rippled's validated-range lookup behavior.
+// trimPendingValidatedRange trims both ends independently, then excludes
+// interior saves in ascending order. Endpoints and the midpoint sum wrap as uint32.
 func trimPendingValidatedRange(minVal, maxVal uint32, pending []uint32) (uint32, uint32) {
 	if len(pending) == 0 || (minVal == 0 && maxVal == 0) {
 		return minVal, maxVal
 	}
 
-	sort.Slice(pending, func(i, j int) bool { return pending[i] < pending[j] })
+	slices.Sort(pending)
 	isPending := func(seq uint32) bool {
-		index := sort.Search(len(pending), func(i int) bool { return pending[i] >= seq })
-		return index < len(pending) && pending[index] == seq
+		_, found := slices.BinarySearch(pending, seq)
+		return found
 	}
 
-	for maxVal > 0 && isPending(maxVal) {
+	for isPending(maxVal) {
 		maxVal--
 	}
-	for minVal <= maxVal && isPending(minVal) {
+	for isPending(minVal) {
 		minVal++
-	}
-	if minVal > maxVal {
-		return 0, 0
 	}
 
 	for _, seq := range pending {
 		if seq < minVal || seq > maxVal {
 			continue
 		}
-		if seq > minVal+(maxVal-minVal)/2 {
+		if seq > (minVal+maxVal)/2 {
 			maxVal = seq - 1
 		} else {
 			minVal = seq + 1
 		}
-		if minVal > maxVal {
-			return 0, 0
-		}
 	}
-
+	if minVal > maxVal {
+		return 0, 0
+	}
 	return minVal, maxVal
 }

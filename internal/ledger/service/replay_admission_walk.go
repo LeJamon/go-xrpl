@@ -53,13 +53,19 @@ func (s *Service) verifyReplaySnapshot(
 	if snapshot == nil {
 		return ReplayAdmissionMapStats{}, nil
 	}
-	if baseRoot != ([32]byte{}) && snapshot.IsBacked() {
-		startedAt := time.Now()
-		root, err := snapshot.Hash()
+	startedAt := time.Now()
+	var root [32]byte
+	resident := snapshot.HasResidentOnlyLeaves()
+	if resident {
+		baseRoot = [32]byte{}
+	}
+	if snapshot.IsBacked() && (resident || s.hasDurableFamily() || baseRoot != ([32]byte{})) {
+		var err error
+		root, err = snapshot.Hash()
 		if err != nil {
 			return ReplayAdmissionMapStats{}, fmt.Errorf("state admission: hash %s root: %w", name, err)
 		}
-		if root == baseRoot {
+		if baseRoot != ([32]byte{}) && root == baseRoot {
 			elapsed := time.Since(startedAt)
 			return ReplayAdmissionMapStats{
 				Elapsed:              elapsed,
@@ -70,47 +76,18 @@ func (s *Service) verifyReplaySnapshot(
 			}, nil
 		}
 	}
-	if baseRoot == ([32]byte{}) && snapshot.IsBacked() && s.hasDurableFamily() {
-		root, err := snapshot.Hash()
-		if err != nil {
-			return ReplayAdmissionMapStats{}, fmt.Errorf("state admission: hash %s root: %w", name, err)
-		}
-		if root != ([32]byte{}) {
-			if stats, ok, err := s.verifyStoredReplaySnapshot(ctx, name, root, snapshot.Type()); ok {
-				return stats, err
-			}
-		}
-	}
 	if snapshot.Type() == shamap.TypeState {
 		release, err := s.acquireForegroundStateVerification(ctx)
 		if err != nil {
-			return ReplayAdmissionMapStats{}, err
+			elapsed := time.Since(startedAt)
+			return ReplayAdmissionMapStats{Elapsed: elapsed, AdmissionWait: elapsed}, err
 		}
 		defer release()
+	}
+	if baseRoot == ([32]byte{}) && root != ([32]byte{}) {
+		return s.walkStoredReplaySnapshot(ctx, name, root, snapshot, startedAt)
 	}
 	return s.verifyDetachedSnapshotStats(ctx, name, snapshot, baseRoot)
-}
-
-func (s *Service) verifyStoredReplaySnapshot(
-	ctx context.Context,
-	name string,
-	root [32]byte,
-	mapType shamap.Type,
-) (ReplayAdmissionMapStats, bool, error) {
-	if !s.hasDurableFamily() {
-		return ReplayAdmissionMapStats{}, false, nil
-	}
-	startedAt := time.Now()
-	if mapType == shamap.TypeState {
-		release, err := s.acquireForegroundStateVerification(ctx)
-		if err != nil {
-			elapsed := time.Since(startedAt)
-			return ReplayAdmissionMapStats{Elapsed: elapsed, AdmissionWait: elapsed}, true, err
-		}
-		defer release()
-	}
-	stats, err := s.walkStoredReplaySnapshot(ctx, name, root, mapType, startedAt)
-	return stats, true, err
 }
 
 // State callers hold foreground verification admission through proof publication.
@@ -118,12 +95,17 @@ func (s *Service) walkStoredReplaySnapshot(
 	ctx context.Context,
 	name string,
 	root [32]byte,
-	mapType shamap.Type,
+	snapshot *shamap.SHAMap,
 	startedAt time.Time,
 ) (ReplayAdmissionMapStats, error) {
-	durable := s.shamapFamily.(interface {
-		FetchDurable(context.Context, [32]byte) ([]byte, error)
-	})
+	mapType := snapshot.Type()
+	resident, family := snapshot.ResidentStateRoot()
+	if s.hasDurableFamily() {
+		family = s.durableAdmissionFamily()
+	}
+	if family == nil {
+		return ReplayAdmissionMapStats{}, fmt.Errorf("state admission: no backing for %s", name)
+	}
 	workers, workspaceBytes, releaseWorkspace, err := s.acquireReplayWorkspace(ctx, mapType)
 	if err != nil {
 		elapsed := time.Since(startedAt)
@@ -144,11 +126,7 @@ func (s *Service) walkStoredReplaySnapshot(
 	var reads atomic.Uint64
 	fetch := func(fetchCtx context.Context, hash nodestore.Hash256) (*nodestore.Node, error) {
 		reads.Add(1)
-		data, fetchErr := durable.FetchDurable(fetchCtx, [32]byte(hash))
-		if fetchErr != nil || data == nil {
-			return nil, fetchErr
-		}
-		return &nodestore.Node{Hash: hash, Data: data}, nil
+		return fetchReplayNode(fetchCtx, family, hash)
 	}
 	ticker := time.NewTicker(storedSHAMapVerificationLogInterval)
 	defer ticker.Stop()
@@ -160,8 +138,8 @@ func (s *Service) walkStoredReplaySnapshot(
 		}
 		progress.finish(time.Now(), err)
 	}()
-	control := storedSHAMapWalkControl{progress: progress, progressTicks: ticker.C, now: time.Now}
-	if batchFetch := s.storedSHAMapVerificationBatchFetch(); batchFetch != nil {
+	control := storedSHAMapWalkControl{resident: resident, progress: progress, progressTicks: ticker.C, now: time.Now}
+	if batchFetch := s.storedSHAMapVerificationBatchFetch(); batchFetch != nil && resident == nil {
 		control.batchFetch = func(ctx context.Context, hashes []nodestore.Hash256, maxBytes int) ([]*nodestore.Node, kvstore.PromotionStats, error) {
 			nodes, metrics, err := batchFetch(ctx, hashes, maxBytes)
 			reads.Add(uint64(len(nodes)))
@@ -186,8 +164,19 @@ func (s *Service) walkStoredReplaySnapshot(
 	return stats, nil
 }
 
+func fetchReplayNode(ctx context.Context, family shamap.Family, hash nodestore.Hash256) (*nodestore.Node, error) {
+	data, err := family.Fetch(ctx, [32]byte(hash))
+	if err != nil || data == nil {
+		return nil, err
+	}
+	return &nodestore.Node{Hash: hash, Data: data}, nil
+}
+
 func (s *Service) acquireReplayWorkspace(ctx context.Context, kind shamap.Type) (int, uint64, func(), error) {
-	desired := resolveStoredSHAMapWorkers(s.config.FastLoadWorkers)
+	return s.reserveReplayWorkspace(ctx, kind, resolveStoredSHAMapWorkers(s.config.FastLoadWorkers))
+}
+
+func (s *Service) reserveReplayWorkspace(ctx context.Context, kind shamap.Type, desired int) (int, uint64, func(), error) {
 	if desired <= 0 {
 		desired = 1
 	}
