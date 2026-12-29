@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,9 +24,61 @@ func makeBlob(seed uint32) []byte {
 	return b
 }
 
-// TestTxSet_TxsTxIDsZipped pins the contract that TxIDs[i]
-// corresponds to Txs[i] — the consensus dispute builder zips
-// the two slices.
+func TestTxSetBoundedDifferences(t *testing.T) {
+	const limit = 65536
+	// The two leaves under branch 0 are compared after the 65,535
+	// single-sided differences. Only the local leaf fits in the final slot.
+	blobs := make([][]byte, 0, limit)
+	var pair [][]byte
+	for i := uint32(0); len(blobs) < limit-1 || len(pair) < 2; i++ {
+		blob := makeBlob(i)
+		if computeTxID(blob)[0] < 0x10 {
+			if len(pair) < 2 {
+				pair = append(pair, blob)
+			}
+		} else if len(blobs) < limit-1 {
+			blobs = append(blobs, blob)
+		}
+	}
+	full, err := newTxSet(append(blobs, pair[0]))
+	require.NoError(t, err)
+	single, err := newTxSet(pair[1:])
+	require.NoError(t, err)
+	want := full.TxIDs()
+	require.Len(t, want, limit)
+	for _, ours := range []bool{true, false} {
+		left, right := full, single
+		if !ours {
+			left, right = single, full
+			want[0] = computeTxID(pair[1])
+		}
+		got := make([]consensus.TxID, 0, limit)
+		err := left.VisitDifferences(right, func(id consensus.TxID, blob []byte, inLeft bool) {
+			if inLeft != (ours || id == want[0]) || computeTxID(blob) != id {
+				t.Fatalf("incorrect source for %x", id)
+			}
+			got = append(got, id)
+		})
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}
+
+func TestTxSetMixedDifferences(t *testing.T) {
+	left, err := newTxSet([][]byte{makeBlob(1), makeBlob(2)})
+	require.NoError(t, err)
+	right, err := newTxSet([][]byte{makeBlob(2), makeBlob(3)})
+	require.NoError(t, err)
+	var ids []consensus.TxID
+	require.NoError(t, left.VisitDifferences(right, func(id consensus.TxID, blob []byte, ours bool) {
+		require.Equal(t, computeTxID(blob), id)
+		require.Equal(t, left.Contains(id), ours)
+		ids = append(ids, id)
+	}))
+	require.ElementsMatch(t, []consensus.TxID{computeTxID(makeBlob(1)), computeTxID(makeBlob(3))}, ids)
+	require.Negative(t, bytes.Compare(ids[0][:], ids[1][:]))
+}
+
 func TestTxSet_TxsTxIDsZipped(t *testing.T) {
 	blobs := make([][]byte, 32)
 	for i := range blobs {
