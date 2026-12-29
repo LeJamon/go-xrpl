@@ -83,7 +83,7 @@ func (ws *WebSocketServer) executePathFindCreate(wsConn *websocketConnection, ct
 	event := session.CommitResult(result, false)
 
 	wsConn.installPathFindSession(session)
-	ws.queuePathFindSessions(currentPathFindView(ctx.Services), wsConn)
+	ws.queuePathFindSessions(ws.pathFindCreateView(wsConn, ctx.Services), wsConn)
 
 	return event, nil
 }
@@ -151,6 +151,24 @@ func (ws *WebSocketServer) queuePathFindSessions(getView func() (types.LedgerSta
 	}
 
 	manager.enqueue(getView, targets)
+}
+
+func (ws *WebSocketServer) pathFindCreateView(conn *websocketConnection, services *types.ServiceGraph) func() (types.LedgerStateView, error) {
+	current := currentPathFindView(services)
+	ledger := services.Ledger()
+	source, ok := ledger.(types.LedgerShortcutSource)
+	if !ok {
+		return current
+	}
+	return func() (types.LedgerStateView, error) {
+		// A new validated ledger takes priority over an open-ledger refresh.
+		seq := ledger.GetValidatedLedgerIndex()
+		if seq == 0 || ws.ensurePathFindRefreshManager().refreshingLedger(seq) {
+			return current()
+		}
+		view, _, err := source.GetLedgerViewByShortcut(conn.Context(), "validated")
+		return view, err
+	}
 }
 
 func currentPathFindView(services *types.ServiceGraph) func() (types.LedgerStateView, error) {
