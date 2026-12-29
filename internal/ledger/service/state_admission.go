@@ -117,6 +117,14 @@ func (s *Service) verifyDetachedLedgerStats(ctx context.Context, l *ledger.Ledge
 		return stats, err
 	}
 	stats.GenerationPinned = true
+	if stateMap.HasResidentOnlyLeaves() {
+		defer pin.Release()
+		stats.State, err = s.verifyDetachedMapStats(ctx, "state", stateMap)
+		if err == nil {
+			stats.Transactions, err = s.verifyDetachedMapStats(ctx, "transaction", txMap)
+		}
+		return stats, err
+	}
 	s.logReplayVerificationDecision(h, pin.fingerprint, "miss", s.replayVerificationMissReason(h, pin.fingerprint, txMap.IsBacked()), true)
 	key := replayVerificationKey{
 		sequence:             h.LedgerIndex,
@@ -191,7 +199,7 @@ func (s *Service) verifyDetachedLedgerState(ctx context.Context, h header.Ledger
 		return stats, true, nil
 	}
 	if h.AccountHash != ([32]byte{}) {
-		stats, err = s.walkStoredReplaySnapshot(ctx, "state", h.AccountHash, source.Type(), startedAt)
+		stats, err = s.walkStoredReplaySnapshot(ctx, "state", h.AccountHash, source, startedAt)
 	} else {
 		snapshot, snapshotErr := source.SnapshotImmutableContext(ctx)
 		if snapshotErr != nil {
@@ -321,14 +329,17 @@ func (s *Service) coldDetachedMap(ctx context.Context, source *shamap.SHAMap) (*
 	if root == ([32]byte{}) {
 		return source, nil
 	}
-	family := durableAdmissionFamily{Family: s.shamapFamily}
-	durable, ok := s.shamapFamily.(interface {
-		FetchDurable(context.Context, [32]byte) ([]byte, error)
-	})
-	if !ok {
+	if !s.hasDurableFamily() {
 		return source, nil
 	}
-	family.durable = durable
+	return shamap.NewFromRootHashContext(ctx, source.Type(), root, s.durableAdmissionFamily())
+}
+
+func (s *Service) durableAdmissionFamily() durableAdmissionFamily {
+	family := durableAdmissionFamily{Family: s.shamapFamily}
+	family.durable = s.shamapFamily.(interface {
+		FetchDurable(context.Context, [32]byte) ([]byte, error)
+	})
 	if snapshot, ok := s.shamapFamily.(interface {
 		AcquireDurableSnapshot(context.Context) ([32]byte, func(), error)
 	}); ok {
@@ -339,7 +350,7 @@ func (s *Service) coldDetachedMap(ctx context.Context, source *shamap.SHAMap) (*
 	}); ok {
 		family.cache = provider.FullBelowCache()
 	}
-	return shamap.NewFromRootHashContext(ctx, source.Type(), root, family)
+	return family
 }
 
 type durableAdmissionFamily struct {

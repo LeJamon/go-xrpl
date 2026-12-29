@@ -632,7 +632,7 @@ func New(cfg Config) (*Service, error) {
 			completedLedgers:       newCompleteLedgerSet(),
 			completeLedgerHashes:   make(map[uint32][32]byte),
 			completeLedgerTokens:   make(map[uint32]uint64),
-			failedValidatedLedgers: make(map[uint32]*ledger.Ledger),
+			failedValidatedLedgers: make(map[uint32]failedValidatedLedger),
 			sweepInterval:          sweepInterval,
 		},
 		pendingValidation:    make(map[[32]byte]*LedgerAcceptedEvent),
@@ -722,10 +722,8 @@ func (s *Service) SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool
 	if s.relationalDB == nil || s.relationalDB.Amendment() == nil {
 		return nil
 	}
-	// Persist the name rippled's table holds: a supported amendment's own, or
-	// the one recorded when a vote added it.
 	name, _ := s.amendmentTable.EntryName(id)
-	if f := amendment.FeatureByID(id); f != nil && f.IsSupported() {
+	if f := amendment.FeatureByID(id); name == "" && f != nil && f.IsSupported() {
 		name = f.Name
 	}
 	return s.relationalDB.Amendment().SaveAmendmentVote(ctx, relationaldb.AmendmentVoteRecord{
@@ -880,6 +878,8 @@ func (s *Service) Start() (err error) {
 		if selection.ledger.IsValidated() {
 			s.validatedLedger = selection.ledger
 			s.validatedSignTime = selection.ledger.CloseTime()
+			s.publishedLedgerSeq = selection.ledger.Sequence()
+			s.havePublished = true
 		}
 	}
 	s.networkLedgerState = selection.networkState
@@ -1791,6 +1791,9 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 			if err != nil || retained != nil {
 				return retained, err
 			}
+			if history == nil && open == nil && hash != ([32]byte{}) && s.nodeStore != nil && s.shamapFamily != nil {
+				return s.lookupEvictedHistory(ctx, tip, seq, hash)
+			}
 		}
 		canonical, known, err := s.canonicalLedgerHashFromTip(ctx, tip, seq)
 		if err != nil {
@@ -1893,6 +1896,59 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 	return loaded, nil
 }
 
+// A new write retires all outstanding reads of the previous index entry,
+// even when reacquiring the same hash. Only in-flight reads need tracking.
+type historyLookup struct {
+	readers int
+}
+
+func (s *Service) lookupEvictedHistory(ctx context.Context, tip *ledger.Ledger, seq uint32, hash [32]byte) (*ledger.Ledger, error) {
+	// A direct skip-list lookup is a hash read. Only a failed fallback
+	// through the sequence index clears the ledger from published ranges.
+	direct, known, err := tip.HashOfSeqContext(ctx, seq)
+	if err != nil && !canonicalProofUnavailable(err) {
+		return nil, err
+	}
+	if known {
+		return s.getLedgerByHash(ctx, direct)
+	}
+	s.completeMu.Lock()
+	if err := ctx.Err(); err != nil {
+		s.completeMu.Unlock()
+		return nil, err
+	}
+	if !s.savedHistoryOnlyLocked(seq, hash) {
+		s.completeMu.Unlock()
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	if s.historyLookups == nil {
+		s.historyLookups = make(map[uint32]*historyLookup)
+	}
+	lookup := s.historyLookups[seq]
+	if lookup == nil {
+		lookup = &historyLookup{}
+		s.historyLookups[seq] = lookup
+	}
+	lookup.readers++
+	s.completeMu.Unlock()
+
+	l, err := s.getLedgerByHash(ctx, hash)
+	s.completeMu.Lock()
+	defer s.completeMu.Unlock()
+	lookup.readers--
+	current := s.historyLookups[seq] == lookup
+	if current && lookup.readers == 0 {
+		delete(s.historyLookups, seq)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if current && errors.Is(err, svcerr.ErrLedgerNotFound) && s.savedHistoryOnlyLocked(seq, hash) {
+		s.removeCoverageLocked(seq)
+	}
+	return l, err
+}
+
 // AdoptedLedgerBySequence returns a closed ledger from adopted history only,
 // never the mutable open ledger — the consensus catch-up walk needs immutable,
 // parent-hash-chained ledgers.
@@ -1951,13 +2007,11 @@ func (s *Service) lookupLedgerHistoryByHash(ctx context.Context, hash [32]byte) 
 		}
 		return s.validatedLedgerRead(ctx, l)
 	}
-	canLoad := s.nodeStore != nil && s.shamapFamily != nil &&
-		s.relationalDB != nil && s.relationalDB.Ledger() != nil
 	s.historyComponent.mu.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !canLoad {
+	if s.nodeStore == nil || s.shamapFamily == nil {
 		return nil, svcerr.ErrLedgerNotFound
 	}
 
@@ -2000,11 +2054,30 @@ func (s *Service) lookupLedgerHistoryByHash(ctx context.Context, hash [32]byte) 
 	return s.validatedLedgerRead(ctx, loaded)
 }
 
-func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+func (s *Service) residentHistoryState() *shamap.ResidentNode {
+	s.historyComponent.mu.RLock()
+	candidates := make([]*ledger.Ledger, 0, len(s.ledgerHistory)+len(s.persistedLedgers))
+	for _, l := range s.ledgerHistory {
+		candidates = append(candidates, l)
 	}
-	info, err := s.relationalDB.Ledger().GetLedgerInfoByHash(ctx, relationaldb.Hash(hash))
+	for _, l := range s.persistedLedgers {
+		candidates = append(candidates, l)
+	}
+	s.historyComponent.mu.RUnlock()
+	for _, l := range candidates {
+		if root := l.ResidentStateRoot(s.shamapFamily); root != nil {
+			return root
+		}
+	}
+	return nil
+}
+
+func (s *Service) historyLedgerInfo(ctx context.Context, hash [32]byte) (*relationaldb.LedgerInfo, error) {
+	repo := s.relationalDB.Ledger()
+	if repo == nil {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	info, err := repo.GetLedgerInfoByHash(ctx, relationaldb.Hash(hash))
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -2017,10 +2090,38 @@ func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) 
 	if info == nil {
 		return nil, svcerr.ErrLedgerNotFound
 	}
+	return info, nil
+}
+
+func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	loaded, err := s.loadStoredLedgerByHash(ctx, hash)
+	var info *relationaldb.LedgerInfo
+	var resident *shamap.ResidentNode
+	if s.relationalDB == nil {
+		s.completeMu.RLock()
+		hasHistory := len(s.historyOnlyLedgers.ranges) != 0
+		s.completeMu.RUnlock()
+		if hasHistory {
+			resident = s.residentHistoryState()
+		}
+		if resident == nil {
+			return nil, svcerr.ErrLedgerNotFound
+		}
+	} else {
+		var err error
+		info, err = s.historyLedgerInfo(ctx, hash)
+		if err != nil {
+			return nil, err
+		}
+	}
+	loaded, err := s.loadStoredLedger(ctx, hash, resident)
+	if resident == nil && errors.Is(err, shamap.ErrInvalidNodeData) && ctx.Err() == nil {
+		if resident := s.residentHistoryState(); resident != nil {
+			loaded, err = s.loadStoredLedger(ctx, hash, resident)
+		}
+	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -2036,7 +2137,17 @@ func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) 
 	if loaded == nil {
 		return nil, svcerr.ErrLedgerNotFound
 	}
-	if !storedHeaderMatchesInfo(loaded.Header(), info) {
+	if info == nil {
+		// Without a relational index only an exact, finished history write
+		// can authorize reuse of a live leaf. Ancestry still decides validation.
+		seq := loaded.Sequence()
+		s.completeMu.RLock()
+		saved := s.savedHistoryOnlyLocked(seq, hash)
+		s.completeMu.RUnlock()
+		if !saved {
+			return nil, svcerr.ErrLedgerNotFound
+		}
+	} else if !storedHeaderMatchesInfo(loaded.Header(), info) {
 		return nil, fmt.Errorf("%w: ledger %x header does not match persisted metadata", svcerr.ErrLedgerNotFound, hash[:8])
 	}
 	return loaded, nil
@@ -2086,48 +2197,16 @@ func (s *Service) MaxPersistedLedgerSeq(ctx context.Context) uint32 {
 	return uint32(*seq)
 }
 
-// AvailableLedgerRange returns the complete contiguous range ending at the
-// published ledger, or ok=false before any ledger has been published.
+// AvailableLedgerRange returns the published ledger and its contiguous live predecessors.
 func (s *Service) AvailableLedgerRange() (min, max uint32, ok bool) {
 	s.mu.RLock()
-	max = s.publishedLedgerSeq
-	ok = s.havePublished && max != 0
+	published, havePublished := s.publishedLedgerSeq, s.havePublished
 	s.mu.RUnlock()
-	if !ok {
+	if !havePublished {
 		return 0, 0, false
 	}
-
-	min = max
-	s.completeMu.RLock()
-	if s.completedLedgers != nil {
-		if current, found := s.completedLedgers.rangeContaining(max); found && current.start > 0 {
-			min = current.start
-		}
-	}
-	s.completeMu.RUnlock()
-	return min, max, true
-}
-
-// validatedLedgerRange returns the complete range currently safe for indexed
-// transaction lookup. Pending persistence is excluded from the full range
-// used by ledger availability and cleanup.
-func (s *Service) validatedLedgerRange() (min, max uint32, ok bool) {
-	min, max, ok = s.AvailableLedgerRange()
-	if !ok {
-		return 0, 0, false
-	}
-
-	var pending []uint32
-	s.completeMu.RLock()
-	if len(s.completeLedgerTokens) != 0 {
-		pending = make([]uint32, 0, len(s.completeLedgerTokens))
-		for seq := range s.completeLedgerTokens {
-			pending = append(pending, seq)
-		}
-	}
-	s.completeMu.RUnlock()
-	min, max = trimPendingValidatedRange(min, max, pending)
-	return min, max, true
+	live, _, _ := s.ledgerCoverage()
+	return live.publishedRange(published)
 }
 
 func (s *Service) contiguousValidatedRangeLocked() (first, last uint32, ok bool) {
@@ -2347,12 +2426,12 @@ func (s *Service) GetServerInfo() query.ServerInfo {
 	if minimumOnlineFunc != nil {
 		s.AdvanceMinimumOnlineFloor(minimumOnlineFunc())
 	}
-	info.CompleteLedgers = s.completeLedgersString()
+	live, indexed, pending := s.ledgerCoverage()
+	info.CompleteLedgers = live.String()
 	info.PersistFailures, info.LastFailedPersist = s.ValidatedPersistFailures()
-	if min, max, ok := s.validatedLedgerRange(); ok {
+	if min, max, ok := indexed.publishedRange(info.PublishedLedgerSeq); info.HavePublished && ok {
 		info.HaveValidatedRange = true
-		info.ValidatedRangeMin = min
-		info.ValidatedRangeMax = max
+		info.ValidatedRangeMin, info.ValidatedRangeMax = trimPendingValidatedRange(min, max, pending)
 	}
 
 	return info

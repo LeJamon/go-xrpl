@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 
@@ -72,7 +71,7 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 		}, nil
 	}
 
-	id, ok := resolveFeatureID(feature, tbl, enabledSet, majorities)
+	id, ok := resolveFeatureID(feature, tbl)
 	if !ok {
 		return nil, rpcerrors.RpcErrorBadFeature(badFeatureMessage)
 	}
@@ -89,7 +88,6 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 		if ctrl == nil || tbl == nil {
 			return nil, rpcerrors.RpcErrorNotSupported("amendment voting is not available on this server")
 		}
-		listed := featureListed(id, enabledSet, majorities, tbl)
 		vote := featureVote(id, tbl)
 		if vetoed {
 			if knownFeature(id) == nil {
@@ -100,7 +98,9 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 					return nil, rpcInternalError("feature: recording amendment vote failed", err)
 				}
 			}
-		} else if listed && vote == featureVoteDown {
+		} else if !liveFeature(id, tbl) {
+			return nil, rpcerrors.RpcErrorBadFeature(badFeatureMessage)
+		} else if vote == featureVoteDown {
 			if err := ctrl.SetAmendmentVote(ctx.Context, id, false); err != nil {
 				return nil, rpcInternalError("feature: recording amendment vote failed", err)
 			}
@@ -137,21 +137,20 @@ func knownFeature(id [32]byte) *amendment.Feature {
 	return f
 }
 
-// featureListed reports whether rippled's amendment table holds an entry for
-// the amendment: every supported amendment, plus any enabled or holding a
-// majority on the ledger, upvoted by the operator, or named by a veto request.
-func featureListed(id [32]byte, enabledSet map[[32]byte]bool, majorities map[[32]byte]uint32, tbl *amendment.Table) bool {
-	if knownFeature(id) != nil || enabledSet[id] {
+func liveFeature(id [32]byte, tbl *amendment.Table) bool {
+	if knownFeature(id) != nil || tbl.IsEnabled(id) {
 		return true
-	}
-	if _, ok := majorities[id]; ok {
-		return true
-	}
-	if tbl == nil {
-		return false
 	}
 	_, named := tbl.EntryName(id)
 	return named || tbl.IsUpVoted(id)
+}
+
+func featureListed(id [32]byte, enabledSet map[[32]byte]bool, majorities map[[32]byte]uint32, tbl *amendment.Table) bool {
+	if tbl == nil {
+		_, majority := majorities[id]
+		return knownFeature(id) != nil || enabledSet[id] || majority
+	}
+	return enabledSet[id] || liveFeature(id, tbl)
 }
 
 // listedFeatureIDs returns every amendment featureListed accepts.
@@ -181,8 +180,6 @@ func listedFeatureIDs(enabledSet map[[32]byte]bool, majorities map[[32]byte]uint
 	return ids
 }
 
-// featureName returns the name rippled's table holds for the amendment: a
-// supported amendment's own name, or the name the vote that added it carried.
 func featureName(id [32]byte, tbl *amendment.Table) string {
 	if tbl != nil {
 		if name, ok := tbl.EntryName(id); ok && name != "" {
@@ -195,17 +192,13 @@ func featureName(id [32]byte, tbl *amendment.Table) string {
 	return ""
 }
 
-func resolveFeatureID(feature string, tbl *amendment.Table, enabled map[[32]byte]bool, majorities map[[32]byte]uint32) ([32]byte, bool) {
-	// Names, even ones that look like IDs, take precedence over hexadecimal input.
-	var match [32]byte
-	found := false
-	for _, id := range listedFeatureIDs(enabled, majorities, tbl) {
-		if featureName(id, tbl) == feature && (!found || bytes.Compare(id[:], match[:]) < 0) {
-			match, found = id, true
+func resolveFeatureID(feature string, tbl *amendment.Table) ([32]byte, bool) {
+	if tbl != nil {
+		if id := tbl.FindEntry(feature); id != ([32]byte{}) {
+			return id, true
 		}
-	}
-	if match != ([32]byte{}) {
-		return match, true
+	} else if f := amendment.FeatureByName(feature); f != nil && f.Supported == amendment.SupportedYes {
+		return f.ID, true
 	}
 	return parseUint256Hex(feature)
 }

@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/LeJamon/go-xrpl/shamap"
+	"github.com/LeJamon/go-xrpl/storage/nodestore"
 )
 
 // DetachedMapVerification retains the traversal state needed to prove a pair
@@ -18,6 +19,12 @@ type DetachedMapVerification struct {
 
 	stateSource *shamap.SHAMap
 	txSource    *shamap.SHAMap
+
+	// A resident state walk can resume in the pinned generation, but cannot
+	// publish its progress to the shared durable subtree cache.
+	residentGeneration uint32
+	residentPending    []storedSHAMapNode
+
 	initialized bool
 	safeStorage bool
 
@@ -59,7 +66,7 @@ func (v *DetachedMapVerification) Verify(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := v.verifyMap(ctx, "state", v.state); err != nil {
+	if err := v.verifyState(ctx); err != nil {
 		return err
 	}
 	return v.verifyMap(ctx, "transaction", v.tx)
@@ -131,7 +138,7 @@ func (v *DetachedMapVerification) pinStorage(ctx context.Context) (func(), error
 		v.safeStorage = false
 		return func() {}, nil
 	}
-	_, release, err := family.AcquireDurableSnapshot(ctx)
+	fingerprint, release, err := family.AcquireDurableSnapshot(ctx)
 	if errors.Is(err, errors.ErrUnsupported) {
 		v.safeStorage = false
 		return func() {}, nil
@@ -140,11 +147,60 @@ func (v *DetachedMapVerification) pinStorage(ctx context.Context) (func(), error
 		return nil, fmt.Errorf("state admission: pin SHAMap generation: %w", err)
 	}
 	v.safeStorage = true
+	if v.stateSource.HasResidentOnlyLeaves() {
+		generation := family.FullBelowCache().EnsureDurableFingerprint(fingerprint)
+		if generation != v.residentGeneration {
+			v.residentGeneration = generation
+			v.residentPending = nil
+		}
+	}
 	return release, nil
 }
 
 func hasBackedSource(state, tx *shamap.SHAMap) bool {
 	return (state != nil && state.IsBacked()) || (tx != nil && tx.IsBacked())
+}
+
+func (v *DetachedMapVerification) verifyState(ctx context.Context) error {
+	resident, family := v.stateSource.ResidentStateRoot()
+	if resident == nil || family == nil {
+		return v.verifyMap(ctx, "state", v.state)
+	}
+	if !v.safeStorage || v.residentGeneration == 0 {
+		return v.service.verifyDetachedMap(ctx, "state", v.stateSource)
+	}
+	if v.residentPending == nil {
+		root, err := v.stateSource.Hash()
+		if err != nil {
+			return fmt.Errorf("state admission: hash state root: %w", err)
+		}
+		v.residentPending = []storedSHAMapNode{{hash: root, resident: resident}}
+	}
+	if len(v.residentPending) == 0 {
+		return nil
+	}
+	release, err := v.service.acquireForegroundStateVerification(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, _, releaseWorkspace, err := v.service.reserveReplayWorkspace(ctx, shamap.TypeState, 1)
+	if err != nil {
+		return err
+	}
+	defer releaseWorkspace()
+	durable := v.service.durableAdmissionFamily()
+	fetch := func(ctx context.Context, hash nodestore.Hash256) (*nodestore.Node, error) {
+		if !shamap.TakeTraversalVisit(ctx) {
+			return nil, shamap.ErrTraversalBudget
+		}
+		return fetchReplayNode(ctx, durable, hash)
+	}
+	v.residentPending, err = v.service.resumeStoredSHAMapWalk(ctx, v.residentPending, shamap.TypeState, fetch, nil)
+	if err != nil {
+		return fmt.Errorf("state admission: walk resident state tree: %w", err)
+	}
+	return ctx.Err()
 }
 
 func (v *DetachedMapVerification) verifyMap(ctx context.Context, name string, m *shamap.SHAMap) error {

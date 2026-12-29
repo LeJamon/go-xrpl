@@ -5,6 +5,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/shamap/backend"
 	"github.com/stretchr/testify/require"
@@ -150,6 +151,53 @@ func TestDetachedMapVerificationResumesStateBeforeTransaction(t *testing.T) {
 	require.NotNil(t, verifier.tx)
 	require.Zero(t, verifier.tx.BackedWalkStats().NodesDescended)
 	verifyUntilComplete(t, verifier, 8)
+}
+
+func TestDetachedMapVerificationResumesResidentState(t *testing.T) {
+	family := newVerifierFamily()
+	svc := newVerifierService(t, family)
+	budget := &relayTestMemory{limit: replayAdmissionColdWorkspaceBytes - 1}
+	svc.config.ReplayVerificationMemory = budget
+	state, err := shamap.NewBacked(shamap.TypeState, family)
+	require.NoError(t, err)
+	key := keylet.Amendments().Key
+	sibling := key
+	sibling[0] ^= 0x80
+	majority, empty := replayMajorityEntries(t)
+	require.NoError(t, state.Put(key, majority))
+	require.NoError(t, state.Put(sibling, []byte("another state entry")))
+	require.NoError(t, state.Put(key, empty))
+	root, err := state.Hash()
+	require.NoError(t, err)
+	tx := newPersistedVerifierMap(t, family, shamap.TypeTransaction, 32)
+	v := svc.NewDetachedMapVerification(state, tx)
+	require.ErrorIs(t, v.Verify(t.Context()), ErrReplayAdmissionWorkspace)
+	budget.limit = replayAdmissionColdWorkspaceBytes
+	require.ErrorIs(t, v.Verify(shamap.WithTraversalBudget(t.Context(), 1)), shamap.ErrTraversalBudget)
+	require.Zero(t, budget.used)
+	require.Zero(t, v.tx.BackedWalkStats().NodesDescended)
+	verifyUntilComplete(t, v, 3)
+	cache := family.FullBelowCache()
+	require.False(t, cache.Has(cache.Generation(), root))
+	require.Zero(t, budget.used)
+
+	for _, k := range [][32]byte{sibling, key} {
+		child := replayAdmissionPathDescendantHash(t, family, root, k, 1)
+		family.hide(child)
+		require.ErrorIs(t, v.Verify(t.Context()), shamap.ErrNodeNotInStore)
+		family.mu.Lock()
+		delete(family.hidden, child)
+		family.mu.Unlock()
+		verifyUntilComplete(t, v, 3)
+		family.corruptNode(child)
+		require.Error(t, v.Verify(t.Context()))
+		family.mu.Lock()
+		delete(family.corrupt, child)
+		family.mu.Unlock()
+		verifyUntilComplete(t, v, 3)
+		require.False(t, cache.Has(cache.Generation(), root))
+		require.Zero(t, budget.used)
+	}
 }
 
 func TestDetachedMapVerificationRejectsMissingAndCorruptNodes(t *testing.T) {

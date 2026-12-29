@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -9,9 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/config"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/rpc/adapter"
+	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
+	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
+	"github.com/LeJamon/go-xrpl/protocol"
+	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,6 +27,38 @@ func TestSetupStorageAllowsUnconfiguredRelationalDatabase(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, db)
 	require.Nil(t, repo)
+}
+
+func TestFeatureVoteRetainsStoredAlias(t *testing.T) {
+	r := newNodeRuntime(t.Context(), &config.Config{
+		NetworkID:    config.NetworkID{Set: true, ID: 0},
+		DatabasePath: t.TempDir(),
+	}, "", true, service.StartupConfig{}, xrpllog.Discard(), xrpllog.Discard(), RunOptions{})
+	t.Cleanup(func() {
+		r.stopRuntime()
+		require.NoError(t, r.shutdownWithin(progressTimeout))
+	})
+	require.NoError(t, r.configureStorage())
+	vote := relationaldb.AmendmentVoteRecord{
+		Amendment: protocol.Hash256Hex(amendment.FeatureDID),
+		Name:      protocol.Hash256Hex(amendment.FeatureAMM),
+		Vetoed:    true,
+	}
+	require.NoError(t, r.repo.Amendment().SaveAmendmentVote(t.Context(), vote))
+	require.NoError(t, r.configureLedger())
+
+	ctx := &types.RpcContext{
+		Context: t.Context(), Role: types.RoleAdmin,
+		Services: types.NewTestServiceGraph(types.NewServiceContainer(adapter.NewLedgerServiceAdapter(r.ledger))),
+	}
+	result, rpcErr := (&handlers.FeatureMethod{}).Handle(ctx, json.RawMessage(
+		`{"feature":"`+vote.Name+`","Feature":"AMM","vetoed":false,"Vetoed":true}`))
+	require.Nil(t, rpcErr)
+	require.Contains(t, result, vote.Amendment)
+	votes, err := r.repo.Amendment().LoadAmendmentVotes(t.Context())
+	require.NoError(t, err)
+	vote.Vetoed = false
+	require.Equal(t, []*relationaldb.AmendmentVoteRecord{&vote}, votes)
 }
 
 func TestSetupStorageRejectsUnavailablePostgreSQL(t *testing.T) {

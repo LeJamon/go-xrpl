@@ -11,6 +11,8 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
+	"github.com/LeJamon/go-xrpl/keylet"
 )
 
 func TestFeatureParameterCase(t *testing.T) {
@@ -44,6 +46,8 @@ func TestFeatureParameterCase(t *testing.T) {
 		single := map[string]any{did: entries[did]}
 		for _, params := range []string{
 			`{"feature":"DID"}`,
+			`{"f\u0065ature":"DID"}`,
+			`{"feature\u0000suffix":"DID\u0000suffix"}`,
 			`{"feature":"DID","Feature":"AMM"}`,
 			`{"Feature":false,"feature":"DID"}`,
 			`{"feature":"DID","Vetoed":true}`,
@@ -63,10 +67,14 @@ func TestFeatureParameterCase(t *testing.T) {
 		for i, params := range []string{
 			`{"feature":"DID","vetoed":false,"Vetoed":true}`,
 			`{"feature":"DID","Vetoed":false,"vetoed":true}`,
+			`{"feature":"DID","Feature":"AMM","v\u0065toed":false,"VETOED":true}`,
+			`{"FEATURE":"AMM","feature":"DID","VETOED":false,"vetoed\u0000suffix":true}`,
 		} {
 			info := query(params)[did].(map[string]any)
-			require.Equal(t, i == 1, info["vetoed"])
+			require.Equal(t, i%2 == 1, info["vetoed"])
 			require.Equal(t, i+1, controller.persisted)
+			require.False(t, controller.table.IsUpVoted(amendment.FeatureAMM))
+			require.False(t, controller.table.IsVetoed(amendment.FeatureAMM))
 		}
 	}
 }
@@ -87,6 +95,72 @@ func TestFeatureSelectorBeforeHex(t *testing.T) {
 	require.Equal(t, 1, ctrl.persisted)
 	_, ok := ctrl.table.EntryName([32]byte{})
 	require.False(t, ok)
+
+	_, rpcErr = (&FeatureMethod{}).Handle(ctx, json.RawMessage(`{"feature":"DID","Feature":"0","vetoed":true}`))
+	require.NotNil(t, rpcErr)
+	require.Equal(t, rpcerrors.RpcBAD_FEATURE, rpcErr.Code)
+	require.Equal(t, 1, ctrl.persisted)
+}
+
+type featureClosedView struct {
+	types.LedgerStateView
+	data []byte
+}
+
+func (v *featureClosedView) Read(k keylet.Keylet) ([]byte, error) {
+	if k == keylet.Amendments() {
+		return v.data, nil
+	}
+	return nil, nil
+}
+
+func TestFeatureVoteRequiresLiveEntry(t *testing.T) {
+	id := [32]byte{0xAB}
+	enabled := [32]byte{0xAC}
+	const since = uint32(700_000_000)
+	data, err := pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{
+		Amendments: [][32]byte{enabled},
+		Majorities: []pseudo.MajorityEntry{{Amendment: id, CloseTime: since}},
+	})
+	require.NoError(t, err)
+	ctrl := &voteRecordingController{table: amendment.NewTable(), closed: &featureClosedView{data: data}}
+	ctx := &types.RpcContext{
+		Context: t.Context(), Role: types.RoleAdmin,
+		Services: types.NewTestServiceGraph(&types.ServiceContainer{Ledger: ctrl}),
+	}
+	method := &FeatureMethod{}
+	result, rpcErr := method.Handle(ctx, json.RawMessage(`{"feature":"`+featureHex(enabled)+`"}`))
+	require.Nil(t, rpcErr)
+	require.Equal(t, map[string]any{
+		featureHex(enabled): map[string]any{"enabled": true, "supported": false},
+	}, result)
+
+	const emptySelector = `{"feature":"","Feature":"DID","vetoed":false}`
+	for _, params := range []string{
+		emptySelector,
+		`{"Feature":"DID","feature":"` + featureHex(id) + `","vetoed":false}`,
+		`{"Feature":"DID","feature":"` + featureHex(enabled) + `","vetoed":false}`,
+	} {
+		result, rpcErr := method.Handle(ctx, json.RawMessage(params))
+		require.Nil(t, result)
+		require.NotNil(t, rpcErr)
+		require.Equal(t, rpcerrors.RpcBAD_FEATURE, rpcErr.Code)
+		require.Zero(t, ctrl.persisted)
+		require.Empty(t, ctrl.table.EntryIDs())
+	}
+
+	ctrl.table.DoValidatedLedger(257, nil, map[[32]byte]uint32{id: since})
+	result, rpcErr = method.Handle(ctx, json.RawMessage(emptySelector))
+	require.Nil(t, rpcErr)
+	require.Equal(t, map[string]any{
+		featureHex(id): map[string]any{"enabled": false, "supported": false, "vetoed": false},
+		"majority":     since,
+	}, result)
+	require.True(t, ctrl.table.IsUpVoted(id))
+	require.Equal(t, 1, ctrl.persisted)
+	ctrl.table.DoValidatedLedger(513, nil, nil)
+	_, retained := ctrl.table.EntryName(id)
+	require.True(t, retained)
 }
 
 func TestBuildFeatureInfo_TableVetoOverride(t *testing.T) {
@@ -244,6 +318,7 @@ func TestFeatureListedMatchesRippledTable(t *testing.T) {
 type voteRecordingController struct {
 	types.LedgerService
 	table     *amendment.Table
+	closed    types.LedgerStateView
 	persisted int
 }
 
@@ -257,8 +332,8 @@ func (c *voteRecordingController) SetAmendmentVote(_ context.Context, id [32]byt
 	}
 	return nil
 }
-func (*voteRecordingController) GetClosedLedgerView() (types.LedgerStateView, error) {
-	return nil, nil
+func (c *voteRecordingController) GetClosedLedgerView() (types.LedgerStateView, error) {
+	return c.closed, nil
 }
 
 // The vetoed parameter follows rippled AmendmentTableImpl::veto / unVeto: a
