@@ -131,12 +131,12 @@ func (m *GetAggregatePriceMethod) Handle(ctx *types.RpcContext, params json.RawM
 			return nil, rpcerrors.RpcErrorOracleMalformed().WithExtra(lookupFields)
 		}
 
+		account, ok := jsonCppStringRaw(accountRaw)
+		if !ok {
+			return nil, rpcerrors.RpcErrorHandlerException()
+		}
 		documentID, err := parseUintParam(documentIDRaw)
 		if err != nil {
-			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.").WithExtra(lookupFields)
-		}
-		var account string
-		if err := json.Unmarshal(accountRaw, &account); err != nil {
 			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.").WithExtra(lookupFields)
 		}
 		_, accountBytes, err := addresscodec.DecodeClassicAddressToAccountID(account)
