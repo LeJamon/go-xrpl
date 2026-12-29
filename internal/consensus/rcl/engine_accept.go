@@ -272,7 +272,6 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 		)
 		e.buildInProgress = false
 		e.buildingLedgerSeq.Store(0)
-		e.acceptedLCL = newLedger.ID()
 		e.handleWrongLedger(networkID, nil)
 		return
 	}

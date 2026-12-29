@@ -180,7 +180,7 @@ func (e *Engine) timerEntry() {
 	// checkLedger runs in every non-disconnected mode — the Syncing/Tracking
 	// → Full recovery path; gating on Full would wedge us after a wrongLedger
 	// demotion.
-	if e.phase != consensus.PhaseAccepted || e.mode == consensus.ModeWrongLedger {
+	if e.phase != consensus.PhaseAccepted {
 		stage = e.startHeartbeatStageLocked("check-ledger")
 		e.checkLedger()
 		slowStages = e.finishHeartbeatStage(slowStages, stage)
@@ -434,8 +434,7 @@ func (e *Engine) checkLedger() {
 		validatedID := e.adaptor.GetValidatedLedgerHash()
 		if validatedID != (consensus.LedgerID{}) && validatedID != ourID {
 			if validated := e.resolveTargetLedger(validatedID); validated != nil &&
-				(validated.Seq() > e.prevLedger.Seq() ||
-					(e.mode == consensus.ModeWrongLedger && !e.isBuildCompatibleWithValidatedLocked(e.prevLedger))) &&
+				(e.mode == consensus.ModeWrongLedger || validated.Seq() > e.prevLedger.Seq()) &&
 				e.canSwitchToLedgerLocked(validated) {
 				slog.Info("Switching to held validated recovery ledger",
 					"t", "consensus",
@@ -450,18 +449,6 @@ func (e *Engine) checkLedger() {
 		}
 	}
 	netLgr := e.getNetworkLedger()
-	if e.mode == consensus.ModeWrongLedger {
-		// Without a trusted preference the wanted ledger stays pinned, where rippled goes back to ours.
-		if id, ok := e.validationPreferredLocked(); ok && id == ourID {
-			// Once a successor is validated, our build of it would be refused again.
-			successors := e.validationTracker.QuorumValidatedLedgers(e.prevLedger.Seq() + 1).LedgerIDs
-			if len(successors) == 0 {
-				e.resumeOwnLedgerLocked()
-				return
-			}
-			netLgr = successors[0]
-		}
-	}
 	if netLgr != ourID {
 		// Network is on our parent: we're ahead, not wrong — wait, don't
 		// switch back.
@@ -488,22 +475,6 @@ func (e *Engine) checkLedger() {
 		)
 		e.demoteForLedgerChange()
 		e.handleWrongLedger(netLgr, target)
-	}
-}
-
-// resumeOwnLedgerLocked goes on with the round on our ledger, without proposing.
-func (e *Engine) resumeOwnLedgerLocked() {
-	e.wrongLedgerID = consensus.LedgerID{}
-	e.setMode(consensus.ModeObserving)
-	if e.phase == consensus.PhaseAccepted {
-		return
-	}
-	e.resetWrongLedgerStateLocked(e.prevLedger.ID())
-	e.state.HaveCorrectLCL = true
-	e.state.OurPosition = nil
-	if e.ourTxSet != nil {
-		e.acquiredTxSets[e.ourTxSet.ID()] = e.ourTxSet
-		e.comparePeerPositionsLocked()
 	}
 }
 
