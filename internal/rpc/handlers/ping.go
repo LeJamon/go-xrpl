@@ -16,6 +16,9 @@ func (m *PingMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any,
 
 	// Add role info based on RPC context (matches rippled Ping.cpp)
 	if ctx != nil {
+		if ctx.ResourceConsumer != nil && ctx.ResourceConsumer.IsUnlimited() {
+			response["unlimited"] = true
+		}
 		switch ctx.Role {
 		case types.RoleAdmin:
 			response["role"] = "admin"
