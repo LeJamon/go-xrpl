@@ -144,10 +144,23 @@ func (m *TxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *
 		return nil, rpcDBDeserializationError("tx: transaction deserialization failed", err)
 	}
 
-	// Resolve close time from the containing ledger
 	closeTimeSec := txInfo.CloseTime
-	if closeTimeSec == 0 && txInfo.LedgerIndex > 0 {
-		if ledger, err := ctx.Services.Ledger().GetLedgerBySequence(txInfo.LedgerIndex); err == nil {
+	if txInfo.LedgerIndex > 0 && (txInfo.MetadataOnlyIndex || closeTimeSec == 0) {
+		ledger, err := ctx.Services.Ledger().GetLedgerBySequence(txInfo.LedgerIndex)
+		if txInfo.MetadataOnlyIndex {
+			// SQL can retain the transaction and its index after the ledger is lost.
+			row := *txInfo
+			if err != nil || ledger == nil || !ledger.IsClosed() || ledger.Sequence() != row.LedgerIndex ||
+				FormatLedgerHash(ledger.Hash()) != row.LedgerHash {
+				row.Validated = false
+				row.LedgerHash = ""
+				storedTx.Meta = nil
+			} else {
+				row.Validated = row.Validated && ledger.IsValidated()
+				closeTimeSec = ledger.CloseTime()
+			}
+			txInfo = &row
+		} else if err == nil && ledger != nil && closeTimeSec == 0 {
 			closeTimeSec = ledger.CloseTime()
 		}
 	}
