@@ -74,7 +74,7 @@ func TestTxPendingConsensusClose(t *testing.T) {
 				binary  bool
 				open    map[string]any
 			}
-			var formats []format
+			formats := make([]format, 0, 6)
 			for _, version := range []int{1, 2, 3} {
 				for _, binary := range []bool{false, true} {
 					formats = append(formats, format{version, binary, lookup(t, version, binary, false, !submitted)})
