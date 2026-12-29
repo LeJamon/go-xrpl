@@ -370,7 +370,7 @@ func txResultCTID(meta map[string]any, txInfo *types.TransactionInfo, networkID 
 }
 
 func transactionJSONCTID(storedTx StoredTransaction, txInfo *types.TransactionInfo, networkID uint32) (string, bool) {
-	if txInfo.LedgerIndex == 0 {
+	if txInfo.LedgerIndex == 0 || txInfo.MetadataOnlyIndex {
 		return "", false
 	}
 	transactionIndex, ok := jsonUint32(storedTx.Meta["TransactionIndex"])
