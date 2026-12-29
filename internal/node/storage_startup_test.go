@@ -236,6 +236,40 @@ func TestConcurrentAmendmentVotesPersistInOrder(t *testing.T) {
 	})
 }
 
+func TestFeatureVoteWriteFailure(t *testing.T) {
+	cfg := &config.Config{DatabasePath: t.TempDir()}
+	_, repo, err := setupStorage(t.Context(), cfg, xrpllog.Discard(), nil)
+	require.NoError(t, err)
+	require.NoError(t, repo.Close())
+	table := amendment.NewTable()
+	svc, err := service.New(service.Config{Table: table, RelationalDB: repo})
+	require.NoError(t, err)
+	ctx := &types.RpcContext{
+		Context: t.Context(), Role: types.RoleAdmin, ApiVersion: types.ApiVersion2,
+		Services: types.NewTestServiceGraph(types.NewServiceContainer(adapter.NewLedgerServiceAdapter(svc))),
+	}
+	method := &handlers.FeatureMethod{}
+	id := amendment.FeatureFixBatchV1_2
+	for _, vetoed := range []bool{true, false} {
+		params := json.RawMessage(fmt.Sprintf(`{"feature":"fixBatchV1_2","Feature":"DID","vetoed":%t,"Vetoed":%t}`, vetoed, !vetoed))
+		response, rpcErr := method.Handle(ctx, params)
+		require.Nil(t, response)
+		require.NotNil(t, rpcErr)
+		require.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+		require.True(t, rpcErr.IsHandlerException())
+		require.Equal(t, vetoed, table.IsVetoed(id))
+		require.Equal(t, !vetoed, table.IsUpVoted(id))
+		require.False(t, table.IsVetoed(amendment.FeatureDID))
+		require.False(t, table.IsUpVoted(amendment.FeatureDID))
+
+		// The live transition already happened, so a duplicate needs no write.
+		response, rpcErr = method.Handle(ctx, params)
+		require.Nil(t, rpcErr)
+		details := response.(map[string]any)[protocol.Hash256Hex(id)].(map[string]any)
+		require.Equal(t, vetoed, details["vetoed"])
+	}
+}
+
 func TestFeatureVoteRetainsStoredAlias(t *testing.T) {
 	r := newNodeRuntime(t.Context(), &config.Config{
 		NetworkID:    config.NetworkID{Set: true, ID: 0},
