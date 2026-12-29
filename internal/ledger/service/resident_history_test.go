@@ -91,7 +91,7 @@ func TestEvictedHistoryMissRechecksSavedSequence(t *testing.T) {
 		Sequence: seq, Hash: hash, CloseTimeRes: 10,
 		CloseTime: protocol.FromRippleTime(20), ParentCloseTime: protocol.FromRippleTime(10),
 	}))
-	for _, name := range []string{"cancel", "transient", "pending", "replacement"} {
+	for _, name := range []string{"cancel", "transient", "pending", "replacement", "repaired"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -113,6 +113,8 @@ func TestEvictedHistoryMissRechecksSavedSequence(t *testing.T) {
 					wantErr = context.Canceled
 				case "pending":
 					token = svc.trackValidatedPersistence(seq, hash, false)
+				case "repaired":
+					svc.recordValidatedPersistence(seq, svc.trackValidatedPersistence(seq, hash, false), true)
 				case "replacement":
 					wantHash = [32]byte{2}
 					svc.recordValidatedPersistence(seq, svc.trackValidatedPersistence(seq, wantHash, false), true)
@@ -130,6 +132,7 @@ func TestEvictedHistoryMissRechecksSavedSequence(t *testing.T) {
 				require.Equal(t, token, svc.completeLedgerTokens[seq])
 				svc.recordValidatedPersistence(seq, token, true)
 			}
+			require.Empty(t, svc.historyLookups)
 			require.Equal(t, wantHash, svc.completeLedgerHashes[seq])
 			require.True(t, svc.historyOnlyLedgers.contains(seq))
 		})

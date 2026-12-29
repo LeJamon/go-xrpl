@@ -79,6 +79,7 @@ type historyComponent struct {
 	completeLedgerHashes map[uint32][32]byte
 	completeLedgerFloor  uint32
 	completeLedgerTokens map[uint32]uint64
+	historyLookups       map[uint32]*historyLookup
 	// failedValidatedLedgers retains the bounded set of validated trees whose
 	// persistence failed after they left the completion set. History eviction
 	// may remove their normal lookup entry, but a local retry still owns these

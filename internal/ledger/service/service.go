@@ -1898,6 +1898,12 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 	return loaded, nil
 }
 
+// A new write retires all outstanding reads of the previous index entry,
+// even when reacquiring the same hash. Only in-flight reads need tracking.
+type historyLookup struct {
+	readers int
+}
+
 func (s *Service) lookupEvictedHistory(ctx context.Context, tip *ledger.Ledger, seq uint32, hash [32]byte) (*ledger.Ledger, error) {
 	// A direct skip-list lookup is a hash read. Only a failed fallback
 	// through the sequence index clears the ledger from published ranges.
@@ -1908,28 +1914,41 @@ func (s *Service) lookupEvictedHistory(ctx context.Context, tip *ledger.Ledger, 
 	if known {
 		return s.getLedgerByHash(ctx, direct)
 	}
-	s.completeMu.RLock()
-	saved := s.savedHistoryOnlyLocked(seq, hash)
-	s.completeMu.RUnlock()
+	s.completeMu.Lock()
 	if err := ctx.Err(); err != nil {
+		s.completeMu.Unlock()
 		return nil, err
 	}
-	if !saved {
+	if !s.savedHistoryOnlyLocked(seq, hash) {
+		s.completeMu.Unlock()
 		return nil, svcerr.ErrLedgerNotFound
 	}
-	l, err := s.getLedgerByHash(ctx, hash)
-	if !errors.Is(err, svcerr.ErrLedgerNotFound) {
-		return l, err
+	if s.historyLookups == nil {
+		s.historyLookups = make(map[uint32]*historyLookup)
 	}
+	lookup := s.historyLookups[seq]
+	if lookup == nil {
+		lookup = &historyLookup{}
+		s.historyLookups[seq] = lookup
+	}
+	lookup.readers++
+	s.completeMu.Unlock()
+
+	l, err := s.getLedgerByHash(ctx, hash)
 	s.completeMu.Lock()
 	defer s.completeMu.Unlock()
+	lookup.readers--
+	current := s.historyLookups[seq] == lookup
+	if current && lookup.readers == 0 {
+		delete(s.historyLookups, seq)
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
-	if s.savedHistoryOnlyLocked(seq, hash) {
+	if current && errors.Is(err, svcerr.ErrLedgerNotFound) && s.savedHistoryOnlyLocked(seq, hash) {
 		s.removeCoverageLocked(seq)
 	}
-	return nil, err
+	return l, err
 }
 
 // AdoptedLedgerBySequence returns a closed ledger from adopted history only,

@@ -92,6 +92,7 @@ func (s *Service) trackValidatedPersistence(seq uint32, hash [32]byte, recoverab
 	if failed := s.failedValidatedLedgers[seq].tree; failed != nil && failed.Hash() != hash {
 		delete(s.failedValidatedLedgers, seq)
 	}
+	delete(s.historyLookups, seq)
 	s.nextCompleteLedgerToken++
 	token := s.nextCompleteLedgerToken
 	s.completeLedgerTokens[seq] = token
