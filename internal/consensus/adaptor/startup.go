@@ -537,9 +537,8 @@ func NewFromConfig(
 		// Source vote stances from the same amendment table the ledger service
 		// resyncs from validated ledgers, so operator veto/upvote ([amendments]
 		// config) drives consensus voting.
-		Table: ledgerSvc.Table(),
-		// The operator's [voting] stanza.
-		FeeVote:          feeVoteFromConfig(appCfg.Voting, appCfg.FeeDefault),
+		Table:            ledgerSvc.Table(),
+		FeeVote:          feeVoteFromConfig(appCfg.Voting),
 		RelayValidations: parseRelayValidationsPolicy(appCfg.RelayValidations),
 		RelayProposals:   parseRelayProposalsPolicy(appCfg.RelayProposals),
 	}
@@ -1109,10 +1108,8 @@ func peerLimits(maxPeers int, wantIncoming bool) (int, int, int) {
 	return maxPeers, maxPeers - maxOutbound, maxOutbound
 }
 
-// feeVoteFromConfig maps the effective fee configuration onto the adaptor's
-// stance while retaining per-field presence.
-func feeVoteFromConfig(v config.VotingConfig, feeDefault *int) FeeVoteStance {
-	stance := FeeVoteStance{
+func feeVoteFromConfig(v config.VotingConfig) FeeVoteStance {
+	return FeeVoteStance{
 		SmartEscrow:         v.SmartEscrowVotes(),
 		BaseFee:             uint64(v.ReferenceFee),
 		ReserveBase:         uint32(v.AccountReserve),
@@ -1121,11 +1118,6 @@ func feeVoteFromConfig(v config.VotingConfig, feeDefault *int) FeeVoteStance {
 		ReserveBaseSet:      v.AccountReserveSet,
 		ReserveIncrementSet: v.OwnerReserveSet,
 	}
-	if feeDefault != nil {
-		stance.BaseFee = uint64(*feeDefault)
-		stance.BaseFeeSet = true
-	}
-	return stance
 }
 
 // ParseValidatorListPublisherKeys decodes the `validator_list_keys`

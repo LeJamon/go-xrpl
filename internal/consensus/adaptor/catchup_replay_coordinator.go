@@ -366,6 +366,7 @@ type catchupLedgers interface {
 	GetLedgerBySequence(seq uint32) (*ledger.Ledger, error)
 	HasCompleteLedger(seq uint32) bool
 	HasCompleteLedgerHash(seq uint32, hash [32]byte) bool
+	HasSavedHistoryOnly(seq uint32, hash [32]byte) bool
 	HasLedgerPublicationGap() bool
 	RetryLedgerPublication(ctx context.Context) (uint32, [32]byte)
 	CompleteLedgerBelow(seq uint32) (uint32, bool)

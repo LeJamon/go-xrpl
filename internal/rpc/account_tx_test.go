@@ -36,9 +36,11 @@ func (m *accountTxMock) GetAccountTransactionsWithDelegate(ctx context.Context, 
 }
 
 func newAccountTxMock() *accountTxMock {
-	return &accountTxMock{
-		mockLedgerService: newMockLedgerService(),
-	}
+	mock := newMockLedgerService()
+	mock.serverInfo.HaveValidatedRange = true
+	mock.serverInfo.ValidatedRangeMin = 1
+	mock.serverInfo.ValidatedRangeMax = 2
+	return &accountTxMock{mockLedgerService: mock}
 }
 
 func (m *accountTxMock) GetAccountTransactions(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *types.AccountTxMarker, forward bool) (*types.AccountTxResult, error) {
@@ -391,6 +393,52 @@ func TestAccountTxValidationOrder(t *testing.T) {
 			assert.Equal(t, tc.message, rpcErr.Message)
 		})
 	}
+}
+
+func TestAccountTxUsesIndexedRangeWhileTipSaveIsPending(t *testing.T) {
+	mock := newAccountTxMock()
+	mock.serverInfo.CompleteLedgers = "510-513"
+	mock.serverInfo.ValidatedRangeMin = 510
+	mock.serverInfo.ValidatedRangeMax = 512
+	mock.getAccountTransactionsFn = func(_ context.Context, account string, min, max int64, _ uint32, _ *types.AccountTxMarker, _ bool) (*types.AccountTxResult, error) {
+		require.EqualValues(t, 513, min)
+		require.EqualValues(t, 513, max)
+		return &types.AccountTxResult{Account: account, LedgerMin: 513, LedgerMax: 513, Validated: true}, nil
+	}
+	ctx := &types.RpcContext{Context: t.Context(), ApiVersion: types.ApiVersion2, Services: newTestServicesAccountTx(mock)}
+	params := json.RawMessage(`{"account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","ledger_index_min":513,"ledger_index_max":513}`)
+	method := &handlers.AccountTxMethod{}
+	result, rpcErr := method.Handle(ctx, params)
+	require.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	require.Equal(t, rpcerrors.RpcLGR_IDX_MALFORMED, rpcErr.Code)
+
+	mock.serverInfo.ValidatedRangeMax = 513
+	result, rpcErr = method.Handle(ctx, params)
+	require.Nil(t, rpcErr)
+	response := result.(map[string]any)
+	require.Equal(t, uint32(513), response["ledger_index_min"])
+	require.Equal(t, uint32(513), response["ledger_index_max"])
+
+	mock.serverInfo.ValidatedRangeMin = 0
+	mock.serverInfo.ValidatedRangeMax = 0
+	mock.getAccountTransactionsFn = func(_ context.Context, account string, min, max int64, limit uint32, marker *types.AccountTxMarker, _ bool) (*types.AccountTxResult, error) {
+		require.Zero(t, min)
+		require.Zero(t, max)
+		require.Nil(t, marker)
+		return &types.AccountTxResult{Account: account, Limit: limit, Validated: true}, nil
+	}
+	result, rpcErr = method.Handle(ctx, json.RawMessage(`{"account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","limit":10}`))
+	require.Nil(t, rpcErr)
+	body, err := json.Marshal(result)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","ledger_index_min":0,"ledger_index_max":0,"limit":10,"validated":true,"transactions":[]}`, string(body))
+
+	mock.serverInfo.HaveValidatedRange = false
+	result, rpcErr = method.Handle(ctx, params)
+	require.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	require.Equal(t, rpcerrors.RpcNOT_SYNCED, rpcErr.Code)
 }
 
 func TestAccountTxLedgerArguments(t *testing.T) {
@@ -1709,12 +1757,15 @@ func TestAccountTxLimitParameter(t *testing.T) {
 		require.NotNil(t, result)
 	})
 
-	t.Run("explicit limit 0 is rejected (3.1.3 readLimitField)", func(t *testing.T) {
+	t.Run("explicit limit 0 is rejected before role clamping", func(t *testing.T) {
 		paramsJSON := []byte(`{"account":"` + validAccount + `","limit":0}`)
-		_, rpcErr := method.Handle(ctx, paramsJSON)
-		require.NotNil(t, rpcErr)
-		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
-		assert.Equal(t, "Invalid field 'limit'.", rpcErr.Message)
+		for _, role := range []types.Role{types.RoleGuest, types.RoleAdmin} {
+			request := &types.RpcContext{Context: t.Context(), Services: services, Role: role, ApiVersion: types.ApiVersion1}
+			_, rpcErr := method.Handle(request, paramsJSON)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+			assert.Equal(t, "Invalid field 'limit'.", rpcErr.Message)
+		}
 	})
 
 	t.Run("malformed limit is expected_field_error", func(t *testing.T) {

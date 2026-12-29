@@ -62,7 +62,7 @@ func modifyPublishedOpenLedger(t testing.TB, svc *Service, mutate func(*ledger.L
 
 func discardPersistedLedgerCache(t testing.TB, svc *Service, hash [32]byte) {
 	t.Helper()
-	svc.mu.Lock()
+	svc.historyComponent.mu.Lock()
 	delete(svc.persistedLedgers, hash)
 	filtered := svc.persistedLedgerFIFO[:0]
 	for _, cachedHash := range svc.persistedLedgerFIFO {
@@ -71,5 +71,5 @@ func discardPersistedLedgerCache(t testing.TB, svc *Service, hash [32]byte) {
 		}
 	}
 	svc.persistedLedgerFIFO = filtered
-	svc.mu.Unlock()
+	svc.historyComponent.mu.Unlock()
 }
