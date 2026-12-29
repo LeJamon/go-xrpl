@@ -72,6 +72,105 @@ func signDecodedClaimAttestation(t *testing.T, att *xchaintx.XChainAddClaimAttes
 	att.Signature = strings.ToUpper(hex.EncodeToString(signature))
 }
 
+func TestXChainCreateBridgeLockingIssuer(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		reward, minimum          int64
+		canonical, old, disabled bool
+		want                     string
+	}{
+		{name: "zero reward", want: "temXCHAIN_BRIDGE_BAD_ISSUES"},
+		{name: "positive reward", reward: 1_000_000, want: "temXCHAIN_BRIDGE_BAD_ISSUES"},
+		{name: "with minimum", minimum: 20_000_000, want: "temXCHAIN_BRIDGE_BAD_ISSUES"},
+		{name: "canonical", canonical: true, reward: 7, minimum: 10_000_000, want: "temXCHAIN_BRIDGE_BAD_ISSUES"},
+		{name: "before cleanup", old: true, want: "temXCHAIN_BRIDGE_BAD_ISSUES"},
+		{name: "negative reward", reward: -1, want: "temXCHAIN_BRIDGE_BAD_REWARD_AMOUNT"},
+		{name: "negative minimum", minimum: -1, want: "temXCHAIN_BRIDGE_BAD_MIN_ACCOUNT_CREATE_AMOUNT"},
+		{name: "disabled", disabled: true, want: "temDISABLED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := jtx.NewTestEnv(t)
+			if tc.old {
+				env.DisableFeature("fixCleanup3_5_0")
+			}
+			if tc.disabled {
+				env.DisableFeature("XChainBridge")
+			} else {
+				env.EnableFeature("XChainBridge")
+			}
+			for _, name := range []string{"cross-depositor", "other-fiat"} {
+				env.FundAmount(jtx.NewAccount(name), 1_000_000_000)
+			}
+			env.CloseToParentCloseTime(835360800)
+			env.EnableOpenLedgerReplay()
+			root := env.MasterAccount()
+			spec := xchaintx.XChainBridge{LockingChainDoor: protocol.ZeroAccount, IssuingChainDoor: root.Address, LockingChainIssue: txcore.Asset{Currency: "XRP"}, IssuingChainIssue: txcore.Asset{Currency: "XRP"}}
+			create := xchaintx.NewXChainCreateBridge(root.Address, spec, txcore.NewXRPAmount(tc.reward))
+			if tc.minimum != 0 {
+				minAmount := txcore.NewXRPAmount(tc.minimum)
+				create.MinAccountCreateAmount = &minAmount
+			}
+			if tc.canonical {
+				create.SetFlags(txcore.TfFullyCanonicalSig)
+			}
+			balance, seq, owners := env.Balance(root), env.Seq(root), env.OwnerCount(root)
+			before, err := env.Ledger().StateMapHash()
+			require.NoError(t, err)
+			res := env.SubmitSignedBinary(create)
+			jtx.RequireTxFail(t, res, tc.want)
+			require.Zero(t, res.Fee)
+			require.Nil(t, res.Metadata)
+			after, err := env.Ledger().StateMapHash()
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+			env.Close()
+			require.Equal(t, balance, env.Balance(root))
+			require.Equal(t, seq, env.Seq(root))
+			require.Equal(t, owners, env.OwnerCount(root))
+			require.Zero(t, env.LastClosedLedger().TxCount())
+			bridge := keylet.Bridge(root.ID, [20]byte{})
+			require.False(t, env.LedgerEntryExists(bridge))
+			jtx.RequireOwnerDirectoryContains(t, env, root, bridge.Key, false)
+		})
+	}
+}
+
+func TestXChainLockingDoorControls(t *testing.T) {
+	for _, funded := range []bool{false, true} {
+		t.Run(strconv.FormatBool(funded), func(t *testing.T) {
+			env := jtx.NewTestEnv(t)
+			env.EnableFeature("XChainBridge")
+			root := env.MasterAccount()
+			remote := jtx.NewAccount("remote-door")
+			if funded {
+				env.Fund(remote)
+			}
+			env.Close()
+			env.EnableOpenLedgerReplay()
+			xrp := txcore.Asset{Currency: "XRP"}
+			spec := xchaintx.XChainBridge{LockingChainDoor: remote.Address, IssuingChainDoor: root.Address, LockingChainIssue: xrp, IssuingChainIssue: xrp}
+			create := func(b xchaintx.XChainBridge) jtx.TxResult {
+				t.Helper()
+				return env.SubmitSignedBinary(xchaintx.NewXChainCreateBridge(root.Address, b, txcore.NewXRPAmount(0)))
+			}
+			bad := spec
+			bad.LockingChainDoor = root.Address
+			jtx.RequireTxFail(t, create(bad), "temXCHAIN_EQUAL_DOOR_ACCOUNTS")
+			bad = spec
+			bad.LockingChainIssue = txcore.Asset{Currency: "USD", Issuer: remote.Address}
+			jtx.RequireTxFail(t, create(bad), "temXCHAIN_BRIDGE_BAD_ISSUES")
+			bad.IssuingChainIssue = txcore.Asset{Currency: "USD", Issuer: root.Address}
+			jtx.RequireTxFail(t, create(bad), "temXCHAIN_BRIDGE_BAD_ISSUES")
+			jtx.RequireTxSuccess(t, create(spec))
+			env.Close()
+			requireEntryLockingDoor(t, env, keylet.Bridge(root.ID, [20]byte{}), remote.Address)
+			jtx.RequireTxClaimed(t, create(spec), "tecDUPLICATE")
+			spec.LockingChainDoor = protocol.ZeroAccount
+			jtx.RequireTxFail(t, create(spec), "temXCHAIN_BRIDGE_BAD_ISSUES")
+		})
+	}
+}
+
 func TestXChainZeroLengthLockingDoor(t *testing.T) {
 	env := jtx.NewTestEnv(t)
 	env.EnableFeature("XChainBridge")
@@ -96,9 +195,21 @@ func TestXChainZeroLengthLockingDoor(t *testing.T) {
 		}
 	}
 	reward := txcore.NewXRPAmount(0)
-	jtx.RequireTxSuccess(t, submitDecodedWire(t, env, issuingDoor,
-		xchaintx.NewXChainCreateBridge(issuingDoor.Address, bridgeSpec(""), reward)))
-	requireEntryLockingDoor(t, env, keylet.Bridge(issuingDoor.ID, [20]byte{}), "")
+	jtx.RequireTxFail(t, submitDecodedWire(t, env, issuingDoor,
+		xchaintx.NewXChainCreateBridge(issuingDoor.Address, bridgeSpec(""), reward)), "temXCHAIN_BRIDGE_BAD_ISSUES")
+
+	// Exercise claim handling against an existing entry with a defaulted door.
+	jtx.RequireTxSuccess(t, env.Submit(xchaintx.NewXChainCreateBridge(issuingDoor.Address, bridgeSpec(source.Address), reward)))
+	bridgeKey := keylet.Bridge(issuingDoor.ID, [20]byte{})
+	data, err := env.LedgerEntry(bridgeKey)
+	require.NoError(t, err)
+	fields, err := binarycodec.DecodeBytes(data)
+	require.NoError(t, err)
+	fields["XChainBridge"] = bridgeJSON(bridgeSpec(""))
+	data, err = binarycodec.EncodeDecodedFields(fields)
+	require.NoError(t, err)
+	require.NoError(t, env.Ledger().Update(bridgeKey, data))
+	requireEntryLockingDoor(t, env, bridgeKey, "")
 
 	signers := signerlist.NewSignerListSet(issuingDoor.Address, 1)
 	signers.AddSigner(witness.Address, 1)

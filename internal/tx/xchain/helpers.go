@@ -179,7 +179,9 @@ func validateCreateBridge(account string, bridge XChainBridge, reward tx.Amount,
 	} else if bridge.IssuingChainDoor != bridge.IssuingChainIssue.Issuer {
 		return ter.Errorf(ter.TemXCHAIN_BRIDGE_BAD_ISSUES, "issuing door must issue the wrapped asset")
 	}
-	if !bridgeAssetIsNative(bridge.LockingChainIssue) && bridge.LockingChainDoor == bridge.LockingChainIssue.Issuer {
+	// XRP has the zero AccountID as its issuer.
+	lockingIssuer, _ := tx.DecodeAccountIDField(bridge.LockingChainIssue.Issuer, true)
+	if lockingDoor == lockingIssuer {
 		return ter.Errorf(ter.TemXCHAIN_BRIDGE_BAD_ISSUES, "locking door cannot lock its own asset")
 	}
 	return nil
