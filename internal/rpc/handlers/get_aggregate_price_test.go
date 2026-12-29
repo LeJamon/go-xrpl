@@ -62,7 +62,7 @@ func TestAggregatePriceSTAmountAndNumberStats(t *testing.T) {
 	}
 }
 
-func TestAggregatePriceUnsignedBoundaries(t *testing.T) {
+func TestAggregatePriceSignedBoundaries(t *testing.T) {
 	tests := []struct {
 		name     string
 		price    uint64
@@ -71,16 +71,16 @@ func TestAggregatePriceUnsignedBoundaries(t *testing.T) {
 		wantSign int
 	}{
 		{name: "max int64", price: math.MaxInt64, want: "9223372036854776e3", wantSign: 1},
-		{name: "max int64 plus one", price: uint64(math.MaxInt64) + 1, want: "9223372036854776e3", wantSign: 1},
-		{name: "max uint64", price: math.MaxUint64, want: "1844674407370955e4", wantSign: 1},
-		{name: "minimum STAmount exponent", price: math.MaxUint64, scale: 100, want: "1844674407370955e-96", wantSign: 1},
-		{name: "below minimum STAmount exponent", price: math.MaxUint64, scale: 101, want: "0", wantSign: 0},
+		{name: "max int64 plus one", price: uint64(math.MaxInt64) + 1, want: "-9223372036854776e3", wantSign: -1},
+		{name: "max uint64", price: math.MaxUint64, want: "-1", wantSign: -1},
+		{name: "minimum STAmount exponent", price: math.MaxUint64, scale: 81, want: "-1000000000000000e-96", wantSign: -1},
+		{name: "below minimum STAmount exponent", price: math.MaxUint64, scale: 82, want: "0", wantSign: 0},
 		{name: "max scale underflows STAmount", price: math.MaxUint64, scale: 255, want: "0", wantSign: 0},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			amount := newAggregatePriceAmountUnsigned(test.price, -test.scale)
+			amount := aggregatePriceFromLedger(test.price, -test.scale)
 			if got := amount.text(); got != test.want {
 				t.Fatalf("price = %s, want %s", got, test.want)
 			}
@@ -91,31 +91,21 @@ func TestAggregatePriceUnsignedBoundaries(t *testing.T) {
 	}
 }
 
-func TestAggregatePriceUnsignedStats(t *testing.T) {
+func TestAggregatePriceSignedStats(t *testing.T) {
 	prices := []aggregatePricePoint{
-		{price: newAggregatePriceAmountUnsigned(math.MaxInt64, 0)},
-		{price: newAggregatePriceAmountUnsigned(uint64(math.MaxInt64)+1, 0)},
-		{price: newAggregatePriceAmountUnsigned(math.MaxUint64, 0)},
-		{price: newAggregatePriceAmountUnsigned(math.MaxUint64, 0)},
+		{price: aggregatePriceFromLedger(uint64(math.MaxInt64)+1, 0)},
+		{price: aggregatePriceFromLedger(math.MaxInt64, 0)},
 	}
 
 	mean, standardDeviation := aggregatePriceStats(prices)
-	if got := mean.text(); got != "1383505805528216e4" {
-		t.Fatalf("mean = %s, want 1383505805528216e4", got)
+	if got := mean.text(); got != "0" {
+		t.Fatalf("mean = %s, want 0", got)
 	}
-	if got := standardDeviation.String(); got != "5325116328314170655" {
-		t.Fatalf("standard deviation = %s, want 5325116328314170655", got)
+	if got := standardDeviation.String(); got != "1304381782533278248e1" {
+		t.Fatalf("standard deviation = %s, want 1304381782533278248e1", got)
 	}
-	if got := aggregatePriceMedian(prices).text(); got != "1383505805528217e4" {
-		t.Fatalf("median = %s, want 1383505805528217e4", got)
-	}
-
-	trimmedMean, trimmedStandardDeviation := aggregatePriceStats(prices[1:3])
-	if got := trimmedMean.text(); got != "1383505805528217e4" {
-		t.Fatalf("trimmed mean = %s, want 1383505805528217e4", got)
-	}
-	if got := trimmedStandardDeviation.String(); got != "6521908912666389825" {
-		t.Fatalf("trimmed standard deviation = %s, want 6521908912666389825", got)
+	if got := aggregatePriceMedian(prices).text(); got != "0" {
+		t.Fatalf("median = %s, want 0", got)
 	}
 }
 
@@ -125,10 +115,10 @@ func TestAggregatePriceTextKeepsSTAmountMantissa(t *testing.T) {
 		price aggregatePriceAmount
 		want  string
 	}{
-		{name: "large whole price", price: newAggregatePriceAmountUnsigned(1_000_000_000_000, 0), want: "1000000000000000e-3"},
-		{name: "small price", price: newAggregatePriceAmountUnsigned(1, -11), want: "1000000000000000e-26"},
-		{name: "large mean", price: newAggregatePriceAmountUnsigned(1_000_000_000_000_500, -3), want: "1000000000000500e-3"},
-		{name: "decimal range", price: newAggregatePriceAmountUnsigned(1_234_500, -4), want: "123.45"},
+		{name: "large whole price", price: aggregatePriceFromLedger(1_000_000_000_000, 0), want: "1000000000000000e-3"},
+		{name: "small price", price: aggregatePriceFromLedger(1, -11), want: "1000000000000000e-26"},
+		{name: "large mean", price: aggregatePriceFromLedger(1_000_000_000_000_500, -3), want: "1000000000000500e-3"},
+		{name: "decimal range", price: aggregatePriceFromLedger(1_234_500, -4), want: "123.45"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -139,8 +129,8 @@ func TestAggregatePriceTextKeepsSTAmountMantissa(t *testing.T) {
 	}
 
 	prices := []aggregatePricePoint{
-		{price: newAggregatePriceAmountUnsigned(1_000_000_000_000, 0)},
-		{price: newAggregatePriceAmountUnsigned(7, 0)},
+		{price: aggregatePriceFromLedger(1_000_000_000_000, 0)},
+		{price: aggregatePriceFromLedger(7, 0)},
 	}
 	mean, _ := aggregatePriceStats(prices)
 	if got := mean.text(); got != "5000000000035000e-4" {

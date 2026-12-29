@@ -94,7 +94,7 @@ func TestGetAggregatePriceProjectionAndXRPLArithmetic(t *testing.T) {
 	assert.NotContains(t, result, "ledger_current_index")
 }
 
-func TestGetAggregatePricePreservesUnsignedAssetPrices(t *testing.T) {
+func TestGetAggregatePriceSignedMantissa(t *testing.T) {
 	tests := []struct {
 		name  string
 		price uint64
@@ -102,10 +102,15 @@ func TestGetAggregatePricePreservesUnsignedAssetPrices(t *testing.T) {
 		want  string
 	}{
 		{name: "max int64", price: math.MaxInt64, want: "9223372036854776e3"},
-		{name: "max int64 plus one", price: uint64(math.MaxInt64) + 1, want: "9223372036854776e3"},
-		{name: "max uint64", price: math.MaxUint64, want: "1844674407370955e4"},
-		{name: "minimum STAmount exponent", price: math.MaxUint64, scale: 100, want: "1844674407370955e-96"},
-		{name: "below minimum STAmount exponent", price: math.MaxUint64, scale: 101, want: "0"},
+		{name: "max int64 plus one", price: uint64(math.MaxInt64) + 1, want: "-9223372036854776e3"},
+		{name: "max uint64 minus one", price: math.MaxUint64 - 1, want: "-2"},
+		{name: "max uint64", price: math.MaxUint64, want: "-1"},
+		{name: "scaled max int64", price: math.MaxInt64, scale: 20, want: "0.09223372036854776"},
+		{name: "scaled max int64 plus one", price: uint64(math.MaxInt64) + 1, scale: 20, want: "-0.09223372036854776"},
+		{name: "scaled max uint64 minus one", price: math.MaxUint64 - 1, scale: 20, want: "-2000000000000000e-35"},
+		{name: "scaled max uint64", price: math.MaxUint64, scale: 20, want: "-1000000000000000e-35"},
+		{name: "minimum STAmount exponent", price: math.MaxUint64, scale: 81, want: "-1000000000000000e-96"},
+		{name: "below minimum STAmount exponent", price: math.MaxUint64, scale: 82, want: "0"},
 		{name: "max scale", price: math.MaxUint64, scale: math.MaxUint8, want: "0"},
 	}
 
