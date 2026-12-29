@@ -3,6 +3,7 @@ package rcl
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/stretchr/testify/require"
@@ -132,6 +133,87 @@ func TestCachedPeerSetUpdatesAllCurrentVotesBeforeRelay(t *testing.T) {
 	require.Equal(t, [][32]byte{tx}, shared)
 	require.Len(t, a.proposalsRelayed, 2)
 	require.Equal(t, []consensus.TxSetID{id}, a.txSetsRequested)
+}
+
+func TestDisputeVotesDuringTrustReplacement(t *testing.T) {
+	for _, delivery := range []string{"round cache", "adaptor cache", "network"} {
+		t.Run(delivery, func(t *testing.T) {
+			a := &disputeSharingAdaptor{mockAdaptor: newMockAdaptor()}
+			removed, added := consensus.NodeID{2}, consensus.NodeID{3}
+			a.setTrusted([]consensus.NodeID{removed})
+			e := startClosedRound(t, a, a.mockAdaptor, a.Now)
+			var shared [][32]byte
+			a.share = func(hash [32]byte, _ []byte) { shared = append(shared, hash) }
+			propose := func(node consensus.NodeID, id consensus.TxSetID) {
+				t.Helper()
+				require.NoError(t, e.OnProposal(&consensus.Proposal{
+					NodeID: node, Round: e.state.Round, PreviousLedger: e.prevLedger.ID(),
+					TxSet: id, CloseTime: a.now, Timestamp: a.now,
+				}, 1))
+			}
+			propose(removed, e.ourTxSet.ID())
+			id, tx := makeTxSetID(1), makeTxID('Y')
+			switch delivery {
+			case "round cache":
+				require.NoError(t, e.OnTxSet(id, [][]byte{tx[:]}))
+			case "adaptor cache":
+				a.txSets[id] = buildMockTxSet(id, tx)
+			}
+			existing := makeTxID('X')
+			d := e.disputeTracker.createDispute(existing, existing[:], false)
+
+			// Pause publication between installing the live list and notifying the engine.
+			a.setTrusted([]consensus.NodeID{added})
+			propose(added, id)
+			if delivery == "network" {
+				require.Equal(t, []consensus.TxSetID{id}, a.txSetsRequested)
+				require.NoError(t, e.OnTxSet(id, [][]byte{tx[:]}))
+			}
+			require.Equal(t, [][32]byte{tx}, shared)
+			require.Equal(t, map[consensus.NodeID]bool{added: true}, e.disputeTracker.dispute(tx).Votes)
+			require.Equal(t, map[consensus.NodeID]bool{added: false}, d.Votes)
+			a.notifyTrustChanged()
+			e.TimerEntry()
+			require.NotContains(t, e.proposalTracker.all(), removed)
+			require.Contains(t, e.proposalTracker.all(), added)
+		})
+	}
+}
+
+func TestReplayedCachedSetsSeedAllDisputeVotes(t *testing.T) {
+	a := &disputeSharingAdaptor{mockAdaptor: newMockAdaptor()}
+	first, second := consensus.NodeID{2}, consensus.NodeID{3}
+	a.setTrusted([]consensus.NodeID{first})
+	a.now = a.now.Add(20 * time.Second)
+	config := DefaultConfig()
+	config.ManualTick = true
+	config.Clock = a.Now
+	e := NewEngine(a, config)
+	require.NoError(t, e.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, e.Stop()) })
+	round := consensus.RoundID{Seq: a.lastLCL.Seq() + 1, ParentHash: a.lastLCL.ID()}
+	a.setTrusted([]consensus.NodeID{first, second})
+	x, y := makeTxID('X'), makeTxID('Y')
+	var shared [][32]byte
+	a.share = func(hash [32]byte, _ []byte) { shared = append(shared, hash) }
+	for node, tx := range map[consensus.NodeID]consensus.TxID{first: x, second: y} {
+		id := makeTxSetID(tx[0])
+		a.txSets[id] = buildMockTxSet(id, tx)
+		require.NoError(t, e.OnProposal(&consensus.Proposal{
+			NodeID: node, Round: round, PreviousLedger: round.ParentHash,
+			TxSet: id, CloseTime: a.now, Timestamp: a.now,
+		}, 1))
+	}
+	require.Empty(t, e.acquiredTxSets)
+	require.NoError(t, e.StartRound(round, false))
+	e.TimerEntry()
+	require.Equal(t, consensus.PhaseEstablish, e.Phase())
+	require.Equal(t, 2, e.state.CloseTimes.Peers[a.now])
+	a.notifyTrustChanged()
+	require.Empty(t, a.txSetsRequested)
+	require.ElementsMatch(t, [][32]byte{x, y}, shared)
+	require.Equal(t, map[consensus.NodeID]bool{first: true, second: false}, e.disputeTracker.dispute(x).Votes)
+	require.Equal(t, map[consensus.NodeID]bool{first: false, second: true}, e.disputeTracker.dispute(y).Votes)
 }
 
 func TestLateSetDoesNotReviveProposalAfterTrustChange(t *testing.T) {

@@ -57,7 +57,8 @@ func (e *Engine) OnProposal(proposal *consensus.Proposal, originPeer uint64) err
 	// the trust gate was being evaluated. Apply it again immediately before
 	// admitting this proposal, then re-check trust after the destructive purge.
 	e.purgePendingTrustLocked()
-	if !e.adaptor.IsTrusted(proposal.NodeID) {
+	trusted := e.trustedPredicate()
+	if !trusted(proposal.NodeID) {
 		return nil
 	}
 
@@ -115,14 +116,11 @@ func (e *Engine) OnProposal(proposal *consensus.Proposal, originPeer uint64) err
 	peerSet, peerCacheHit := e.acquiredTxSets[proposal.TxSet]
 	if peerCacheHit {
 		if e.ourTxSet != nil {
-			trusted := e.trustedPredicate()
-			if trusted(proposal.NodeID) {
-				e.updatePeerDisputes(proposal.NodeID, peerSet, trusted)
-			}
+			e.updatePeerDisputes(proposal.NodeID, peerSet, trusted)
 		}
 	} else if cached, err := e.adaptor.GetTxSet(proposal.TxSet); err == nil && cached != nil {
 		peerCacheHit = true
-		e.acceptPeerSetLocked(proposal.TxSet, cached)
+		e.acceptPeerSetLocked(proposal.TxSet, cached, trusted)
 	} else {
 		e.adaptor.RequestTxSet(proposal.TxSet)
 	}
@@ -275,12 +273,12 @@ func (e *Engine) OnTxSet(id consensus.TxSetID, txs [][]byte) error {
 	if e.phase == consensus.PhaseAccepted {
 		return nil
 	}
-	e.acceptPeerSetLocked(id, txSet)
+	e.acceptPeerSetLocked(id, txSet, e.trustedPredicate())
 	return nil
 }
 
-func (e *Engine) acceptPeerSetLocked(id consensus.TxSetID, txSet consensus.TxSet) {
-	// Building a set can overlap a trust callback.
+func (e *Engine) acceptPeerSetLocked(id consensus.TxSetID, txSet consensus.TxSet, trusted func(consensus.NodeID) bool) {
+	// Building or retrieving a set can overlap a trust callback.
 	e.purgePendingTrustLocked()
 	if _, already := e.acquiredTxSets[id]; already {
 		return
@@ -290,7 +288,6 @@ func (e *Engine) acceptPeerSetLocked(id consensus.TxSetID, txSet consensus.TxSet
 		return
 	}
 
-	trusted := e.trustedPredicate()
 	// A peer may have changed its position while the set was in flight.
 	for nodeID, p := range e.proposalTracker.all() {
 		if p.TxSet != id || !trusted(nodeID) {
