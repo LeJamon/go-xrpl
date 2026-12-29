@@ -1192,6 +1192,9 @@ func (s *Service) persistToRelationalDB(ctx context.Context, l *ledger.Ledger) e
 	if loopErr != nil {
 		return loopErr
 	}
+	for _, entry := range indexed {
+		s.processedTxs.markValidated([32]byte(entry.Transaction.Hash))
+	}
 	return s.relationalDB.PersistValidatedLedger(ctx, relationaldb.ValidatedLedger{
 		Ledger:       ledgerInfo,
 		Transactions: indexed,

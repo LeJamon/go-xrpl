@@ -110,6 +110,26 @@ func TestValidatedTransactionIsNotReportedAsPending(t *testing.T) {
 	}
 }
 
+func TestSavedTransactionIsNotPendingOnceItsRowIsGone(t *testing.T) {
+	db := newTestRepositories(t, t.Context())
+	svc := startPersistedTestService(t, newTestNodeStore(t, 10_000), db)
+	blob, hash, result := submitTestPayment(t, svc, "applied", 1, false)
+	require.Equal(t, ter.TecNO_DST_INSUF_XRP, result)
+	seq, err := svc.AcceptLedger(t.Context())
+	require.NoError(t, err)
+	svc.FlushPersists()
+	found, err := svc.GetTransaction(hash)
+	require.NoError(t, err)
+	require.True(t, found.Validated)
+
+	require.NoError(t, db.Transaction().DeleteTransactionsByLedgerSeq(t.Context(), relationaldb.LedgerIndex(seq)))
+	_, err = svc.GetTransaction(hash)
+	require.ErrorIs(t, err, svcerr.ErrTxnNotFound)
+	require.Equal(t, ter.TefPAST_SEQ, submitTestBlob(t, svc, blob, false))
+	_, err = svc.GetTransaction(hash)
+	require.ErrorIs(t, err, svcerr.ErrTxnNotFound)
+}
+
 func TestProcessedTransactionsAgeOut(t *testing.T) {
 	start := time.Unix(1_000_000, 0)
 	hash := func(i int) [32]byte { return [32]byte{byte(i), byte(i >> 8), byte(i >> 16)} }
