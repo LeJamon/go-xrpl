@@ -100,7 +100,9 @@ func TestTxPendingConsensusClose(t *testing.T) {
 				})
 			}
 			svc.SetValidatedLedger(seq, closed.Hash())
-			svc.FlushPersists()
+			require.Eventually(t, func() bool {
+				return svc.GetServerInfo().ValidatedRangeMax == seq
+			}, 5*time.Second, time.Millisecond)
 			for _, f := range formats {
 				got := lookup(t, f.version, f.binary, false, false)
 				require.Equal(t, true, got["validated"])
