@@ -167,7 +167,8 @@ func TestAccountHistoryReplayAndLive(t *testing.T) {
 	history.Subscribe(genesisConn, master.Address)
 	history.Unsubscribe(before, alice.Address, true)
 	closePayments(2)
-	ordinary := []map[string]any{read(account), read(account)}
+	ordinary := make([]map[string]any, 0, 203)
+	ordinary = append(ordinary, read(account), read(account))
 	check(before, 0, true, false, ordinary[0])
 	check(before, 1, false, true, ordinary[1])
 	check(genesisConn, 0, true, false, ordinary[0])
