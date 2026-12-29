@@ -948,7 +948,6 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 			return nil, searched, errors.New("get transaction ledger: missing ledger header")
 		}
 		ledgerHash = [32]byte(ledgerInfo.Hash)
-		closeTime = protocol.RippleSeconds(ledgerInfo.CloseTime)
 		validated = dbResult.Status == "validated"
 		tip := s.GetValidatedLedger()
 		canonical, known, canonicalErr := s.canonicalValidatedLedgerHash(ctx, tip, uint32(dbResult.LedgerSeq))
@@ -961,6 +960,18 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 	}
 
 	resident := cached != nil && cached.LedgerIndex == uint32(dbResult.LedgerSeq) && cached.LedgerHash == ledgerHash
+	if resident {
+		closeTime = cached.CloseTime
+	} else if ledgerHash != ([32]byte{}) {
+		// The node header remains independently readable when the maps are gone.
+		stored, err := s.loadStoredLedgerHeaderByHash(ctx, ledgerHash)
+		if ctx.Err() != nil {
+			return nil, searched, ctx.Err()
+		}
+		if err == nil && stored != nil && stored.LedgerIndex == uint32(dbResult.LedgerSeq) {
+			closeTime = protocol.RippleSeconds(stored.CloseTime)
+		}
+	}
 	return &query.TransactionResult{
 		MetadataOnlyIndex: !resident,
 		TxData:            txData,

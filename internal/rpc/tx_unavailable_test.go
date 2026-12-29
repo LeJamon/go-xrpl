@@ -101,7 +101,12 @@ func TestTxMethodUnavailableLedgerDoesNotReturnRelayCache(t *testing.T) {
 								require.Equal(t, "tesSUCCESS", metadata["TransactionResult"])
 							}
 						} else {
-							require.NotContains(t, response, "ledger_index")
+							if version == 1 && sequence > 0 {
+								require.Equal(t, sequence, response["ledger_index"])
+								require.Equal(t, sequence, response["inLedger"])
+							} else {
+								require.NotContains(t, response, "ledger_index")
+							}
 							require.NotContains(t, response, "meta")
 							require.NotContains(t, response, "meta_blob")
 						}
@@ -110,7 +115,7 @@ func TestTxMethodUnavailableLedgerDoesNotReturnRelayCache(t *testing.T) {
 			}
 		}
 	}
-	check(false, false, 3)
+	check(false, false, 0)
 	sequence, err := svc.AcceptLedger(t.Context())
 	require.NoError(t, err)
 	check(true, false, sequence)
@@ -121,7 +126,7 @@ func TestTxMethodUnavailableLedgerDoesNotReturnRelayCache(t *testing.T) {
 	}
 	require.False(t, svc.HasCompleteLedger(sequence))
 	require.Equal(t, fmt.Sprintf("%d-%d", sequence+1, sequence+cfg.LedgerCacheSize), svc.GetServerInfo().CompleteLedgers)
-	check(true, false, sequence)
+	check(false, false, sequence)
 	require.NoError(t, db.Transaction().DeleteTransactionsBeforeLedgerSeq(t.Context(), relationaldb.LedgerIndex(sequence+1)))
 	require.NoError(t, db.Ledger().DeleteLedgersBySeq(t.Context(), relationaldb.LedgerIndex(sequence)))
 
