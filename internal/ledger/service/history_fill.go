@@ -155,7 +155,7 @@ func (s *Service) completeStoredRunBelow(ctx context.Context, seq uint32, child 
 	}
 	for i, row := range run {
 		below := seq - 1 - uint32(i)
-		if s.completedLedgers.contains(below) {
+		if s.completedLedgers.contains(below) || s.historyOnlyLedgers.contains(below) {
 			run = run[:i]
 			break
 		}

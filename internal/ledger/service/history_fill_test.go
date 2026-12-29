@@ -134,6 +134,16 @@ func TestFillStoredHistoryStopsWhereTheStoredChainEnds(t *testing.T) {
 			filled: true, want: "700-1100",
 		},
 		{
+			name: "ledger saved without its state",
+			prepare: func(svc *Service) {
+				l, err := repositories.Ledger().GetLedgerInfoBySeq(t.Context(), 700)
+				require.NoError(t, err)
+				svc.recordValidatedPersistence(700, svc.trackValidatedPersistence(700, l.Hash, false), true)
+				t.Cleanup(func() { require.False(t, svc.HasCompleteLedger(700)) })
+			},
+			filled: true, want: "700-1100", resumed: "2-1100",
+		},
+		{
 			name: "stored parent of the loaded ledger without a row",
 			read: func(rows map[relationaldb.LedgerIndex]relationaldb.LedgerHashPair) {
 				delete(rows, tip-1)
