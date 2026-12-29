@@ -67,7 +67,7 @@ type transactionSubmitter interface {
 type amendmentControl interface {
 	Table() *amendment.Table
 	IsAmendmentBlocked() bool
-	SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool) error
+	SetAmendmentVoteIf(ctx context.Context, id [32]byte, vetoed bool, eligible func() bool) error
 }
 
 type replayFaultControl interface {
