@@ -102,12 +102,12 @@ func TestFeatureSelectorBeforeHex(t *testing.T) {
 	require.Equal(t, 1, ctrl.persisted)
 }
 
-type featureClosedView struct {
+type featureLedgerView struct {
 	types.LedgerStateView
 	data []byte
 }
 
-func (v *featureClosedView) Read(k keylet.Keylet) ([]byte, error) {
+func (v *featureLedgerView) Read(k keylet.Keylet) ([]byte, error) {
 	if k == keylet.Amendments() {
 		return v.data, nil
 	}
@@ -123,17 +123,30 @@ func TestFeatureVoteRequiresLiveEntry(t *testing.T) {
 		Majorities: []pseudo.MajorityEntry{{Amendment: id, CloseTime: since}},
 	})
 	require.NoError(t, err)
-	ctrl := &voteRecordingController{table: amendment.NewTable(), closed: &featureClosedView{data: data}}
+	ctrl := &voteRecordingController{table: amendment.NewTable(), closed: &featureLedgerView{data: data}}
 	ctx := &types.RpcContext{
 		Context: t.Context(), Role: types.RoleAdmin,
 		Services: types.NewTestServiceGraph(&types.ServiceContainer{Ledger: ctrl}),
 	}
 	method := &FeatureMethod{}
-	result, rpcErr := method.Handle(ctx, json.RawMessage(`{"feature":"`+featureHex(enabled)+`"}`))
+	result, rpcErr := method.Handle(ctx, json.RawMessage(`{}`))
 	require.Nil(t, rpcErr)
-	require.Equal(t, map[string]any{
-		featureHex(enabled): map[string]any{"enabled": true, "supported": false},
-	}, result)
+	entries := result.(map[string]any)["features"]
+	require.NotContains(t, entries, featureHex(id))
+	require.NotContains(t, entries, featureHex(enabled))
+
+	ctrl.validated = &featureLedgerView{data: []byte{0xff}}
+	_, rpcErr = method.Handle(ctx, json.RawMessage(`{"feature":"DID","vetoed":false}`))
+	require.NotNil(t, rpcErr)
+	require.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+	require.True(t, rpcErr.IsHandlerException())
+	require.Zero(t, ctrl.persisted)
+	ctrl.validated, ctrl.closed = ctrl.closed, &featureLedgerView{}
+	result, rpcErr = method.Handle(ctx, json.RawMessage(`{}`))
+	require.Nil(t, rpcErr)
+	features := result.(map[string]any)["features"].(map[string]any)
+	require.Equal(t, map[string]any{"majority": since}, features[featureHex(id)])
+	require.NotContains(t, features, featureHex(enabled))
 
 	const emptySelector = `{"feature":"","Feature":"DID","vetoed":false}`
 	for _, params := range []string{
@@ -158,7 +171,19 @@ func TestFeatureVoteRequiresLiveEntry(t *testing.T) {
 	}, result)
 	require.True(t, ctrl.table.IsUpVoted(id))
 	require.Equal(t, 1, ctrl.persisted)
+	ctrl.table.Enable(enabled)
+	result, rpcErr = method.Handle(ctx, json.RawMessage(`{"feature":"`+featureHex(enabled)+`"}`))
+	require.Nil(t, rpcErr)
+	require.Equal(t, map[string]any{
+		featureHex(enabled): map[string]any{"enabled": true, "supported": false},
+	}, result)
+	ctrl.validated = &featureLedgerView{}
 	ctrl.table.DoValidatedLedger(513, nil, nil)
+	result, rpcErr = method.Handle(ctx, json.RawMessage(`{}`))
+	require.Nil(t, rpcErr)
+	features = result.(map[string]any)["features"].(map[string]any)
+	require.Equal(t, map[string]any{"enabled": true, "supported": false}, features[featureHex(enabled)])
+	require.NotContains(t, features[featureHex(id)], "majority")
 	_, retained := ctrl.table.EntryName(id)
 	require.True(t, retained)
 }
@@ -319,6 +344,7 @@ type voteRecordingController struct {
 	types.LedgerService
 	table     *amendment.Table
 	closed    types.LedgerStateView
+	validated types.LedgerStateView
 	persisted int
 }
 
@@ -334,6 +360,13 @@ func (c *voteRecordingController) SetAmendmentVote(_ context.Context, id [32]byt
 }
 func (c *voteRecordingController) GetClosedLedgerView() (types.LedgerStateView, error) {
 	return c.closed, nil
+}
+
+func (c *voteRecordingController) GetLedgerViewByShortcut(_ context.Context, shortcut string) (types.LedgerStateView, types.LedgerReader, error) {
+	if shortcut != "validated" {
+		panic("feature queried " + shortcut)
+	}
+	return c.validated, nil, nil
 }
 
 // The vetoed parameter follows rippled AmendmentTableImpl::veto / unVeto: a

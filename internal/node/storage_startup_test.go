@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/config"
+	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/rpc/adapter"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
@@ -27,6 +29,38 @@ func TestSetupStorageAllowsUnconfiguredRelationalDatabase(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, db)
 	require.Nil(t, repo)
+}
+
+func TestFreshStandaloneFeatureVotes(t *testing.T) {
+	table := amendment.NewTable()
+	table.UpVote(amendment.FeatureDID)
+	svc, err := service.New(service.Config{
+		Startup:       service.StartupConfig{Mode: service.StartupFresh},
+		Standalone:    true,
+		GenesisConfig: genesis.DefaultConfig(),
+		Table:         table,
+	})
+	require.NoError(t, err)
+	require.NoError(t, svc.Start())
+	t.Cleanup(svc.Stop)
+	require.EqualValues(t, 2, svc.GetValidatedLedger().Sequence())
+	services := types.NewTestServiceGraph(types.NewServiceContainer(adapter.NewLedgerServiceAdapter(svc)))
+	method := &handlers.FeatureMethod{}
+	for _, role := range []types.Role{types.RoleGuest, types.RoleAdmin} {
+		ctx := &types.RpcContext{Context: t.Context(), Services: services, Role: role, ApiVersion: types.ApiVersion2}
+		list, rpcErr := method.Handle(ctx, json.RawMessage(`{}`))
+		require.Nil(t, rpcErr)
+		features := list.(map[string]any)["features"].(map[string]any)
+		for _, id := range [][32]byte{amendment.FeatureFixBatchV1_2, amendment.FeatureDID} {
+			name := amendment.FeatureByID(id).Name
+			hash := protocol.Hash256Hex(id)
+			want := map[string]any{"name": name, "enabled": true, "supported": true}
+			require.Equal(t, want, features[hash])
+			entry, rpcErr := method.Handle(ctx, json.RawMessage(fmt.Sprintf(`{"feature":%q}`, name)))
+			require.Nil(t, rpcErr)
+			require.Equal(t, map[string]any{hash: want}, entry)
+		}
+	}
 }
 
 func TestFeatureVoteRetainsStoredAlias(t *testing.T) {
