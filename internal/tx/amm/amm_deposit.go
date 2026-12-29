@@ -627,7 +627,7 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 
 		// the adjusted tokens are factored in
 		amountDeposit := ammAssetIn(math, assetBalance, lptBalance, tokensAdj, tfee, fixV1_3)
-		if math.fromAmount(amountDeposit).Cmp(math.fromAmount(amount1)) > 0 {
+		if isGreater(amountDeposit, amount1) {
 			return ter.TecAMM_FAILED
 		}
 
@@ -845,10 +845,10 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 	// against the optional Amount/Amount2 minimums. rippled checks these after
 	// adjustAmountsByLPTokens (and after the zero-tokens guard above).
 	// Reference: rippled AMMDeposit.cpp deposit() lines 553-565
-	if depositMin1 != nil && math.fromAmount(*depositMin1).Cmp(math.fromAmount(depositAmount1)) > 0 {
+	if depositMin1 != nil && isGreater(*depositMin1, depositAmount1) {
 		return ter.TecAMM_FAILED
 	}
-	if depositMin2 != nil && math.fromAmount(*depositMin2).Cmp(math.fromAmount(depositAmount2)) > 0 {
+	if depositMin2 != nil && isGreater(*depositMin2, depositAmount2) {
 		return ter.TecAMM_FAILED
 	}
 
@@ -1044,7 +1044,7 @@ func equalDepositLimit(
 	}
 	frac = adjustFracByTokens(math, fixV1_3, lptBalance, tokens, frac)
 	deposit2 = getRoundedAsset(math, fixV1_3, balance2, frac, true)
-	if math.fromAmount(deposit2).Cmp(math.fromAmount(amount2)) <= 0 {
+	if !isGreater(deposit2, amount2) {
 		return amount, deposit2, tokens, ter.TesSUCCESS
 	}
 
@@ -1055,7 +1055,7 @@ func equalDepositLimit(
 	}
 	frac = adjustFracByTokens(math, fixV1_3, lptBalance, tokens, frac)
 	deposit = getRoundedAsset(math, fixV1_3, balance, frac, true)
-	if math.fromAmount(deposit).Cmp(math.fromAmount(amount)) <= 0 {
+	if !isGreater(deposit, amount) {
 		return deposit, amount2, tokens, ter.TesSUCCESS
 	}
 	return deposit, deposit2, tokens, ter.TecAMM_FAILED
