@@ -287,6 +287,7 @@ func (s *Service) acceptConsensusResult(
 			s.closedLedger = closed
 			s.putHistoryLocked(closed)
 		}
+		s.recordFeatureActivations(stagedResults)
 		// The closed-frontier assignment linearizes publication. Release before
 		// persistence; s.mu still hides the remaining successor transition.
 		if releasePublication != nil {

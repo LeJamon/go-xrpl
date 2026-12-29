@@ -25,8 +25,7 @@ import (
 type FeatureMethod struct{ baseHandler }
 
 type amendmentVoteController interface {
-	Table() *amendment.Table
-	SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool) error
+	SetAmendmentVoteIf(ctx context.Context, id [32]byte, vetoed bool, eligible func() bool) error
 }
 
 func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
@@ -92,22 +91,18 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 		if !ok || tbl == nil {
 			return nil, rpcerrors.RpcErrorNotSupported("amendment voting is not available on this server")
 		}
-		vote := featureVote(id, tbl)
-		if vetoed {
-			if knownFeature(id) == nil {
-				tbl.AddEntry(id, "")
-			}
-			if vote == featureVoteUp {
-				if err := ctrl.SetAmendmentVote(ctx.Context, id, true); err != nil {
-					return nil, rpcInternalError("feature: recording amendment vote failed", err)
+		eligible := func() bool {
+			if vetoed {
+				if knownFeature(id) == nil {
+					tbl.AddEntry(id, "")
 				}
+				return featureVote(id, tbl) == featureVoteUp
 			}
-		} else if !featureListed(id, enabledSet, majorities, tbl) {
-			return nil, rpcerrors.RpcErrorBadFeature(badFeatureMessage)
-		} else if vote == featureVoteDown {
-			if err := ctrl.SetAmendmentVote(ctx.Context, id, false); err != nil {
-				return nil, rpcInternalError("feature: recording amendment vote failed", err)
-			}
+			return featureListed(id, enabledSet, majorities, tbl) && featureVote(id, tbl) == featureVoteDown
+		}
+		if err := ctrl.SetAmendmentVoteIf(ctx.Context, id, vetoed, eligible); err != nil {
+			logRpcError("feature: recording amendment vote failed", err)
+			return nil, rpcerrors.RpcErrorHandlerException()
 		}
 	}
 
@@ -129,7 +124,7 @@ func featureSnapshot(tbl *amendment.Table, fallback map[[32]byte]bool) (*amendme
 	if tbl == nil {
 		return nil, fallback, nil
 	}
-	view := tbl.Clone()
+	view := tbl.FeatureSnapshot()
 	enabled := make(map[[32]byte]bool)
 	for _, id := range view.EnabledIDs() {
 		enabled[id] = true

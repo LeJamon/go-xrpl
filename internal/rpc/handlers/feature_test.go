@@ -134,6 +134,11 @@ func TestFeatureVoteRequiresLiveEntry(t *testing.T) {
 	entries := result.(map[string]any)["features"]
 	require.NotContains(t, entries, featureHex(id))
 	require.NotContains(t, entries, featureHex(enabled))
+	_, rpcErr = method.Handle(ctx, json.RawMessage(`{"feature":"`+featureHex(id)+`","Feature":"did","vetoed":false}`))
+	require.NotNil(t, rpcErr)
+	require.Equal(t, rpcerrors.RpcBAD_FEATURE, rpcErr.Code)
+	require.Zero(t, ctrl.persisted)
+	require.False(t, ctrl.table.IsUpVoted(id))
 
 	ctrl.validated = &featureLedgerView{data: []byte{0xff}}
 	_, rpcErr = method.Handle(ctx, json.RawMessage(`{"feature":"DID","vetoed":false}`))
@@ -349,7 +354,10 @@ type voteRecordingController struct {
 }
 
 func (c *voteRecordingController) Table() *amendment.Table { return c.table }
-func (c *voteRecordingController) SetAmendmentVote(_ context.Context, id [32]byte, vetoed bool) error {
+func (c *voteRecordingController) SetAmendmentVoteIf(_ context.Context, id [32]byte, vetoed bool, eligible func() bool) error {
+	if !eligible() {
+		return nil
+	}
 	c.persisted++
 	if vetoed {
 		c.table.Veto(id)

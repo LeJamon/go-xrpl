@@ -1,7 +1,10 @@
 package adaptor
 
 import (
+	"bytes"
+	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -90,6 +93,29 @@ func (ts *txSetImpl) TxIDs() []consensus.TxID {
 		return true
 	})
 	return result
+}
+
+// VisitDifferences bounds the tree walk before ordering the retained IDs for relay.
+func (ts *txSetImpl) VisitDifferences(other consensus.TxSet, visit func(consensus.TxID, []byte, bool)) error {
+	peer, ok := other.(*txSetImpl)
+	if !ok || peer == nil {
+		return fmt.Errorf("cannot compare transaction tree with %T", other)
+	}
+	delta, err := ts.txMap.CompareContext(context.Background(), peer.txMap, 65536)
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(delta.Differences, func(a, b shamap.DifferenceItem) int {
+		return bytes.Compare(a.Key[:], b.Key[:])
+	})
+	for _, d := range delta.Differences {
+		item := d.FirstItem
+		if item == nil {
+			item = d.SecondItem
+		}
+		visit(d.Key, item.Data(), d.FirstItem != nil)
+	}
+	return nil
 }
 
 func (ts *txSetImpl) Contains(id consensus.TxID) bool {

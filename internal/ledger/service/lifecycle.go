@@ -146,6 +146,7 @@ func (s *Service) acceptLedgerAt(ctx context.Context, explicitCloseTime time.Tim
 	s.putHistoryLocked(closed)
 	s.evictOldHistoryLocked(closedSeq)
 	s.openLedger = newOpen
+	s.recordFeatureActivations(stagedResults)
 	// Fold the validated ledger into the amendment table.
 	s.syncTable(s.validatedLedger)
 
