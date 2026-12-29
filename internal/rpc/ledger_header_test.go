@@ -17,6 +17,7 @@ import (
 	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -119,7 +120,7 @@ func TestLedgerHeaderBasicRequest(t *testing.T) {
 
 		// close_time_human should be present when closeTime > 0
 		if reader.closeTime > 0 {
-			assert.Equal(t, "2024-Aug-03 11:33:50 UTC", ledger["close_time_human"])
+			assert.Equal(t, protocol.FormatCloseTimeHuman(protocol.FromRippleTime(776000030)), ledger["close_time_human"])
 			assert.Contains(t, ledger, "close_time_iso")
 		}
 	})

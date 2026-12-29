@@ -1,12 +1,13 @@
 package protocol
 
 import (
+	"runtime"
 	"slices"
 	"time"
 )
 
 const closeTimeISOLayout = "2006-01-02T15:04:05Z"
-const closeTimeHumanLayout = "2006-Jan-02 15:04:05 UTC"
+const closeTimeHumanLayout = "2006-Jan-02 15:04:05"
 
 // CloseTimeResolutions returns the permitted ledger close intervals in ascending order.
 func CloseTimeResolutions() [6]uint32 {
@@ -49,11 +50,18 @@ func FormatCloseTimeISO(t time.Time) string {
 	return t.UTC().Format(closeTimeISOLayout)
 }
 
-// FormatCloseTimeHuman formats a ledger close time in the human-readable
-// whole-second form used by XRPL ledger responses.
+// FormatCloseTimeHuman renders whole ledger seconds with the fractional width
+// of the platform's C++ system clock.
 func FormatCloseTimeHuman(t time.Time) string {
 	if t.IsZero() {
 		t = FromRippleTime(0)
 	}
-	return t.UTC().Format(closeTimeHumanLayout)
+	suffix := ".000000000 UTC" // libstdc++
+	switch runtime.GOOS {
+	case "darwin", "ios":
+		suffix = ".000000 UTC" // Apple libc++
+	case "windows":
+		suffix = ".0000000 UTC" // MSVC
+	}
+	return t.UTC().Format(closeTimeHumanLayout) + suffix
 }
