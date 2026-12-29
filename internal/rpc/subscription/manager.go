@@ -122,13 +122,11 @@ func (sm *Manager) HandleSubscribeBooksScoped(registration *Registration, scope 
 	record.conn.SetAPIVersion(request.ApiVersion)
 	w := request.WireArrays()
 	booksPresent, books, booksErr := resolveBooksForSubscribe(w.Present, w.Books, request.Books, sm.limits.maxItemsPerConnection)
-	if booksErr != nil {
+	if !booksPresent {
 		return booksErr
 	}
-	if !booksPresent {
-		return nil
-	}
 
+	// A malformed element leaves a decoded prefix whose errors take precedence.
 	canonicalBooks := make([]book, 0, len(books)*2)
 	edges := make([]requestEdge, 0, len(books)*2)
 	snapshotCount := 0
@@ -150,6 +148,9 @@ func (sm *Manager) HandleSubscribeBooksScoped(registration *Registration, scope 
 			canonicalBooks = append(canonicalBooks, reversed)
 			edges = append(edges, requestEdge{kind: 3, book: reversed})
 		}
+	}
+	if booksErr != nil {
+		return booksErr
 	}
 	if snapshotCount > MaxSubscribeBookSnapshots {
 		return rpcerrors.RpcErrorInvalidParams("Too many book snapshots in one request.")
