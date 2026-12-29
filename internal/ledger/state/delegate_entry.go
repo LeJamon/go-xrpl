@@ -105,7 +105,15 @@ func SerializeDelegate(account, authorize [20]byte, permissions []uint32, ownerN
 	for i, value := range permissions {
 		permissionValues[i].SetPermissionValue(value)
 	}
+	var grant ledgerfields.Delegate
+	if err := grant.SetPermissionsValue(permissionValues); err != nil {
+		return nil, fmt.Errorf("failed to encode Delegate.Permissions: %w", err)
+	}
+	return SerializeDelegateWithPermissions(account, authorize, grant.Permissions, ownerNode, destinationNode, sponsor, prevTxnID, prevTxnLgrSeq)
+}
 
+// SerializeDelegateWithPermissions preserves the supplied array on both grants and replacements.
+func SerializeDelegateWithPermissions(account, authorize [20]byte, permissions []any, ownerNode uint64, destinationNode *uint64, sponsor string, prevTxnID [32]byte, prevTxnLgrSeq uint32) ([]byte, error) {
 	entry := &ledgerfields.Delegate{}
 	if err := entry.SetAccountValue(account); err != nil {
 		return nil, fmt.Errorf("failed to encode Delegate.Account: %w", err)
@@ -113,9 +121,7 @@ func SerializeDelegate(account, authorize [20]byte, permissions []uint32, ownerN
 	if err := entry.SetAuthorizeValue(authorize); err != nil {
 		return nil, fmt.Errorf("failed to encode Delegate.Authorize: %w", err)
 	}
-	if err := entry.SetPermissionsValue(permissionValues); err != nil {
-		return nil, fmt.Errorf("failed to encode Delegate.Permissions: %w", err)
-	}
+	entry.SetPermissions(permissions)
 	entry.SetOwnerNodeValue(ownerNode)
 	entry.SetFlagsValue(0)
 	if sponsor != "" {
