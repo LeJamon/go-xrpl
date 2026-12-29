@@ -307,16 +307,12 @@ func (a *TxqAdapter) preclaimTransactionWithFlags(txn tx.Transaction, accountID 
 	return engine.Preclaim(txn, txHash)
 }
 
-// NewSandbox returns an isolated child context over a mutable snapshot of
-// this adapter's view. Transactions applied to the sandbox stay isolated
-// until Commit folds them back into the parent view. Mirrors rippled's
-// `OpenView sandbox(open_ledger, &view, view.rules())` and
-// `sandbox.apply(view)` (TxQ.cpp:1202, 1218).
+// NewSandbox isolates a queue clear until the entire series has applied.
 func (a *TxqAdapter) NewSandbox() (txq.SandboxContext, error) {
 	if a.view == nil {
 		return nil, errors.New("txqadapter: cannot sandbox a nil view")
 	}
-	snap, err := a.view.MutableSnapshot()
+	snap, err := a.view.QueueClearSnapshot()
 	if err != nil {
 		return nil, err
 	}
