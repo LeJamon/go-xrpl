@@ -135,6 +135,32 @@ func TestDoValidatedLedger_FirstUnsupportedExpected(t *testing.T) {
 	}
 }
 
+func TestDoValidatedLedger_KeepsMajorityEntries(t *testing.T) {
+	tbl := NewTable()
+	tbl.AddEntry(FeatureMPTokensV2, "MPTokensV2")
+	tbl.UpVote(FeatureMPTokensV2)
+	tbl.DoValidatedLedger(257, nil, map[[32]byte]uint32{
+		FeatureMPTokensV2: 100,
+		unknownAmendment:  200,
+	})
+	if at, ok := tbl.FirstUnsupportedExpected(); !ok || at != 100+majorityTimeSeconds {
+		t.Fatalf("first projected activation = (%d, %t), want the earlier majority", at, ok)
+	}
+	tbl.DoValidatedLedger(513, nil, nil)
+	if _, ok := tbl.FirstUnsupportedExpected(); ok {
+		t.Fatal("lost majorities must clear the projected activation")
+	}
+	if name, ok := tbl.EntryName(unknownAmendment); !ok || name != "" {
+		t.Fatalf("previous majority entry = (%q, %t), want an unnamed entry", name, ok)
+	}
+	if name, ok := tbl.EntryName(FeatureMPTokensV2); !ok || name != "MPTokensV2" {
+		t.Fatalf("operator entry = (%q, %t), want the existing name", name, ok)
+	}
+	if !tbl.IsUpVoted(FeatureMPTokensV2) || tbl.IsSupported(FeatureMPTokensV2) || tbl.IsUpVoted(unknownAmendment) {
+		t.Fatal("majority changes altered support or local votes")
+	}
+}
+
 func TestLastVote_RoundTripAndDefensiveCopy(t *testing.T) {
 	tbl := NewTable()
 	if tbl.LastVote() != nil {
