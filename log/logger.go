@@ -19,6 +19,12 @@ func New(handler slog.Handler, cfg *Config) Logger {
 	}
 }
 
+// Enabled reports whether the configured logger would emit a record at level.
+func Enabled(l Logger, level Level) bool {
+	native, ok := l.(*logger)
+	return ok && native.inner.Enabled(bgCtx, level)
+}
+
 func (l *logger) Trace(msg string, args ...any) {
 	l.inner.Log(bgCtx, LevelTrace, msg, args...)
 }

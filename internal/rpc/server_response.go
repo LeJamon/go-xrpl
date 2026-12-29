@@ -6,6 +6,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	xrpllog "github.com/LeJamon/go-xrpl/log"
 )
 
 // loadWarningOpts returns response options carrying warning:"load" when the
@@ -58,7 +59,12 @@ func buildXrplResponseBody(request any, result any, rpcErr *rpcerrors.RpcError, 
 		}
 		resultObj["code"] = resultObj["error_code"]
 		resultObj["message"] = resultObj["error_message"]
-		delete(resultObj, "error_message")
+		// At debug level the HTTP wire format retains the renamed member as null.
+		if xrpllog.Enabled(rpcLog(), xrpllog.LevelDebug) {
+			resultObj["error_message"] = nil
+		} else {
+			delete(resultObj, "error_message")
+		}
 		response["error"] = resultObj
 	} else {
 		response["result"] = resultObj
