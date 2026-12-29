@@ -224,9 +224,6 @@ func pathFindAmountJSON(amount tx.Amount) json.RawMessage {
 
 // convertToRPCPathSteps converts payment.PathStep slices to rpctypes.PathStep slices.
 func convertToRPCPathSteps(paths [][]payment.PathStep) [][]rpctypes.PathStep {
-	if len(paths) == 0 {
-		return nil
-	}
 	result := make([][]rpctypes.PathStep, len(paths))
 	for i, path := range paths {
 		steps := make([]rpctypes.PathStep, len(path))
