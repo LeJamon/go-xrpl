@@ -13,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
+	consensuscommon "github.com/LeJamon/go-xrpl/internal/consensus/common"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
@@ -437,6 +438,51 @@ func TestService_StartupLedgerFilePersistsForSubsequentLoad(t *testing.T) {
 	require.NoError(t, reader.Start())
 	t.Cleanup(reader.Stop)
 	require.Equal(t, importedHash, reader.GetClosedLedger().Hash())
+}
+
+func TestFeatureActivationOnStandaloneReplay(t *testing.T) {
+	ctx := t.Context()
+	db, rm := newStartupTestStorage(t, ctx)
+	cfg := Config{
+		Standalone:    true,
+		GenesisConfig: genesis.DefaultConfig(),
+		NodeStore:     db,
+		SHAMapFamily:  backend.New(db),
+		RelationalDB:  rm,
+	}
+	writer, err := New(cfg)
+	require.NoError(t, err)
+	require.NoError(t, writer.Start())
+	parent := writer.GetClosedLedger()
+	require.NoError(t, writer.persistValidatedLedger(ctx, parent, false))
+	id := [32]byte{0xac}
+	seq := parent.Sequence() + 1
+	blob, err := consensuscommon.BuildPseudoTx(tx.TypeAmendment, func(base tx.BaseTx) tx.Transaction {
+		return &pseudo.EnableAmendment{
+			BaseTx:         base,
+			Amendment:      protocol.Hash256Hex(id),
+			LedgerSequence: &seq,
+		}
+	})
+	require.NoError(t, err)
+	_, err = writer.AcceptConsensusResult(ctx, parent, [][]byte{blob}, nil, parent.CloseTime().Add(10*time.Second), true)
+	require.NoError(t, err)
+	target := writer.GetClosedLedger()
+	require.NoError(t, target.SetValidated())
+	require.NoError(t, writer.persistValidatedLedger(ctx, target, false))
+	writer.Stop()
+
+	cfg.Startup = StartupConfig{Mode: StartupReplay, Ledger: protocol.Hash256Hex(target.Hash())}
+	cfg.Table = amendment.NewTable()
+	svc, err := New(cfg)
+	require.NoError(t, err)
+	require.NoError(t, svc.Start())
+	t.Cleanup(svc.Stop)
+	require.False(t, svc.Table().FeatureSnapshot().IsEnabled(id))
+	_, err = svc.AcceptLedger(ctx)
+	require.NoError(t, err)
+	require.Equal(t, target.Hash(), svc.GetClosedLedger().Hash())
+	require.True(t, svc.Table().FeatureSnapshot().IsEnabled(id))
 }
 
 func TestService_StartupReplayStagesParentAndRebuildsTarget(t *testing.T) {

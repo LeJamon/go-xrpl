@@ -21,6 +21,9 @@ const majorityTimeSeconds uint32 = 14 * 24 * 60 * 60
 type Table struct {
 	mu sync.RWMutex
 
+	// Accepted activations are visible to feature requests before validation.
+	accepted map[[32]byte]bool
+
 	// enabled tracks which amendments are currently enabled in the ledger
 	enabled map[[32]byte]bool
 
@@ -30,8 +33,7 @@ type Table struct {
 	// upVoted tracks amendments explicitly voted for by the operator
 	upVoted map[[32]byte]bool
 
-	// entries holds amendments beyond the supported ones that a vote named,
-	// with the name it carried, so `feature` reports them.
+	// Validated majority entries remain addressable after they lose majority.
 	entries map[[32]byte]string
 
 	// unsupportedEnabled is set once an amendment this build does not support
@@ -112,6 +114,7 @@ func (t *Table) IsSupported(featureID [32]byte) bool {
 func (t *Table) Enable(featureID [32]byte) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	delete(t.accepted, featureID)
 	t.enabled[featureID] = true
 	if !isSupported(featureID) {
 		t.unsupportedEnabled = true
@@ -190,7 +193,7 @@ func (t *Table) AddEntry(featureID [32]byte, name string) {
 	t.entries[featureID] = name
 }
 
-// EntryName returns the name recorded for an amendment added by AddEntry.
+// EntryName reports a retained entry and its name, which may be empty.
 func (t *Table) EntryName(featureID [32]byte) (string, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -198,28 +201,68 @@ func (t *Table) EntryName(featureID [32]byte) (string, bool) {
 	return name, ok
 }
 
-// FindEntry returns the unique stored amendment with this name. A zero ID
-// signals a miss, including when several historical entries have no name.
+// RecordFeatureActivations publishes successful local activations for feature
+// queries. A late validation of the parent still has its own majority window.
+func (t *Table) RecordFeatureActivations(ids [][32]byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.accepted == nil {
+		t.accepted = make(map[[32]byte]bool)
+	}
+	for _, id := range ids {
+		t.accepted[id] = true
+		if !isSupported(id) {
+			if _, named := t.entries[id]; !named {
+				t.entries[id] = ""
+			}
+		}
+	}
+}
+
+// FeatureSnapshot includes locally accepted activations before quorum.
+func (t *Table) FeatureSnapshot() *Table {
+	view := t.Clone()
+	for id := range view.accepted {
+		view.Enable(id)
+	}
+	return view
+}
+
+// FindEntry resolves a live table name. A stored name replaces the registry
+// name, even when the amendment is supported by this build.
 func (t *Table) FindEntry(name string) [32]byte {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	var match [32]byte
-	for id, entry := range t.entries {
-		if entry != name {
-			continue
+	found := false
+	consider := func(id [32]byte) {
+		entry := t.entries[id]
+		if f := features[id]; entry == "" && f != nil && f.Supported == SupportedYes {
+			entry = f.Name
 		}
-		if f := FeatureByID(id); f != nil && f.Supported == SupportedYes {
-			continue
+		// Use a stable order when several entries have the same name.
+		if entry == name && (!found || bytes.Compare(id[:], match[:]) < 0) {
+			match, found = id, true
 		}
-		if id == ([32]byte{}) || match != ([32]byte{}) {
-			return [32]byte{}
+	}
+	if f := featuresByName[name]; f != nil && f.Supported == SupportedYes {
+		consider(f.ID)
+	}
+	for id := range t.entries {
+		consider(id)
+	}
+	if name == "" {
+		for id := range t.enabled {
+			consider(id)
 		}
-		match = id
+		for id := range t.upVoted {
+			consider(id)
+		}
 	}
 	return match
 }
 
-// EntryIDs returns the amendments added by AddEntry or upvoted.
+// EntryIDs returns retained and explicitly upvoted amendment IDs.
 func (t *Table) EntryIDs() [][32]byte {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -377,10 +420,13 @@ func (t *Table) DoValidatedLedger(seq uint32, enabled map[[32]byte]bool, majorit
 	var earliest uint32
 	haveEarliest := false
 	for hash, closeTime := range majorities {
-		if t.enabled[hash] {
+		if isSupported(hash) {
 			continue
 		}
-		if isSupported(hash) {
+		if _, known := t.entries[hash]; !known {
+			t.entries[hash] = ""
+		}
+		if t.enabled[hash] {
 			continue
 		}
 		if !haveEarliest || closeTime < earliest {
@@ -425,6 +471,7 @@ func (t *Table) Clone() *Table {
 	for id, name := range t.entries {
 		clone.entries[id] = name
 	}
+	clone.accepted = maps.Clone(t.accepted)
 	clone.unsupportedEnabled = t.unsupportedEnabled
 	clone.blocked = t.blocked
 	clone.lastUpdateSeq = t.lastUpdateSeq

@@ -146,6 +146,7 @@ func (s *Service) acceptLedgerAt(ctx context.Context, explicitCloseTime time.Tim
 	s.putHistoryLocked(closed)
 	s.evictOldHistoryLocked(closedSeq)
 	s.openLedger = newOpen
+	s.recordFeatureActivations(stagedResults)
 	// Fold the validated ledger into the amendment table.
 	s.syncTable(s.validatedLedger)
 
@@ -358,7 +359,7 @@ func (s *Service) fixMismatchLocked(adopted *ledger.Ledger, ancestors []ancestor
 			s.deleteHistoryLocked(seq)
 			purged++
 		}
-		if a.known && s.HasCompleteLedger(seq) && !s.HasCompleteLedgerHash(seq, ancestor) {
+		if a.known && s.historyHashMismatch(seq, ancestor) {
 			s.invalidateCompleteLedger(seq)
 		}
 	}

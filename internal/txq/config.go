@@ -18,8 +18,7 @@ type Config struct {
 
 	// RetrySequencePercent is the extra percentage required on the fee level
 	// of a queued transaction to replace it with another having the same sequence.
-	// For example, if a queued tx has fee level 512, a replacement needs at least
-	// 512 * (1 + 0.25) = 640 to be considered.
+	// With the default 25% increase, replacing fee level 512 requires more than 640.
 	RetrySequencePercent uint32
 
 	// MinimumEscalationMultiplier is the minimum value of the escalation multiplier,

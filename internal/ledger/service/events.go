@@ -675,7 +675,14 @@ type transactionResultSource interface {
 	ForEachTransactionContext(context.Context, func(txHash [32]byte, txData []byte) bool) error
 }
 
+func (s *Service) recordFeatureActivations(staged *stagedTransactionResults) {
+	if s.amendmentTable != nil && staged != nil && len(staged.activations) != 0 {
+		s.amendmentTable.RecordFeatureActivations(staged.activations)
+	}
+}
+
 type stagedTransactionResults struct {
+	activations      [][32]byte
 	results          []TransactionResultEvent
 	positions        map[[32]byte]uint32
 	missingPositions [][32]byte
@@ -727,6 +734,10 @@ func stageTransactionResultsContext(ctx context.Context, l transactionResultSour
 		result.AffectedAccounts = accepted.AffectedAccounts()
 		if err := ctx.Err(); err != nil {
 			return false
+		}
+
+		if id, ok := accepted.amendmentActivation(); ok {
+			staged.activations = append(staged.activations, id)
 		}
 
 		if txIndex, ok := accepted.TransactionIndex(); ok {
