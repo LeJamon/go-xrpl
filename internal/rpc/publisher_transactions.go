@@ -93,6 +93,13 @@ func affectedMPTIssuances(metaJSON json.RawMessage) []string {
 	return ids
 }
 
+func (event TransactionEvent) MarshalAccountHistory(apiVersion int, index int64, first, boundary bool) ([]byte, error) {
+	event.AccountHistoryIndex = &index
+	event.AccountHistoryFirst = first
+	event.AccountHistoryBoundary = boundary
+	return transactionEncoder(&event)(apiVersion)
+}
+
 func transactionEncoder(event *TransactionEvent) func(int) ([]byte, error) {
 	project := txprojection.RawProjector(event.Transaction, event.Hash)
 	return func(apiVersion int) ([]byte, error) {

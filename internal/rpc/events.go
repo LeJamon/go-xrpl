@@ -62,7 +62,10 @@ type TransactionEvent struct {
 	Validated           bool            `json:"validated"`             // Whether tx is in a validated ledger
 	Status              string          `json:"status,omitempty"`      // Status for proposed transactions
 	// Account subscription specific fields
-	Account string `json:"account,omitempty"` // Account that was affected (for account subscriptions)
+	Account                string `json:"account,omitempty"` // Account that was affected (for account subscriptions)
+	AccountHistoryIndex    *int64 `json:"account_history_tx_index,omitempty"`
+	AccountHistoryFirst    bool   `json:"account_history_tx_first,omitempty"`
+	AccountHistoryBoundary bool   `json:"account_history_boundary,omitempty"`
 }
 
 // ValidationEvent represents a validation message from a validator
