@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
+	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/subscription"
@@ -1076,7 +1077,12 @@ func TestWebSocketTrailingRawNULUsesCompletedRequest(t *testing.T) {
 }
 
 func TestWebSocketJSONDispatchUsesServerRegistry(t *testing.T) {
-	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second})
+	ws := NewWebSocketServer(WebSocketServerOptions{
+		Timeout: 30 * time.Second,
+		Registry: mustTestMethodRegistryWithOverrides(t, map[string]types.MethodHandler{
+			"json": &handlers.JSONProxyMethod{},
+		}),
+	})
 	body := wsRawRoundTrip(t, ws, `{"command":"json","params":{"method":"ping"},"id":7}`)
 
 	var response map[string]any

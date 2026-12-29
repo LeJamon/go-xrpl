@@ -73,6 +73,8 @@ type Config struct {
 	PathSearchMax  *int `toml:"path_search_max" mapstructure:"path_search_max"`
 	SigningSupport bool `toml:"signing_support" mapstructure:"signing_support"`
 
+	// OperatorRPCs opts into additional admin-only methods by name.
+	OperatorRPCs []string `toml:"operator_rpcs" mapstructure:"operator_rpcs"`
 	// DisabledPublicRPCs contains public RPC method names disabled for
 	// non-admin callers. The TOML form is a [disabled_public_rpcs] table whose
 	// keys are method names; the values are intentionally ignored by callers.

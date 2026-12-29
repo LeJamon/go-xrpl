@@ -668,8 +668,12 @@ func (r *nodeRuntime) bindRPC() error {
 	if r.services == nil {
 		return errors.New("bind RPC: service graph builder is unavailable")
 	}
+	registry, err := handlers.BuildRegistryWithOperators(r.appConfig.OperatorRPCs)
+	if err != nil {
+		return fmt.Errorf("build RPC registry: %w", err)
+	}
 	disabledRPCs := r.appConfig.DisabledPublicRPCNames()
-	if err := rpc.ValidateDisabledPublicRPCs(disabledRPCs); err != nil {
+	if err := rpc.ValidateDisabledPublicRPCs(registry, disabledRPCs); err != nil {
 		return fmt.Errorf("validate disabled public RPCs: %w", err)
 	}
 	r.services.ResourceBlacklist = r.resourceManager.BlacklistJSON
@@ -701,6 +705,7 @@ func (r *nodeRuntime) bindRPC() error {
 		ResourceManager:    r.resourceManager,
 		PeerSource:         peerSource,
 		URLSubscriptions:   urlSubscriptions,
+		Registry:           registry,
 		DisabledPublicRPCs: disabledRPCs,
 	})
 
@@ -714,6 +719,7 @@ func (r *nodeRuntime) bindRPC() error {
 		LedgerInfoProvider:  ledgerInfo,
 		SubscriptionManager: manager,
 		URLSubscriptions:    urlSubscriptions,
+		Registry:            registry,
 		DisabledPublicRPCs:  disabledRPCs,
 	})
 

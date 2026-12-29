@@ -7,7 +7,7 @@ the method descriptors (`internal/rpc/handlers`). **Role** is the minimum role a
 caller needs; **Condition** is the dispatch precondition; **API versions** are
 the API versions each method supports.
 
-Total: 75 methods.
+Total: 72 methods.
 
 | Method | Role | Condition | API versions |
 |--------|------|-----------|--------------|
@@ -35,7 +35,6 @@ Total: 75 methods.
 | `gateway_balances` | guest | none | 1, 2, 3 |
 | `get_aggregate_price` | guest | current ledger | 1, 2, 3 |
 | `get_counts` | admin | none | 1, 2, 3 |
-| `json` | guest | none | 1, 2, 3 |
 | `ledger` | guest | none | 1, 2, 3 |
 | `ledger_accept` | admin | current ledger | 1, 2, 3 |
 | `ledger_cleaner` | admin | network | 1, 2, 3 |
@@ -44,7 +43,6 @@ Total: 75 methods.
 | `ledger_data` | guest | none | 1, 2, 3 |
 | `ledger_entry` | guest | none | 1, 2, 3 |
 | `ledger_header` | guest | none | 1 |
-| `ledger_range` | admin | none | 1, 2, 3 |
 | `ledger_request` | admin | none | 1, 2, 3 |
 | `log_level` | admin | none | 1, 2, 3 |
 | `logrotate` | admin | none | 1, 2, 3 |
@@ -61,7 +59,6 @@ Total: 75 methods.
 | `ping` | guest | none | 1, 2, 3 |
 | `print` | admin | none | 1, 2, 3 |
 | `random` | guest | none | 1, 2, 3 |
-| `replay_recover` | admin | none | 1, 2, 3 |
 | `ripple_path_find` | guest | none | 1, 2, 3 |
 | `server_definitions` | guest | none | 1, 2, 3 |
 | `server_info` | guest | none | 1, 2, 3 |

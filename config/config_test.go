@@ -985,6 +985,15 @@ func TestLoadConfigLocalLoadFeeUpdates(t *testing.T) {
 	}
 }
 
+func TestLoadConfigOperatorRPCs(t *testing.T) {
+	cfg, err := writeAndLoad(t, minimalTestConfig())
+	require.NoError(t, err)
+	require.Empty(t, cfg.OperatorRPCs)
+	cfg, err = writeAndLoad(t, "operator_rpcs = [\"replay_recover\"]\n"+minimalTestConfig())
+	require.NoError(t, err)
+	require.Equal(t, []string{"replay_recover"}, cfg.OperatorRPCs)
+}
+
 func TestLoadConfigDisabledPublicRPCNamesIgnoreValues(t *testing.T) {
 	config, err := writeAndLoad(t, minimalTestConfig()+"\n[disabled_public_rpcs]\nsimulate = false\nping = true\n")
 	require.NoError(t, err)

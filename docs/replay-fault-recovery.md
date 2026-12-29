@@ -21,8 +21,13 @@ sequence and hashes, recovery progress, and any persistence error. The
 serialized evidence and parent ledger snapshot are intentionally omitted from
 the RPC response.
 
-After correcting the underlying storage or execution problem, call the
-admin-only `replay_recover` method with the exact fault ID from the status:
+To enable the admin-only recovery method, set `operator_rpcs = ["replay_recover"]`
+at the top level of the node's TOML configuration and restart the node. If the
+list already exists, add `"replay_recover"` to it. The default RPC catalogue
+omits this method.
+
+After correcting the underlying storage or execution problem, call
+`replay_recover` with the exact fault ID from the status.
 
 ```json
 {
