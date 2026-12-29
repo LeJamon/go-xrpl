@@ -95,8 +95,23 @@ func TestAccountTxStandalonePublication(t *testing.T) {
 			checkRange(seq)
 			ctid, ok := handlers.EncodeCTID(seq, 0, 0)
 			require.True(t, ok)
-			out := handleSuccess(t, &handlers.TxMethod{}, ctx, map[string]any{"ctid": ctid}).(map[string]any)
-			require.Equal(t, protocol.Hash256Hex(hash), out["hash"])
+			lookups := []map[string]any{{"ctid": ctid}, {"transaction": protocol.Hash256Hex(hash)}}
+			for _, lookup := range lookups {
+				raw, err := json.Marshal(lookup)
+				require.NoError(t, err)
+				out, rpcErr := (&handlers.TxMethod{}).Handle(ctx, raw)
+				require.Nil(t, out)
+				require.Equal(t, rpcerrors.RpcErrorTxnNotFound("Transaction not found."), rpcErr)
+			}
+
+			index.failSeq.Store(0)
+			require.True(t, svc.RequeueResidentLedger(seq, svc.GetValidatedLedger().Hash()))
+			svc.FlushPersists()
+			for _, lookup := range lookups {
+				out := handleSuccess(t, &handlers.TxMethod{}, ctx, lookup).(map[string]any)
+				require.Equal(t, protocol.Hash256Hex(hash), out["hash"])
+				require.Equal(t, true, out["validated"])
+			}
 		})
 	}
 }
