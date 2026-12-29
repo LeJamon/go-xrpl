@@ -116,6 +116,10 @@ func TestCredentialRPCViews(t *testing.T) {
 	pageTwo := didJSONMap(t, pageTwoResult)
 	require.Len(t, pageTwo["transactions"].([]any), 1)
 	require.NotContains(t, pageTwo, "marker")
+	next := pageTwo["transactions"].([]any)[0].(map[string]any)["tx"].(map[string]any)
+	require.Equal(t, expectedHashes[1], next["hash"])
+	require.Equal(t, next["ledger_index"], marker["ledger"])
+	require.EqualValues(t, 0, marker["seq"])
 
 	jtx.RequireTxSuccess(t, env.Submit(
 		credential.CredentialDeleteText(subject, subject, issuer, credentialType).Build(),

@@ -254,6 +254,20 @@ func TestMulDiv(t *testing.T) {
 			expected: 25600000,
 		},
 		{
+			name:     "wrapped retry factor with a wide product",
+			a:        1_000_000_000_000_000_000,
+			b:        99,
+			c:        100,
+			expected: 990_000_000_000_000_000,
+		},
+		{
+			name:     "maximum retry factor saturates the quotient",
+			a:        1_000_000_000_000_000_000,
+			b:        4_294_967_295,
+			c:        100,
+			expected: ^uint64(0),
+		},
+		{
 			name:     "division by 1",
 			a:        100,
 			b:        200,

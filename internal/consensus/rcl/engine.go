@@ -177,10 +177,7 @@ type Engine struct {
 
 	firstRound bool
 
-	// lastConvergePercent retains convergePercent() from the last
-	// phaseEstablish tick (reset at round start) so consensus_info reports a
-	// meaningful value between rounds. The live convergePercent() still
-	// drives establish-phase avalanche logic.
+	// lastConvergePercent is the progress used for all votes on this tick.
 	lastConvergePercent int
 	// currentRoundTime is the establish-phase round time from the last
 	// phaseEstablish tick, frozen at consensus so consensus_info reports the
@@ -659,7 +656,9 @@ func (e *Engine) trustedPredicate() func(consensus.NodeID) bool {
 	}
 	snapshot := make(map[consensus.NodeID]struct{}, len(e.trustedSnapshot))
 	for nodeID := range e.trustedSnapshot {
-		snapshot[nodeID] = struct{}{}
+		if _, removed := e.pendingTrustPurge[nodeID]; !removed {
+			snapshot[nodeID] = struct{}{}
+		}
 	}
 	e.trustMu.Unlock()
 	return func(nodeID consensus.NodeID) bool {
@@ -1025,7 +1024,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	// to the idle interval so round-1 convergePercent uses the 15s divisor, not
 	// the 5s floor (else avalanche state escalates ~3x faster than rippled).
 	if e.firstRound {
-		e.prevRoundTime = e.timing.LedgerIdleInterval
+		e.prevRoundTime = e.timing.LedgerIdleInterval.Truncate(time.Millisecond)
 		e.firstRound = false
 	}
 
@@ -1884,7 +1883,7 @@ func (e *Engine) closeLedger() {
 			continue
 		}
 		if peerSet, ok := e.acquiredTxSets[p.TxSet]; ok {
-			e.createDisputesAgainst(peerSet)
+			e.createDisputesAgainst(peerSet, trusted)
 			continue
 		}
 		if e.ourTxSet != nil && p.TxSet == e.ourTxSet.ID() {
@@ -1893,7 +1892,7 @@ func (e *Engine) closeLedger() {
 		// Try adaptor cache; otherwise dedupe-by-id and request.
 		if peerSet, err := e.adaptor.GetTxSet(p.TxSet); err == nil && peerSet != nil {
 			e.acquiredTxSets[p.TxSet] = peerSet
-			e.createDisputesAgainst(peerSet)
+			e.createDisputesAgainst(peerSet, trusted)
 			continue
 		}
 		if _, already := requested[p.TxSet]; already {

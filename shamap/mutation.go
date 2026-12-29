@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
 // Put adds or updates an item in the SHAMap
@@ -75,12 +78,14 @@ func (sm *SHAMap) putItemWithNodeTypeUnsafe(item *Item, nodeType NodeType) error
 	existingKey := existingItem.Key()
 
 	// Case 1: Same key - update existing item
-	if bytes.Equal(key[:], existingKey[:]) {
-		newLeaf, err := sm.createTypedLeaf(nodeType, item)
+	if key == existingKey {
+		newLeaf, err := sm.replacementLeaf(nodeType, item)
 		if err != nil {
 			return err
 		}
-
+		if leaf.Type() != nodeType {
+			return errInvalidType
+		}
 		newRoot, err := sm.dirtyUp(stack, key, newLeaf)
 		if err != nil {
 			return fmt.Errorf("failed to dirty up: %w", err)
@@ -128,6 +133,13 @@ func (sm *SHAMap) putItemWithNodeTypeUnsafe(item *Item, nodeType NodeType) error
 	if err := deepestInner.SetChild(newBranch, newLeaf); err != nil {
 		return err
 	}
+	// Splitting constructs both children with the incoming leaf kind.
+	if leaf.Type() != nodeType {
+		leaf, err = sm.createTypedLeaf(nodeType, existingItem)
+		if err != nil {
+			return err
+		}
+	}
 	if err := deepestInner.SetChild(existingBranch, leaf); err != nil {
 		return err
 	}
@@ -148,6 +160,25 @@ func (sm *SHAMap) putItemWithNodeTypeUnsafe(item *Item, nodeType NodeType) error
 	}
 
 	return sm.assignRoot(newRoot, key)
+}
+
+// Losing the last majority can leave only LedgerEntryType and Flags.
+// The singleton already exists, so this is not a new leaf or a wire input.
+func (sm *SHAMap) replacementLeaf(nodeType NodeType, item *Item) (mapLeaf, error) {
+	if item.DataSize() >= minItemBytes || sm.tree.mapType != TypeState ||
+		nodeType != NodeTypeAccountState || item.Key() != keylet.Amendments().Key {
+		return sm.createTypedLeaf(nodeType, item)
+	}
+	var empty entry.Amendments
+	empty.SetFlags(0)
+	canonical, err := empty.Encode()
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(item.dataBytes(), canonical) {
+		return nil, errItemTooSmall
+	}
+	return buildLeafNode(leafAccountState, item, nil)
 }
 
 func (sm *SHAMap) putItem(item *Item) error {
@@ -280,7 +311,7 @@ func (sm *SHAMap) Delete(key [32]byte) error {
 		return ErrItemNotFound
 	}
 
-	newRoot, err := sm.consolidateAfterDelete(stack, key)
+	newRoot, err := sm.consolidateAfterDelete(stack, key, leaf.Type())
 	if err != nil {
 		return err
 	}
@@ -297,7 +328,7 @@ func (sm *SHAMap) Delete(key [32]byte) error {
 // consolidateAfterDelete reconstructs the SHAMap from a given node stack after
 // a deletion. It applies bottom-up logic to restructure the tree and optimize
 // it where possible (e.g., collapsing single-child inner nodes).
-func (sm *SHAMap) consolidateAfterDelete(stack *nodeStack, key [32]byte) (mapNode, error) {
+func (sm *SHAMap) consolidateAfterDelete(stack *nodeStack, key [32]byte, nodeType NodeType) (mapNode, error) {
 	var prevNode mapNode
 
 	for !stack.IsEmpty() {
@@ -325,21 +356,15 @@ func (sm *SHAMap) consolidateAfterDelete(stack *nodeStack, key [32]byte) (mapNod
 			case 0:
 				prevNode = nil
 			case 1:
-				onlyItem, err := sm.onlyBelow(clonedInner)
+				only, err := sm.onlyBelow(clonedInner)
 				if err != nil {
 					return nil, fmt.Errorf("failed to check onlyBelow: %w", err)
 				}
-
-				if onlyItem != nil {
-					nodeType, err := sm.getLeafNodeType()
+				if only != nil {
+					prevNode, err = sm.replacementLeaf(nodeType, only)
 					if err != nil {
-						return nil, err
+						return nil, fmt.Errorf("promote surviving item: %w", err)
 					}
-					newLeaf, err := sm.createTypedLeaf(nodeType, onlyItem)
-					if err != nil {
-						return nil, fmt.Errorf("failed to create replacement leaf: %w", err)
-					}
-					prevNode = newLeaf
 				} else {
 					prevNode = clonedInner
 				}

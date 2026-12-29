@@ -1,6 +1,7 @@
 package rcl
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
@@ -12,8 +13,51 @@ type disputeSharingAdaptor struct {
 	share func([32]byte, []byte)
 }
 
+func (a *disputeSharingAdaptor) GetTxSet(id consensus.TxSetID) (consensus.TxSet, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.txSets[id], nil
+}
+
 func (a *disputeSharingAdaptor) ShareDisputedTransaction(hash [32]byte, blob []byte) {
 	a.share(hash, blob)
+}
+
+type limitedComparisonSet struct {
+	consensus.TxSet
+	retained consensus.TxID
+	calls    int
+}
+
+func (s *limitedComparisonSet) VisitDifferences(other consensus.TxSet, visit func(consensus.TxID, []byte, bool)) error {
+	s.calls++
+	if !other.Contains(s.retained) {
+		return errors.New("retained difference absent")
+	}
+	visit(s.retained, s.retained[:], false)
+	return nil
+}
+
+func TestAcquiredSetSharesOnlyRetainedDifferences(t *testing.T) {
+	a := &disputeSharingAdaptor{mockAdaptor: newMockAdaptor()}
+	first, second := consensus.NodeID{2}, consensus.NodeID{3}
+	a.setTrusted([]consensus.NodeID{first, second})
+	e := NewEngine(a, DefaultConfig())
+	e.phase = consensus.PhaseEstablish
+	retained, omitted := makeTxID('A'), makeTxID('B')
+	local := &limitedComparisonSet{TxSet: buildMockTxSet(makeTxSetID(1)), retained: retained}
+	e.ourTxSet = local
+	id := makeTxSetID(2)
+	for _, peer := range []consensus.NodeID{first, second} {
+		e.proposalTracker.store(&consensus.Proposal{NodeID: peer, TxSet: id})
+	}
+	var shared [][32]byte
+	a.share = func(hash [32]byte, _ []byte) { shared = append(shared, hash) }
+	require.NoError(t, e.OnTxSet(id, [][]byte{retained[:], omitted[:]}))
+	require.Equal(t, 1, local.calls)
+	require.Equal(t, [][32]byte{retained}, shared)
+	require.False(t, e.disputeTracker.has(omitted))
+	require.Equal(t, map[consensus.NodeID]bool{first: true, second: true}, e.disputeTracker.dispute(retained).Votes)
 }
 
 func TestOnTxSetSharesNewDisputesAfterUnlock(t *testing.T) {
@@ -34,22 +78,88 @@ func TestOnTxSetSharesNewDisputesAfterUnlock(t *testing.T) {
 	}
 
 	first, second := consensus.NodeID{2}, consensus.NodeID{3}
-	adaptor.setTrusted([]consensus.NodeID{first, second})
+	third := consensus.NodeID{4}
+	adaptor.setTrusted([]consensus.NodeID{first, second, third})
 	id := consensus.TxSetID{3}
 	engine.proposalTracker.store(&consensus.Proposal{NodeID: first, TxSet: id})
 	engine.proposalTracker.store(&consensus.Proposal{NodeID: second, TxSet: id})
+	engine.proposalTracker.store(&consensus.Proposal{NodeID: third, TxSet: id})
+	existing := makeTxID(4)
+	d := engine.disputeTracker.createDispute(existing, existing[:], false)
+	engine.disputeTracker.setVote(existing, second, true)
+	engine.disputeTracker.setVote(existing, third, true)
 	engine.proposalTracker.store(&consensus.Proposal{NodeID: first, Position: 1, TxSet: ourSet.ID()})
 	peerSet := [][]byte{theirs[:], common[:], nil}
 	for range 2 {
 		require.NoError(t, engine.OnTxSet(id, peerSet))
 	}
-	require.Equal(t, map[consensus.NodeID]bool{first: false, second: true}, engine.disputeTracker.dispute(theirs).Votes)
+	require.Equal(t, map[consensus.NodeID]bool{first: false, second: true, third: true}, engine.disputeTracker.dispute(theirs).Votes)
+	require.Equal(t, map[consensus.NodeID]bool{second: false, third: false}, d.Votes)
 	require.Equal(t, map[[32]byte][]byte{ours: ours[:], theirs: theirs[:]}, shares)
 	ours[0]++
 	theirs[0]++
 	for hash, blob := range shares {
 		require.Equal(t, hash[:], blob, "transaction must outlive the source set")
 	}
+}
+
+func TestCachedPeerSetUpdatesAllCurrentVotesBeforeRelay(t *testing.T) {
+	a := &disputeSharingAdaptor{mockAdaptor: newMockAdaptor()}
+	first, second := consensus.NodeID{2}, consensus.NodeID{3}
+	a.setTrusted([]consensus.NodeID{first, second})
+	e := startClosedRound(t, a, a.mockAdaptor, a.Now)
+	id, tx := makeTxSetID(1), makeTxID('Y')
+	propose := func(node consensus.NodeID) {
+		t.Helper()
+		require.NoError(t, e.OnProposal(&consensus.Proposal{
+			NodeID: node, Round: e.state.Round, PreviousLedger: e.prevLedger.ID(),
+			TxSet: id, CloseTime: a.now, Timestamp: a.now,
+		}, 1))
+	}
+	propose(first)
+	require.Equal(t, []consensus.TxSetID{id}, a.txSetsRequested)
+	old := makeTxID('X')
+	d := e.disputeTracker.createDispute(old, old[:], false)
+	e.disputeTracker.setVote(old, first, true)
+	a.txSets[id] = buildMockTxSet(id, tx)
+	var shared [][32]byte
+	a.share = func(hash [32]byte, _ []byte) {
+		require.Len(t, a.proposalsRelayed, 1)
+		shared = append(shared, hash)
+	}
+	propose(second)
+	require.Equal(t, map[consensus.NodeID]bool{first: false, second: false}, d.Votes)
+	require.Equal(t, [][32]byte{tx}, shared)
+	require.Len(t, a.proposalsRelayed, 2)
+	require.Equal(t, []consensus.TxSetID{id}, a.txSetsRequested)
+}
+
+func TestLateSetDoesNotReviveProposalAfterTrustChange(t *testing.T) {
+	a := &disputeSharingAdaptor{mockAdaptor: newMockAdaptor()}
+	peer := consensus.NodeID{2}
+	a.setTrusted([]consensus.NodeID{peer})
+	e := startClosedRound(t, a, a.mockAdaptor, a.Now)
+	id, tx := makeTxSetID(1), makeTxID('Y')
+	p := &consensus.Proposal{
+		NodeID: peer, Round: e.state.Round, PreviousLedger: e.prevLedger.ID(),
+		TxSet: id, CloseTime: a.now, Timestamp: a.now,
+	}
+	var shared [][32]byte
+	a.share = func(hash [32]byte, _ []byte) { shared = append(shared, hash) }
+	require.NoError(t, e.OnProposal(p, 1))
+	require.Equal(t, []consensus.TxSetID{id}, a.txSetsRequested)
+	a.setTrusted(nil)
+	a.notifyTrustChanged()
+	a.setTrusted([]consensus.NodeID{peer})
+	a.notifyTrustChanged()
+	require.False(t, e.trustedPredicate()(peer))
+	require.NoError(t, e.OnTxSet(id, [][]byte{tx[:]}))
+	require.Zero(t, e.disputeTracker.count())
+	require.Empty(t, shared)
+	require.True(t, e.trustedPredicate()(peer))
+	require.NoError(t, e.OnProposal(p, 1))
+	require.Equal(t, [][32]byte{tx}, shared)
+	require.Equal(t, []consensus.TxSetID{id}, a.txSetsRequested)
 }
 
 func TestOnTxSetWaitsForTrustedProposalBeforeSharing(t *testing.T) {
@@ -66,6 +176,7 @@ func TestOnTxSetWaitsForTrustedProposalBeforeSharing(t *testing.T) {
 	require.NotContains(t, e.comparesTxSets, id)
 	require.Empty(t, shared)
 	require.Zero(t, e.disputeTracker.count())
+	delete(a.txSets, id)
 
 	require.NoError(t, e.OnProposal(&consensus.Proposal{
 		NodeID: trusted, Round: e.state.Round, PreviousLedger: e.prevLedger.ID(),

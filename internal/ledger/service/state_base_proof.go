@@ -367,7 +367,12 @@ func (s *Service) requestStateBaseRecertificationIfNeeded(l *ledger.Ledger) {
 }
 
 func (s *Service) tryAdvanceValidatedStateBaseProof(ctx context.Context, l *ledger.Ledger, admitted *replayCompletenessRecord) bool {
-	if admitted == nil && l != nil {
+	// Neither an inherited proof nor an in-flight walk can cover a new
+	// descendant that only the live tree can read.
+	if l == nil || l.HasResidentOnlyState() {
+		return false
+	}
+	if admitted == nil {
 		admitted = s.replayPersistenceProof(l.Header())
 	}
 	if err := s.advanceValidatedStateBaseProofWithReplay(ctx, l, admitted); err != nil {

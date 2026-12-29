@@ -544,7 +544,7 @@ func (e *Engine) updateCloseTimePosition() {
 		participants++
 	}
 
-	neededWeight := e.closeTime.neededWeight(e.convergePercent(), e.parms)
+	neededWeight := e.closeTime.neededWeight(e.lastConvergePercent, e.parms)
 	threshVote := participantsNeeded(participants, neededWeight)
 	threshConsensus := participantsNeeded(participants, 75) // avCT_CONSENSUS_PCT
 
@@ -569,7 +569,7 @@ func (e *Engine) updateCloseTimePosition() {
 		"event", "ct-avalanche",
 		"seq", e.state.Round.Seq,
 		"mode", e.mode.String(),
-		"converge_pct", e.convergePercent(),
+		"converge_pct", e.lastConvergePercent,
 		"avalanche_state", e.closeTime.stateName(),
 		"needed_weight", neededWeight,
 		"thresh_vote", threshVote,
@@ -607,10 +607,9 @@ func (e *Engine) updateCloseTimePosition() {
 
 // convergePercent returns establish-phase progress as a percentage of the
 // previous round time (min 5s).
-func (e *Engine) convergePercent() int {
-	elapsed := e.now().Sub(e.roundStartTime)
+func (e *Engine) convergePercent(elapsed time.Duration) int {
 	prevRound := max(e.prevRoundTime, avMinConsensusTime)
-	return int(elapsed * 100 / prevRound)
+	return int(elapsed.Milliseconds() * 100 / prevRound.Milliseconds())
 }
 
 func (e *Engine) determineCloseTime() time.Time {
