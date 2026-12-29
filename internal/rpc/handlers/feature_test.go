@@ -442,3 +442,56 @@ func TestFeatureVetoFollowsRippledTable(t *testing.T) {
 	require.Equal(t, map[string]any{"enabled": false, "supported": false, "vetoed": false}, resp[mpt])
 	require.Equal(t, 3, controller.persisted)
 }
+
+func TestFeatureZeroID(t *testing.T) {
+	full := strings.Repeat("0", 64)
+	for _, version := range []int{1, 2, 3} {
+		ctrl := &voteRecordingController{table: amendment.NewTable()}
+		services := types.NewTestServiceGraph(&types.ServiceContainer{Ledger: ctrl})
+		call := func(role types.Role, params string, wantCode int) any {
+			t.Helper()
+			ctx := &types.RpcContext{Context: t.Context(), Role: role, ApiVersion: version, Services: services}
+			result, err := (&FeatureMethod{}).Handle(ctx, json.RawMessage(params))
+			if wantCode != 0 {
+				require.NotNil(t, err, params)
+				require.Equal(t, wantCode, err.Code, params)
+				require.Nil(t, result)
+			} else {
+				require.Nil(t, err, params)
+			}
+			return result
+		}
+		for _, role := range []types.Role{types.RoleGuest, types.RoleAdmin} {
+			call(role, `{"feature":"0"}`, rpcerrors.RpcBAD_FEATURE)
+			call(role, `{"feature":"`+full+`"}`, rpcerrors.RpcBAD_FEATURE)
+			call(role, `{"feature":"1"}`, rpcerrors.RpcBAD_FEATURE)
+			call(role, `{"feature":"00"}`, rpcerrors.RpcBAD_FEATURE)
+			call(role, `{"feature":0}`, rpcerrors.RpcINVALID_PARAMS)
+		}
+		for _, id := range []string{"1", "00", "0x0", full[1:], full + "0"} {
+			call(types.RoleGuest, `{"feature":"`+id+`","vetoed":true}`, rpcerrors.RpcBAD_FEATURE)
+		}
+		call(types.RoleAdmin, `{"feature":"0","vetoed":false}`, rpcerrors.RpcBAD_FEATURE)
+		call(types.RoleGuest, `{"feature":"0","vetoed":"bad"}`, rpcerrors.RpcNO_PERMISSION)
+		call(types.RoleGuest, `{"feature":"0","vetoed":true}`, rpcerrors.RpcNO_PERMISSION)
+		call(types.RoleAdmin, `{"feature":"0","vetoed":"bad"}`, rpcerrors.RpcINVALID_PARAMS)
+		_, found := ctrl.table.EntryName([32]byte{})
+		require.False(t, found)
+		admin := map[string]any{full: map[string]any{"enabled": false, "supported": false, "vetoed": true}}
+		guest := map[string]any{full: map[string]any{"enabled": false, "supported": false}}
+		require.Equal(t, admin, call(types.RoleAdmin, `{"feature":"0","vetoed":true}`, 0))
+		_, found = ctrl.table.EntryName([32]byte{})
+		require.True(t, found)
+		for _, id := range []string{"0", full} {
+			params := `{"feature":"` + id + `"}`
+			require.Equal(t, admin, call(types.RoleAdmin, params, 0))
+			require.Equal(t, guest, call(types.RoleGuest, params, 0))
+		}
+		require.Zero(t, ctrl.persisted)
+		admin[full].(map[string]any)["vetoed"] = false
+		require.Equal(t, admin, call(types.RoleAdmin, `{"feature":"0","vetoed":false}`, 0))
+		require.Equal(t, admin, call(types.RoleAdmin, `{"feature":"`+full+`","vetoed":false}`, 0))
+		require.True(t, ctrl.table.IsUpVoted([32]byte{}))
+		require.Equal(t, 1, ctrl.persisted)
+	}
+}
