@@ -53,7 +53,7 @@ func (a *ledgerReaderAdapter) Sequence() uint32 {
 }
 
 func (a *ledgerReaderAdapter) Hash() [32]byte {
-	return a.l.Hash()
+	return a.l.ReadViewHeader().Hash
 }
 
 func (a *ledgerReaderAdapter) ParentHash() [32]byte {
@@ -73,15 +73,15 @@ func (a *ledgerReaderAdapter) TotalDrops() uint64 {
 }
 
 func (a *ledgerReaderAdapter) CloseTime() int64 {
-	return protocol.RippleSeconds(a.l.CloseTime())
+	return protocol.RippleSeconds(a.l.ReadViewHeader().CloseTime)
 }
 
 func (a *ledgerReaderAdapter) CloseTimeResolution() uint32 {
-	return uint32(a.l.Header().CloseTimeResolution)
+	return uint32(a.l.ReadViewHeader().CloseTimeResolution)
 }
 
 func (a *ledgerReaderAdapter) CloseFlags() uint8 {
-	return a.l.Header().CloseFlags
+	return a.l.ReadViewHeader().CloseFlags
 }
 
 func (a *ledgerReaderAdapter) ParentCloseTime() int64 {
@@ -89,11 +89,11 @@ func (a *ledgerReaderAdapter) ParentCloseTime() int64 {
 }
 
 func (a *ledgerReaderAdapter) TxMapHash() [32]byte {
-	return a.l.Header().TxHash
+	return a.l.ReadViewHeader().TxHash
 }
 
 func (a *ledgerReaderAdapter) StateMapHash() [32]byte {
-	return a.l.Header().AccountHash
+	return a.l.ReadViewHeader().AccountHash
 }
 
 func (a *ledgerReaderAdapter) ForEachTransaction(fn func(txHash [32]byte, txData []byte) bool) error {

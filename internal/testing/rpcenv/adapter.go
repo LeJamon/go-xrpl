@@ -666,7 +666,7 @@ type ledgerReaderAdapter struct {
 func (r *ledgerReaderAdapter) LedgerView() types.LedgerStateView { return r.l }
 
 func (r *ledgerReaderAdapter) Sequence() uint32     { return r.l.Sequence() }
-func (r *ledgerReaderAdapter) Hash() [32]byte       { return r.l.Hash() }
+func (r *ledgerReaderAdapter) Hash() [32]byte       { return r.l.ReadViewHeader().Hash }
 func (r *ledgerReaderAdapter) ParentHash() [32]byte { return r.l.ParentHash() }
 func (r *ledgerReaderAdapter) IsClosed() bool       { return r.l.IsClosed() }
 
@@ -680,26 +680,24 @@ func (r *ledgerReaderAdapter) IsValidated() bool {
 func (r *ledgerReaderAdapter) TotalDrops() uint64 { return r.l.TotalDrops() }
 
 func (r *ledgerReaderAdapter) CloseTime() int64 {
-	return protocol.RippleSeconds(r.l.CloseTime())
+	return protocol.RippleSeconds(r.l.ReadViewHeader().CloseTime)
 }
 
 func (r *ledgerReaderAdapter) CloseTimeResolution() uint32 {
-	return uint32(r.l.Header().CloseTimeResolution)
+	return uint32(r.l.ReadViewHeader().CloseTimeResolution)
 }
-func (r *ledgerReaderAdapter) CloseFlags() uint8 { return r.l.Header().CloseFlags }
+func (r *ledgerReaderAdapter) CloseFlags() uint8 { return r.l.ReadViewHeader().CloseFlags }
 
 func (r *ledgerReaderAdapter) ParentCloseTime() int64 {
 	return protocol.RippleSeconds(r.l.ParentCloseTime())
 }
 
 func (r *ledgerReaderAdapter) TxMapHash() [32]byte {
-	h, _ := r.l.TxMapHash()
-	return h
+	return r.l.ReadViewHeader().TxHash
 }
 
 func (r *ledgerReaderAdapter) StateMapHash() [32]byte {
-	h, _ := r.l.StateMapHash()
-	return h
+	return r.l.ReadViewHeader().AccountHash
 }
 
 func (r *ledgerReaderAdapter) ForEachTransaction(fn func(txHash [32]byte, txData []byte) bool) error {

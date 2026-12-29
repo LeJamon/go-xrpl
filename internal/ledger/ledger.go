@@ -106,10 +106,6 @@ type AtomicWriter interface {
 	ApplyAtomically(apply func(Writer) error) error
 }
 
-type ledgerRoots struct {
-	tx, state [32]byte
-}
-
 // Ledger represents a single ledger in the chain
 type Ledger struct {
 	mu sync.RWMutex
@@ -117,8 +113,8 @@ type Ledger struct {
 	stateMap *shamap.SHAMap
 	txMap    *shamap.SHAMap
 
-	header      header.LedgerHeader
-	parentRoots *ledgerRoots
+	header       header.LedgerHeader
+	parentHeader *header.LedgerHeader
 
 	fees drops.Fees
 
@@ -189,17 +185,18 @@ func (l *Ledger) Header() header.LedgerHeader {
 	return l.header
 }
 
-// ReadViewHeader returns the public ledger header. An open view exposes its
-// parent's roots and hash while retaining its own provisional identity internally.
+// ReadViewHeader returns the public header. An open view inherits its parent's
+// commitments and close information while retaining its own provisional header internally.
 func (l *Ledger) ReadViewHeader() header.LedgerHeader {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	h := l.header
-	if l.parentRoots != nil {
-		h.TxHash = l.parentRoots.tx
-		h.AccountHash = l.parentRoots.state
-		h.Hash = h.ParentHash
+	if l.parentHeader == nil {
+		return l.header
 	}
+	h := *l.parentHeader
+	h.LedgerIndex = l.header.LedgerIndex
+	h.ParentHash, h.ParentCloseTime = h.Hash, h.CloseTime
+	h.Accepted, h.Validated = false, false
 	return h
 }
 
