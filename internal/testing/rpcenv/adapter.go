@@ -438,8 +438,7 @@ func (a *ledgerAdapter) getAccountTransactions(ctx context.Context, account stri
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	closed := a.env.LastClosedLedger()
-	if closed == nil {
+	if a.env.LastClosedLedger() == nil {
 		return nil, errors.New("rpcenv: no closed ledger available")
 	}
 	_, rawAccount, err := addresscodec.DecodeClassicAddressToAccountID(account)
@@ -452,25 +451,67 @@ func (a *ledgerAdapter) getAccountTransactions(ctx context.Context, account stri
 		limit = 200
 	}
 
-	minSequence := uint32(1)
-	if ledgerMin > 0 {
-		minSequence = uint32(ledgerMin)
+	options := relationaldb.AccountTxPageOptions{
+		Account:         accountID,
+		MinLedger:       relationaldb.LedgerIndex(ledgerMin),
+		MaxLedger:       relationaldb.LedgerIndex(ledgerMax),
+		InclusiveMarker: true,
+		Limit:           limit,
 	}
-	maxSequence := closed.Sequence()
-	if ledgerMax > 0 && uint32(ledgerMax) < maxSequence {
-		maxSequence = uint32(ledgerMax)
+	if marker != nil {
+		options.Marker = &relationaldb.AccountTxMarker{
+			LedgerSeq: relationaldb.LedgerIndex(marker.LedgerSeq),
+			TxnSeq:    marker.TxnSeq,
+		}
+	}
+	if delegate != nil {
+		options.Delegate, err = rpcEnvAccountTxDelegate(delegate)
+		if err != nil {
+			return nil, err
+		}
+	}
+	rows, err := a.scanAccountTransactions(ctx, account, options, forward)
+	if err != nil {
+		return nil, err
+	}
+	page, err := relationaldb.BuildAccountTxPage("rpcenv_account_tx", options, rows)
+	if err != nil {
+		return nil, err
 	}
 	result := &types.AccountTxResult{
-		Account:   account,
-		LedgerMin: minSequence,
-		LedgerMax: maxSequence,
-		Limit:     limit,
-		Validated: true,
+		Account:      account,
+		LedgerMin:    uint32(page.LedgerRange.Min),
+		LedgerMax:    uint32(page.LedgerRange.Max),
+		Limit:        page.Limit,
+		Validated:    true,
+		Transactions: make([]types.AccountTransaction, len(page.Transactions)),
 	}
-	transactions := make([]types.AccountTransaction, 0)
-	for sequence := minSequence; sequence <= maxSequence; sequence++ {
-		closed := a.closedLedger(sequence)
-		if closed == nil {
+	for index, transaction := range page.Transactions {
+		result.Transactions[index] = types.AccountTransaction{
+			Hash:        [32]byte(transaction.Hash),
+			LedgerIndex: uint32(transaction.LedgerSeq),
+			TxnSeq:      transaction.TxnSeq,
+			TxBlob:      transaction.RawTxn,
+			Meta:        transaction.TxnMeta,
+		}
+	}
+	if page.Marker != nil {
+		result.Marker = &types.AccountTxMarker{
+			LedgerSeq: uint32(page.Marker.LedgerSeq),
+			TxnSeq:    page.Marker.TxnSeq,
+		}
+	}
+	return result, nil
+}
+
+func (a *ledgerAdapter) scanAccountTransactions(ctx context.Context, account string, options relationaldb.AccountTxPageOptions, forward bool) ([]relationaldb.TransactionInfo, error) {
+	adjacent := options.MarkerRange(forward)
+	marker := options.Marker
+	var transactions []relationaldb.TransactionInfo
+	for sequence, closed := range a.closedLedgers {
+		seq := relationaldb.LedgerIndex(sequence)
+		inRange := seq >= adjacent.Min && seq <= adjacent.Max
+		if !inRange && (marker == nil || seq != marker.LedgerSeq) {
 			continue
 		}
 		var iterationErr error
@@ -489,12 +530,15 @@ func (a *ledgerAdapter) getAccountTransactions(ctx context.Context, account stri
 					iterationErr = fmt.Errorf("rpcenv: transaction %x has no transaction index", hash)
 					return false
 				}
-				transactions = append(transactions, types.AccountTransaction{
-					Hash:        hash,
-					LedgerIndex: closed.Sequence(),
-					TxnSeq:      transactionIndex,
-					TxBlob:      accepted.TransactionBlob(),
-					Meta:        accepted.MetadataBlob(),
+				if !inRange && ((forward && transactionIndex < marker.TxnSeq) || (!forward && transactionIndex > marker.TxnSeq)) {
+					return true
+				}
+				transactions = append(transactions, relationaldb.TransactionInfo{
+					Hash:      hash,
+					LedgerSeq: seq,
+					TxnSeq:    transactionIndex,
+					RawTxn:    accepted.TransactionBlob(),
+					TxnMeta:   accepted.MetadataBlob(),
 				})
 				break
 			}
@@ -506,54 +550,24 @@ func (a *ledgerAdapter) getAccountTransactions(ctx context.Context, account stri
 		if iterationErr != nil {
 			return nil, iterationErr
 		}
-		if sequence == maxSequence {
-			break
-		}
 	}
 
 	sort.Slice(transactions, func(i, j int) bool {
-		if transactions[i].LedgerIndex != transactions[j].LedgerIndex {
+		if transactions[i].LedgerSeq != transactions[j].LedgerSeq {
 			if forward {
-				return transactions[i].LedgerIndex < transactions[j].LedgerIndex
+				return transactions[i].LedgerSeq < transactions[j].LedgerSeq
 			}
-			return transactions[i].LedgerIndex > transactions[j].LedgerIndex
+			return transactions[i].LedgerSeq > transactions[j].LedgerSeq
 		}
 		if forward {
 			return transactions[i].TxnSeq < transactions[j].TxnSeq
 		}
 		return transactions[i].TxnSeq > transactions[j].TxnSeq
 	})
-	start := 0
-	if marker != nil {
-		found := false
-		for i := range transactions {
-			if transactions[i].LedgerIndex == marker.LedgerSeq && transactions[i].TxnSeq == marker.TxnSeq {
-				start = i
-				if delegate == nil {
-					start++
-				}
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, errors.New("rpcenv: account_tx marker not found")
-		}
-	}
-	if delegate != nil {
-		return filterRPCEnvAccountTransactions(account, accountID, result, transactions[start:], limit, marker, delegate)
-	}
-
-	end := min(start+int(limit), len(transactions))
-	result.Transactions = transactions[start:end]
-	if end < len(transactions) && end > start {
-		last := transactions[end-1]
-		result.Marker = &types.AccountTxMarker{LedgerSeq: last.LedgerIndex, TxnSeq: last.TxnSeq}
-	}
-	return result, nil
+	return transactions[:min(uint64(len(transactions)), uint64(options.Limit)+1)], nil
 }
 
-func filterRPCEnvAccountTransactions(account string, accountID relationaldb.AccountID, result *types.AccountTxResult, transactions []types.AccountTransaction, limit uint32, marker *types.AccountTxMarker, delegate *types.AccountTxDelegateFilter) (*types.AccountTxResult, error) {
+func rpcEnvAccountTxDelegate(delegate *types.AccountTxDelegateFilter) (*relationaldb.AccountTxDelegateFilter, error) {
 	filter := &relationaldb.AccountTxDelegateFilter{Role: relationaldb.AccountTxDelegateActor}
 	if delegate.Role == types.AccountTxDelegateAuthorizer {
 		filter.Role = relationaldb.AccountTxDelegateAuthorizer
@@ -568,51 +582,7 @@ func filterRPCEnvAccountTransactions(account string, accountID relationaldb.Acco
 		filter.Counterparty = &counterparty
 	}
 
-	scanEnd := min(int(limit)+1, len(transactions))
-	scanned := make([]relationaldb.TransactionInfo, scanEnd)
-	for index, transaction := range transactions[:scanEnd] {
-		scanned[index] = relationaldb.TransactionInfo{
-			Hash:      relationaldb.Hash(transaction.Hash),
-			LedgerSeq: relationaldb.LedgerIndex(transaction.LedgerIndex),
-			TxnSeq:    transaction.TxnSeq,
-			RawTxn:    transaction.TxBlob,
-			TxnMeta:   transaction.Meta,
-		}
-	}
-	var relationalMarker *relationaldb.AccountTxMarker
-	if marker != nil {
-		relationalMarker = &relationaldb.AccountTxMarker{
-			LedgerSeq: relationaldb.LedgerIndex(marker.LedgerSeq),
-			TxnSeq:    marker.TxnSeq,
-		}
-	}
-	page, err := relationaldb.BuildAccountTxPage("rpcenv_account_tx", relationaldb.AccountTxPageOptions{
-		Account:  accountID,
-		Marker:   relationalMarker,
-		Limit:    limit,
-		Delegate: filter,
-	}, scanned)
-	if err != nil {
-		return nil, err
-	}
-	result.Transactions = make([]types.AccountTransaction, len(page.Transactions))
-	for index, transaction := range page.Transactions {
-		result.Transactions[index] = types.AccountTransaction{
-			Hash:        [32]byte(transaction.Hash),
-			LedgerIndex: uint32(transaction.LedgerSeq),
-			TxnSeq:      transaction.TxnSeq,
-			TxBlob:      transaction.RawTxn,
-			Meta:        transaction.TxnMeta,
-		}
-	}
-	if page.Marker != nil {
-		result.Marker = &types.AccountTxMarker{
-			LedgerSeq: uint32(page.Marker.LedgerSeq),
-			TxnSeq:    page.Marker.TxnSeq,
-		}
-	}
-	result.Account = account
-	return result, nil
+	return filter, nil
 }
 
 func (a *ledgerAdapter) GetAccountChannels(ctx context.Context, account, destination, ledgerIndex string, limit uint32, marker string) (*types.AccountChannelsResult, error) {

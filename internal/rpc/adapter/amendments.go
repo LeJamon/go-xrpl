@@ -64,7 +64,7 @@ func (a *LedgerServiceAdapter) Table() *amendment.Table {
 	return a.svc.Table()
 }
 
-// SetAmendmentVote records an operator veto/upvote and persists it.
-func (a *LedgerServiceAdapter) SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool) error {
-	return a.svc.SetAmendmentVote(ctx, id, vetoed)
+// SetAmendmentVoteIf records an eligible operator vote and persists it.
+func (a *LedgerServiceAdapter) SetAmendmentVoteIf(ctx context.Context, id [32]byte, vetoed bool, eligible func() bool) error {
+	return a.svc.SetAmendmentVoteIf(ctx, id, vetoed, eligible)
 }

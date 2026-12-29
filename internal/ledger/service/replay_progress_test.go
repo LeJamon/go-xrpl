@@ -131,10 +131,11 @@ func TestColdReplayVerificationUsesBoundedUncachedBatches(t *testing.T) {
 		expectedNodes++
 		return nil
 	}))
-	before := db.Stats()
-	stats, supported, err := svc.verifyStoredReplaySnapshot(t.Context(), "test parent", root, shamap.TypeState)
+	snapshot, err := shamap.NewFromRootHashContext(t.Context(), shamap.TypeState, root, svc.shamapFamily)
 	require.NoError(t, err)
-	require.True(t, supported)
+	before := db.Stats()
+	stats, err := svc.verifyReplaySnapshot(t.Context(), "test parent", snapshot, [32]byte{})
+	require.NoError(t, err)
 	require.Equal(t, expectedNodes, stats.NodesLoaded)
 	require.Equal(t, expectedNodes, stats.DurableReads)
 	calls, _, requests := tracked.counts()

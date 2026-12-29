@@ -180,8 +180,11 @@ type mockFeatureLedger struct {
 	view *stubAmendmentsView
 }
 
-func (m *mockFeatureLedger) GetClosedLedgerView() (types.LedgerStateView, error) {
-	return m.view, nil
+func (m *mockFeatureLedger) GetLedgerViewByShortcut(_ context.Context, shortcut string) (types.LedgerStateView, types.LedgerReader, error) {
+	if shortcut != "validated" {
+		panic("feature queried " + shortcut)
+	}
+	return m.view, nil, nil
 }
 
 // TestFeatureMajorityFieldEndToEnd drives FeatureMethod.Handle against a ledger

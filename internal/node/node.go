@@ -691,6 +691,9 @@ func buildTable(ctx context.Context, cfg config.AmendmentsConfig, repo relationa
 		var id [32]byte
 		copy(id[:], idBytes)
 		if rec.Vetoed {
+			if rec.Name != "" && t.IsSupported(id) {
+				t.AddEntry(id, rec.Name)
+			}
 			t.Veto(id)
 		} else {
 			t.UpVote(id)

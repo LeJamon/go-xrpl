@@ -30,6 +30,61 @@ func newRetryTestService(t *testing.T, standalone bool) (*Service, *failingRepos
 	return svc, repos, gate
 }
 
+func TestSQLRetryPreservesEviction(t *testing.T) {
+	t.Run("failure before eviction", func(t *testing.T) { testSQLRetryAfterEviction(t, true) })
+	t.Run("failure after eviction", func(t *testing.T) { testSQLRetryAfterEviction(t, false) })
+}
+
+func testSQLRetryAfterEviction(t *testing.T, failBeforeEviction bool) {
+	t.Helper()
+	repos := &failingRepositories{RepositoryManager: newTestRepositories(t, t.Context())}
+	gate := newGatedValidatedRepository(repos)
+	cfg := DefaultConfig()
+	cfg.LedgerCacheSize = 1
+	cfg.RelationalDB = gate
+	svc, err := New(cfg)
+	require.NoError(t, err)
+	require.NoError(t, svc.Start())
+	t.Cleanup(svc.Stop)
+	t.Cleanup(gate.releaseGate)
+	svc.FlushPersists()
+
+	closeValidated := func() uint32 {
+		t.Helper()
+		parent := svc.GetClosedLedger()
+		seq, err := svc.AcceptConsensusResult(t.Context(), parent, nil, nil, parent.CloseTime().Add(time.Second), true)
+		require.NoError(t, err)
+		svc.SetValidatedLedger(seq, svc.GetClosedLedger().Hash())
+		return seq
+	}
+	failed := svc.GetClosedLedgerIndex() + 1
+	gate.sequence.Store(failed)
+	repos.fail(failed, 1)
+	gate.enable()
+	require.Equal(t, failed, closeValidated())
+	waitRetrySignal(t, gate.entered)
+	evicted := svc.GetClosedLedger()
+	if failBeforeEviction {
+		gate.releaseGate()
+		svc.FlushPersists()
+		require.Equal(t, 1, repos.attempts(failed))
+	}
+	require.Equal(t, failed+1, closeValidated())
+	require.Nil(t, svc.historyComponent.ledgerBySequence(failed))
+	gate.releaseGate()
+	svc.FlushPersists()
+
+	require.Equal(t, 2, repos.attempts(failed))
+	requireLedgerIndexed(t, repos, failed, true)
+	require.False(t, svc.HasCompleteLedgerHash(failed, evicted.Hash()))
+	require.False(t, svc.hasDurableCompleteLedger(evicted))
+	live, indexed, _ := svc.ledgerCoverage()
+	require.False(t, live.contains(failed))
+	require.True(t, indexed.contains(failed))
+	_, err = svc.GetLedgerBySequence(failed)
+	require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
+}
+
 func TestValidatedPersistRetryAtFloorWithSingleEntryCache(t *testing.T) {
 	svc, repos, _ := newRetryTestService(t, true)
 	failed := svc.GetClosedLedgerIndex() + 1

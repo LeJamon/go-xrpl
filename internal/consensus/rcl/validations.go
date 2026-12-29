@@ -1197,6 +1197,10 @@ func (vt *ValidationTracker) proposersFinished(prev consensus.Ledger) int {
 	if prev == nil {
 		return 0
 	}
+	// Support can expire between the pause decision and the successor query.
+	vt.mu.Lock()
+	vt.expireCurrentLocked(vt.now().Truncate(time.Second))
+	vt.mu.Unlock()
 	prevID := prev.ID()
 	prevSeq := prev.Seq()
 	for attempt := 0; attempt < 2; attempt++ {
@@ -1346,19 +1350,30 @@ func (vt *ValidationTracker) currentNodeIDs() []consensus.NodeID {
 	return ids
 }
 
+func (vt *ValidationTracker) expireCurrentLocked(now time.Time) {
+	vt.visitCurrentLocked(now, nil)
+}
+
+func (vt *ValidationTracker) visitCurrentLocked(now time.Time, visit func(consensus.NodeID, *consensus.Validation)) {
+	for nodeID, v := range vt.byNode {
+		if IsCurrent(now, v.SignTime, v.SeenTime) {
+			if visit != nil {
+				visit(nodeID, v)
+			}
+			continue
+		}
+		delete(vt.byNode, nodeID)
+		vt.removeTrieValidationLocked(nodeID, acquiringKey{seq: v.LedgerSeq, id: v.LedgerID})
+	}
+}
+
 // flushStale removes stale current validations and their matching trie tips.
 // The engine heartbeat runs this even when finality stalls and ExpireOld stops.
 func (vt *ValidationTracker) flushStale() {
 	vt.mu.Lock()
 	defer vt.mu.Unlock()
 	now := vt.now()
-	for nodeID, v := range vt.byNode {
-		if IsCurrent(now, v.SignTime, v.SeenTime) {
-			continue
-		}
-		delete(vt.byNode, nodeID)
-		vt.removeTrieValidationLocked(nodeID, acquiringKey{seq: v.LedgerSeq, id: v.LedgerID})
-	}
+	vt.expireCurrentLocked(now)
 
 	// Age out by-seq evidence and idle enforcer floors — rippled's
 	// beast::expire(bySequence_) sweep. An enforcer idle past the window
