@@ -77,7 +77,6 @@ func TestGetLedgerCurrentHeader(t *testing.T) {
 			expected.LedgerIndex++
 			expected.ParentHash = base.Hash()
 			expected.ParentCloseTime = base.CloseTime()
-			expected.CloseTime = open.CloseTime()
 			require.NotZero(t, expected.TxHash)
 			require.NotZero(t, expected.AccountHash)
 			require.Equal(t, header.AddRaw(expected, true), resp.LedgerHeader)

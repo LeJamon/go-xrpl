@@ -475,20 +475,19 @@ func TestLedgerHeaderProductionOpenRootsAndFlags(t *testing.T) {
 	response := resultToMapHeader(t, result)
 	raw, err := hex.DecodeString(response["ledger_data"].(string))
 	require.NoError(t, err)
-	decoded, err := ledgerheader.DeserializeHeader(raw, false)
-	require.NoError(t, err)
-	require.Equal(t, [32]byte{}, decoded.TxHash)
-	require.Equal(t, [32]byte{}, decoded.AccountHash)
-	require.Zero(t, decoded.CloseFlags)
+	want := svc.GetClosedLedger().Header()
+	want.LedgerIndex++
+	want.ParentHash, want.ParentCloseTime = want.Hash, want.CloseTime
+	require.Equal(t, ledgerheader.AddRaw(want, false), raw)
 
 	ctx.Role = types.RoleAdmin
 	result, rpcErr = (&handlers.LedgerMethod{}).Handle(ctx, json.RawMessage(`{"ledger_index":"current","full":true}`))
 	require.Nil(t, rpcErr)
 	ledgerResult := result.(map[string]any)["ledger"].(map[string]any)
-	require.Equal(t, handlers.FormatLedgerHash(open.Hash()), ledgerResult["ledger_hash"])
-	require.Equal(t, handlers.FormatLedgerHash([32]byte{}), ledgerResult["transaction_hash"])
-	require.Equal(t, handlers.FormatLedgerHash([32]byte{}), ledgerResult["account_hash"])
-	require.Zero(t, ledgerResult["close_flags"])
+	require.Equal(t, handlers.FormatLedgerHash(want.Hash), ledgerResult["ledger_hash"])
+	require.Equal(t, handlers.FormatLedgerHash(want.TxHash), ledgerResult["transaction_hash"])
+	require.Equal(t, handlers.FormatLedgerHash(want.AccountHash), ledgerResult["account_hash"])
+	require.Equal(t, want.CloseFlags, ledgerResult["close_flags"])
 }
 
 // TestLedgerHeaderCloseTimeEstimated tests the close_time_estimated field

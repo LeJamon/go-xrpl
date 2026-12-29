@@ -40,8 +40,7 @@ func TestLedgerReaderAdapterReturnsOpenHeaderRoots(t *testing.T) {
 	require.Equal(t, [32]byte{}, header.AccountHash)
 	require.Zero(t, header.CloseFlags)
 
-	// Mutating an open view changes its live SHAMap roots, but does not change
-	// the reset provisional header roots exposed by ledger RPC responses.
+	// Pending writes change the live roots while RPC retains the parent's roots.
 	require.NoError(t, open.AddTransaction([32]byte{0x01}, make([]byte, 12)))
 	require.NoError(t, open.Insert(keylet.Keylet{Key: [32]byte{0x02}}, make([]byte, 12)))
 	liveTxHash, err := open.TxMapHash()
@@ -53,8 +52,10 @@ func TestLedgerReaderAdapterReturnsOpenHeaderRoots(t *testing.T) {
 
 	reader, err := NewLedgerServiceAdapter(svc).GetLedgerBySequence(open.Sequence())
 	require.NoError(t, err)
-	require.Equal(t, header.TxHash, reader.TxMapHash())
-	require.Equal(t, header.AccountHash, reader.StateMapHash())
+	require.Equal(t, parentHeader.Hash, reader.Hash())
+	require.Equal(t, parentHeader.TxHash, reader.TxMapHash())
+	require.Equal(t, parentHeader.AccountHash, reader.StateMapHash())
+	require.Equal(t, header, open.Header())
 }
 
 func TestLedgerServiceAdapterRejectsMalformedTransactionBlob(t *testing.T) {
