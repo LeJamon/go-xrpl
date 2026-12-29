@@ -32,13 +32,14 @@ func rpcTransactionInfo(result *query.TransactionResult) *types.TransactionInfo 
 		ledgerHash = formatLedgerHash(result.LedgerHash)
 	}
 	return &types.TransactionInfo{
-		TxData:      result.TxData,
-		DecodedMeta: result.DecodedMeta,
-		LedgerIndex: result.LedgerIndex,
-		LedgerHash:  ledgerHash,
-		Validated:   result.Validated,
-		TxIndex:     result.TxIndex,
-		CloseTime:   result.CloseTime,
+		TxData:            result.TxData,
+		DecodedMeta:       result.DecodedMeta,
+		LedgerIndex:       result.LedgerIndex,
+		LedgerHash:        ledgerHash,
+		Validated:         result.Validated,
+		TxIndex:           result.TxIndex,
+		MetadataOnlyIndex: result.MetadataOnlyIndex,
+		CloseTime:         result.CloseTime,
 	}
 }
 

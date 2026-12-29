@@ -1437,6 +1437,9 @@ type TransactionInfo struct {
 	// TxIndex is the transaction's index within the ledger
 	TxIndex uint32
 
+	// MetadataOnlyIndex distinguishes a reloaded row from a resident transaction.
+	MetadataOnlyIndex bool `json:"-"`
+
 	// CloseTime is the containing ledger's close time in Ripple epoch seconds.
 	CloseTime int64
 }

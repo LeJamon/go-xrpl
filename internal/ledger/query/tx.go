@@ -64,6 +64,9 @@ type TransactionResult struct {
 	Validated   bool
 	TxIndex     uint32
 	CloseTime   int64
+
+	// MetadataOnlyIndex is true when only the SQL metadata carries a position.
+	MetadataOnlyIndex bool `json:"-"`
 }
 
 type LedgerContext struct {

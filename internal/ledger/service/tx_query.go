@@ -960,14 +960,16 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 		}
 	}
 
+	resident := cached != nil && cached.LedgerIndex == uint32(dbResult.LedgerSeq) && cached.LedgerHash == ledgerHash
 	return &query.TransactionResult{
-		TxData:      txData,
-		DecodedMeta: decodedMeta,
-		LedgerIndex: uint32(dbResult.LedgerSeq),
-		LedgerHash:  ledgerHash,
-		Validated:   validated,
-		TxIndex:     txIndex,
-		CloseTime:   closeTime,
+		MetadataOnlyIndex: !resident,
+		TxData:            txData,
+		DecodedMeta:       decodedMeta,
+		LedgerIndex:       uint32(dbResult.LedgerSeq),
+		LedgerHash:        ledgerHash,
+		Validated:         validated,
+		TxIndex:           txIndex,
+		CloseTime:         closeTime,
 	}, searched, nil
 }
 
