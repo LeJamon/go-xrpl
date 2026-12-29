@@ -156,6 +156,7 @@ func cloneLoadedInner(source *innerNode) (*innerNode, error) {
 	clone := &innerNode{
 		hashes:       source.hashes,
 		isBranch:     source.isBranch,
+		pinned:       source.pinned,
 		fullBelowGen: source.fullBelowGen,
 	}
 	clone.hash = source.hash

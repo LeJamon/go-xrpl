@@ -760,7 +760,7 @@ func TestService_VerifyStoredSHAMapRebalancesBelowRoot(t *testing.T) {
 	require.NoError(t, err)
 	frontier, _, err := svc.buildStoredSHAMapFrontier(
 		ctx,
-		[][32]byte{rootChild},
+		[]storedSHAMapNode{{hash: rootChild, depth: 1}},
 		4*storedSHAMapFrontierTasksPerWorker,
 		shamap.TypeState,
 		svc.nodeStore.database().Fetch,
@@ -1077,7 +1077,7 @@ func TestService_StoredSHAMapFrontierIsBounded(t *testing.T) {
 	const target = 32
 	frontier, outstanding, err := svc.buildStoredSHAMapFrontier(
 		ctx,
-		[][32]byte{rootChild},
+		[]storedSHAMapNode{{hash: rootChild, depth: 1}},
 		target,
 		shamap.TypeState,
 		svc.nodeStore.database().Fetch,
@@ -1114,11 +1114,11 @@ func TestService_StoredSHAMapFrontierSplitsEveryRootBranch(t *testing.T) {
 	require.NoError(t, err)
 	inner, ok := rootNode.(shamap.InnerNodeReader)
 	require.True(t, ok)
-	branches := make([][32]byte, 0, shamap.BranchFactor)
+	branches := make([]storedSHAMapNode, 0, shamap.BranchFactor)
 	for branch := range shamap.BranchFactor {
 		child, childErr := inner.ChildHash(branch)
 		require.NoError(t, childErr)
-		branches = append(branches, child)
+		branches = append(branches, storedSHAMapNode{hash: child, depth: 1})
 	}
 
 	frontier, outstanding, err := svc.buildStoredSHAMapFrontier(
@@ -1170,11 +1170,11 @@ func TestService_StoredSHAMapFrontierRedistributesUnusedCapacity(t *testing.T) {
 	require.NoError(t, err)
 	inner, ok := rootNode.(shamap.InnerNodeReader)
 	require.True(t, ok)
-	branches := make([][32]byte, 0, shamap.BranchFactor)
+	branches := make([]storedSHAMapNode, 0, shamap.BranchFactor)
 	for branch := range shamap.BranchFactor {
 		child, childErr := inner.ChildHash(branch)
 		require.NoError(t, childErr)
-		branches = append(branches, child)
+		branches = append(branches, storedSHAMapNode{hash: child, depth: 1})
 	}
 
 	const target = 4 * storedSHAMapFrontierTasksPerWorker

@@ -37,7 +37,6 @@ func TestTransactionTemplateTagsMatchFormats(t *testing.T) {
 
 	// These fields use custom presence checks or non-pointer values.
 	omitEmpty := map[string]bool{
-		"TrustSet.LimitAmount":                      false,
 		"PermissionedDomainSet.AcceptedCredentials": true,
 		"DelegateSet.Authorize":                     true,
 		"DelegateSet.Permissions":                   true,
