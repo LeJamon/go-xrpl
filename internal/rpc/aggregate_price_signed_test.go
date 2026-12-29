@@ -13,7 +13,7 @@ import (
 func TestGetAggregatePriceSignedHistory(t *testing.T) {
 	service := newAggregatePriceLedgerService()
 	const owner = ownerForAggregatePriceTest
-	var oracles []map[string]any
+	oracles := make([]map[string]any, 0, 4)
 	for i, price := range []uint64{math.MaxInt64, math.MaxUint64, uint64(math.MaxInt64) + 1, math.MaxUint64} {
 		document := uint32(i + 1)
 		oracles = append(oracles, map[string]any{"account": owner, "oracle_document_id": document})
