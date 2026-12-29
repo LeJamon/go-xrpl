@@ -113,7 +113,7 @@ func (tc singleAssetXRPQuote) check(t *testing.T, enable string) {
 	if tc.code != ter.TesSUCCESS {
 		requireClaimedSupplyFailure(t, env.TestEnv, provider, result, tc.code.String(), before, seq, balance)
 	} else {
-		var entries []string
+		entries := make([]string, 0, len(result.Metadata.AffectedNodes))
 		for _, node := range result.Metadata.AffectedNodes {
 			require.Equal(t, "ModifiedNode", node.NodeType)
 			entries = append(entries, node.LedgerEntryType)
