@@ -10,6 +10,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
@@ -216,37 +217,54 @@ func TestHistoryBackfillRetargetsResidentHoleLocally(t *testing.T) {
 	}
 }
 
+func acceptAmendmentVote(t *testing.T, svc *service.Service, gain bool) *ledger.Ledger {
+	t.Helper()
+	id := amendment.FeatureFixBatchV1_2
+	parent := svc.GetClosedLedger()
+	in := amendmentvote.Inputs{UpcomingSeq: parent.Sequence() + 1, TrustedValidations: 1}
+	if gain {
+		in.Stances = map[[32]byte]amendmentvote.Stance{id: amendmentvote.VoteUp}
+		in.Votes = map[[32]byte]int{id: 1}
+	} else {
+		in.Majority = map[[32]byte]time.Time{id: parent.ParentCloseTime()}
+	}
+	blobs, err := amendmentvote.DoVoting(in)
+	require.NoError(t, err)
+	require.Len(t, blobs, 1)
+	at := parent.CloseTime().Add(10 * time.Second)
+	seq, err := svc.AcceptConsensusResult(t.Context(), parent, blobs, nil, at, true)
+	require.NoError(t, err)
+	closed := svc.GetClosedLedger()
+	require.Equal(t, seq, closed.Sequence())
+	return closed
+}
+
 func TestHistoryBackfillReachesOlderGapAfterLastMajorityLoss(t *testing.T) {
 	all.RegisterAll()
+	t.Run("resident", func(t *testing.T) { testBackfillAfterMajorityLoss(t, false) })
+	t.Run("evicted after regain", func(t *testing.T) { testBackfillAfterMajorityLoss(t, true) })
+}
+
+func testBackfillAfterMajorityLoss(t *testing.T, evict bool) {
 	db, rm := newHistoryRepairStores(t)
 	writeLedgerHistory(t, db, rm, 4).Stop()
 	relational := &failingLedgerIndex{RepositoryManager: rm}
-	svc := startHistoryRepairService(t, service.Config{
+	cfg := service.Config{
 		Standalone: true, FastLoad: true, NodeStore: db, RelationalDB: relational,
-	})
+	}
+	if evict {
+		cfg.LedgerCacheSize = 1
+	}
+	svc := startHistoryRepairService(t, cfg)
 	require.EqualValues(t, 4, svc.GetValidatedLedgerIndex())
 	require.False(t, svc.HasCompleteLedger(3))
 
-	id := amendment.FeatureFixBatchV1_2
 	closeVote := func(gain bool) {
 		t.Helper()
-		parent := svc.GetClosedLedger()
-		in := amendmentvote.Inputs{UpcomingSeq: parent.Sequence() + 1, TrustedValidations: 1}
-		if gain {
-			in.Stances = map[[32]byte]amendmentvote.Stance{id: amendmentvote.VoteUp}
-			in.Votes = map[[32]byte]int{id: 1}
-		} else {
-			in.Majority = map[[32]byte]time.Time{id: parent.ParentCloseTime()}
-		}
-		blobs, err := amendmentvote.DoVoting(in)
-		require.NoError(t, err)
-		require.Len(t, blobs, 1)
-		at := parent.CloseTime().Add(10 * time.Second)
-		seq, err := svc.AcceptConsensusResult(t.Context(), parent, blobs, nil, at, true)
-		require.NoError(t, err)
-		svc.SetValidatedLedgerAt(seq, svc.GetClosedLedger().Hash(), at)
+		closed := acceptAmendmentVote(t, svc, gain)
+		svc.SetValidatedLedgerAt(closed.Sequence(), closed.Hash(), closed.CloseTime())
 		svc.FlushPersists()
-		require.Equal(t, seq, svc.GetValidatedLedgerIndex())
+		require.Equal(t, closed.Sequence(), svc.GetValidatedLedgerIndex())
 	}
 	closeVote(true)
 	const loss = 6
@@ -261,7 +279,15 @@ func TestHistoryBackfillReachesOlderGapAfterLastMajorityLoss(t *testing.T) {
 	svc.FlushPersists()
 	require.Equal(t, 2, relational.attempts(loss))
 
-	acceptUntil(t, svc, loss+2)
+	acceptUntil(t, svc, loss+1)
+	if evict {
+		closeVote(true)
+		require.False(t, svc.GetValidatedLedger().HasResidentOnlyState())
+		_, held := svc.GetCachedLedgerByHash(svc.GetValidatedLedger().ParentHash())
+		require.False(t, held)
+	} else {
+		acceptUntil(t, svc, loss+2)
+	}
 	r, sender := newHistoryRepairRouter(t, svc, 5)
 	r.catchupReplay.historyBackfill.Start(loss+1, svc.GetValidatedLedger().ParentHash(), 7, loss-1)
 	for range 3 {

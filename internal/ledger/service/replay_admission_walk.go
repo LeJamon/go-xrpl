@@ -126,11 +126,7 @@ func (s *Service) walkStoredReplaySnapshot(
 	var reads atomic.Uint64
 	fetch := func(fetchCtx context.Context, hash nodestore.Hash256) (*nodestore.Node, error) {
 		reads.Add(1)
-		data, fetchErr := family.Fetch(fetchCtx, [32]byte(hash))
-		if fetchErr != nil || data == nil {
-			return nil, fetchErr
-		}
-		return &nodestore.Node{Hash: hash, Data: data}, nil
+		return fetchReplayNode(fetchCtx, family, hash)
 	}
 	ticker := time.NewTicker(storedSHAMapVerificationLogInterval)
 	defer ticker.Stop()
@@ -168,8 +164,19 @@ func (s *Service) walkStoredReplaySnapshot(
 	return stats, nil
 }
 
+func fetchReplayNode(ctx context.Context, family shamap.Family, hash nodestore.Hash256) (*nodestore.Node, error) {
+	data, err := family.Fetch(ctx, [32]byte(hash))
+	if err != nil || data == nil {
+		return nil, err
+	}
+	return &nodestore.Node{Hash: hash, Data: data}, nil
+}
+
 func (s *Service) acquireReplayWorkspace(ctx context.Context, kind shamap.Type) (int, uint64, func(), error) {
-	desired := resolveStoredSHAMapWorkers(s.config.FastLoadWorkers)
+	return s.reserveReplayWorkspace(ctx, kind, resolveStoredSHAMapWorkers(s.config.FastLoadWorkers))
+}
+
+func (s *Service) reserveReplayWorkspace(ctx context.Context, kind shamap.Type, desired int) (int, uint64, func(), error) {
 	if desired <= 0 {
 		desired = 1
 	}

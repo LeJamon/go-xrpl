@@ -944,27 +944,38 @@ func (s *Service) walkStoredSHAMapNodesWithFetch(
 	fetch storedSHAMapFetch,
 	visit func(storedSHAMapNode, *nodestore.Node) error,
 ) error {
+	_, err := s.resumeStoredSHAMapWalk(ctx, stack, mapType, fetch, visit)
+	return err
+}
+
+// A failed fetch leaves its node at the top of the returned stack for retry.
+func (s *Service) resumeStoredSHAMapWalk(
+	ctx context.Context,
+	stack []storedSHAMapNode,
+	mapType shamap.Type,
+	fetch storedSHAMapFetch,
+	visit func(storedSHAMapNode, *nodestore.Node) error,
+) ([]storedSHAMapNode, error) {
 	for len(stack) > 0 {
 		if err := ctx.Err(); err != nil {
-			return err
+			return stack, err
 		}
 		pending := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
 		node, stored, err := s.loadStoredSHAMapNodeWithFetch(ctx, pending, mapType, fetch)
 		if err != nil {
-			return err
+			return stack, err
 		}
-		stack, err = appendStoredSHAMapChildren(stack, pending, node)
+		stack, err = appendStoredSHAMapChildren(stack[:len(stack)-1], pending, node)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if visit != nil {
 			if err := visit(pending, stored); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
-	return nil
+	return stack, nil
 }
 
 func (s *Service) walkStoredSHAMapNodesWithBatchFetch(

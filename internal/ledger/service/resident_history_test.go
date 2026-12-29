@@ -88,7 +88,8 @@ func TestEvictedHistoryMissRechecksSavedSequence(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	repos := newTestRepositories(t, t.Context())
 	require.NoError(t, repos.Ledger().SaveValidatedLedger(t.Context(), relationaldb.LedgerInfo{
-		Sequence: seq, Hash: hash, CloseTime: protocol.FromRippleTime(20), ParentCloseTime: protocol.FromRippleTime(10),
+		Sequence: seq, Hash: hash, CloseTimeRes: 10,
+		CloseTime: protocol.FromRippleTime(20), ParentCloseTime: protocol.FromRippleTime(10),
 	}))
 	for _, name := range []string{"cancel", "transient", "pending", "replacement"} {
 		t.Run(name, func(t *testing.T) {
@@ -123,7 +124,7 @@ func TestEvictedHistoryMissRechecksSavedSequence(t *testing.T) {
 			svc.validatedLedger = makeStubLedger(t, seq+257, [32]byte{3}, [32]byte{4})
 			svc.recordValidatedPersistence(seq, svc.trackValidatedPersistence(seq, hash, false), true)
 			_, err = svc.GetLedgerBySequenceContext(ctx, seq)
-			require.True(t, read)
+			require.True(t, read, "ledger header lookup did not reach NodeStore: %v", err)
 			require.ErrorIs(t, err, wantErr)
 			if name == "pending" {
 				require.Equal(t, token, svc.completeLedgerTokens[seq])

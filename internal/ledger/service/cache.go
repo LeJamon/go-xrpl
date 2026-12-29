@@ -413,6 +413,14 @@ func (s *Service) HasCompleteLedgerHash(seq uint32, hash [32]byte) bool {
 	return ok && completeHash == hash && s.completedLedgers != nil && s.completedLedgers.contains(seq)
 }
 
+// HasSavedHistoryOnly reports an exact, finished history write whose state
+// cannot be recovered independently from storage.
+func (s *Service) HasSavedHistoryOnly(seq uint32, hash [32]byte) bool {
+	s.completeMu.RLock()
+	defer s.completeMu.RUnlock()
+	return s.savedHistoryOnlyLocked(seq, hash)
+}
+
 // NewestMissingLedger skips pending and saved history so backfill can
 // reach older gaps even when an intervening tree cannot be reloaded.
 func (s *Service) NewestMissingLedger(below uint32) (uint32, bool) {

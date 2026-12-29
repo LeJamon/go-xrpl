@@ -230,7 +230,7 @@ func replayAdmissionFirstChildHash(t *testing.T, family *replayAdmissionFamily, 
 
 func replayAdmissionPathDescendantHash(
 	t *testing.T,
-	family *replayAdmissionFamily,
+	family detachedVerificationDurableFamily,
 	root, key [32]byte,
 	depth int,
 ) [32]byte {
@@ -285,6 +285,9 @@ func TestReplayAdmissionResidentStateRejectsTransactionSibling(t *testing.T) {
 		_, err = svc.PrepareReplayParent(t.Context(), l)
 		require.ErrorContains(t, err, want)
 		require.ErrorContains(t, svc.VerifyDetachedLedger(t.Context(), l), want)
+		if i == 1 {
+			require.ErrorContains(t, svc.NewDetachedMapVerification(state, nil).Verify(t.Context()), want)
+		}
 		_, err = svc.PrepareReplayLedger(t.Context(), l, nil)
 		require.ErrorContains(t, err, want)
 		state, err = l.StateMapSnapshotContext(t.Context())
