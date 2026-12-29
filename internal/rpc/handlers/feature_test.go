@@ -343,6 +343,86 @@ func TestFeatureListedMatchesRippledTable(t *testing.T) {
 	}
 }
 
+func TestFeatureStoredName(t *testing.T) {
+	id := amendment.FeatureMPTokensV2
+	key := featureHex(id)
+	for _, version := range []int{1, 2, 3} {
+		for _, role := range []types.Role{types.RoleGuest, types.RoleAdmin} {
+			ctrl := &voteRecordingController{table: amendment.NewTable()}
+			ctx := &types.RpcContext{
+				Context: t.Context(), Role: role, ApiVersion: version,
+				Services: types.NewTestServiceGraph(&types.ServiceContainer{Ledger: ctrl}),
+			}
+			call := func(params string, wantCode int) any {
+				t.Helper()
+				result, err := (&FeatureMethod{}).Handle(ctx, json.RawMessage(params))
+				if wantCode == 0 {
+					require.Nil(t, err, params)
+				} else {
+					require.NotNil(t, err, params)
+					require.Equal(t, wantCode, err.Code, params)
+					require.Nil(t, result)
+				}
+				return result
+			}
+			const empty = `{"feature":""}`
+			call(empty, rpcerrors.RpcBAD_FEATURE)
+			ctrl.table.AddEntry([32]byte{}, "")
+			call(empty, rpcerrors.RpcBAD_FEATURE)
+			ctrl.table = amendment.NewTable()
+			ctrl.table.AddEntry(id, "")
+			info := map[string]any{"enabled": false, "supported": false}
+			code := rpcerrors.RpcNO_PERMISSION
+			if role == types.RoleAdmin {
+				info["vetoed"] = true
+				code = rpcerrors.RpcINVALID_PARAMS
+			}
+			want := map[string]any{key: info}
+			require.Equal(t, want, call(`{"feature":"`+key+`"}`, 0))
+			require.Equal(t, want, call(empty, 0))
+			call(`{"feature":"","vetoed":"bad"}`, code)
+			ctrl.table.AddEntry(id, "Historical")
+			info["name"] = "Historical"
+			require.Equal(t, want, call(`{"feature":"Historical"}`, 0))
+			call(empty, rpcerrors.RpcBAD_FEATURE)
+			call(`{"feature":"historical"}`, rpcerrors.RpcBAD_FEATURE)
+
+			ctrl.table = amendment.NewTable()
+			ctrl.table.Enable(id)
+			require.Equal(t, map[string]any{key: map[string]any{
+				"enabled": true, "supported": false,
+			}}, call(empty, 0))
+
+			ctrl.table = amendment.NewTable()
+			other := [32]byte{0xa1}
+			ctrl.table.AddEntry(other, "")
+			ctrl.table.AddEntry(id, "")
+			selected := call(empty, 0).(map[string]any)
+			require.Len(t, selected, 1)
+			for hash := range selected {
+				require.Contains(t, []string{key, featureHex(other)}, hash)
+			}
+			require.Equal(t, selected, call(empty, 0))
+
+			ctrl.table = amendment.NewTable()
+			did := amendment.FeatureDID
+			ctrl.table.AddEntry(did, "")
+			byName := call(`{"feature":"DID"}`, 0)
+			require.Equal(t, byName, call(`{"feature":"`+featureHex(did)+`"}`, 0))
+			ctrl.table.AddEntry(did, key)
+			call(`{"feature":"DID"}`, rpcerrors.RpcBAD_FEATURE)
+			alias := call(`{"feature":"`+key+`"}`, 0).(map[string]any)
+			details := map[string]any{"enabled": false, "supported": true, "name": key}
+			if role == types.RoleAdmin {
+				details["vetoed"] = true
+			}
+			require.Equal(t, map[string]any{featureHex(did): details}, alias)
+			require.Equal(t, alias, call(`{"feature":"`+featureHex(did)+`"}`, 0))
+			require.Zero(t, ctrl.persisted)
+		}
+	}
+}
+
 // voteRecordingController applies votes to its table like the ledger service
 // and counts the persisted ones.
 type voteRecordingController struct {
