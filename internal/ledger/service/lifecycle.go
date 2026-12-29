@@ -747,6 +747,9 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 	} else {
 		s.confirmFastLoadLocked(seq, expectedHash)
 	}
+	if s.networkLedgerState == networkLedgerFastLoadProvisional && s.amendmentTable != nil {
+		s.amendmentTable.ResolveProvisionalLedger(replaceProvisional)
+	}
 	s.validatedLedger = l
 	if signTime.IsZero() {
 		signTime = l.CloseTime()
@@ -800,6 +803,9 @@ func (s *Service) confirmFastLoadLocked(seq uint32, hash [32]byte) {
 		return
 	}
 	if seq == s.validatedLedger.Sequence() && hash == s.validatedLedger.Hash() {
+		if s.amendmentTable != nil {
+			s.amendmentTable.ResolveProvisionalLedger(false)
+		}
 		s.networkLedgerState = networkLedgerReady
 		s.clearFastLoadBaseLocked()
 	}

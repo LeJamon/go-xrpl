@@ -9,6 +9,68 @@ import "testing"
 // unknownAmendment is a hash not present in the registry.
 var unknownAmendment = [32]byte{0xDE, 0xAD, 0xBE, 0xEF}
 
+func TestProvisionalAmendmentReplacement(t *testing.T) {
+	table := NewTable()
+	named, anonymous := [32]byte{1}, [32]byte{2}
+	table.Enable(FeatureDID)
+	table.SetProvisionalLedger(257,
+		map[[32]byte]bool{FeatureDID: true, unknownAmendment: true},
+		map[[32]byte]uint32{anonymous: 123, named: 456},
+	)
+	if !table.IsBlocked() || table.NeedValidatedLedger(257) {
+		t.Fatal("the provisional ledger was not installed")
+	}
+	table.AddEntry(named, "operator")
+	table.UpVote(named)
+	confirmed := table.Clone()
+	confirmed.ResolveProvisionalLedger(false)
+	if !confirmed.IsBlocked() || confirmed.NeedValidatedLedger(257) {
+		t.Fatal("confirming the same ledger lost its amendment state")
+	}
+
+	table.ResolveProvisionalLedger(true)
+	if table.IsBlocked() || table.HasUnsupportedEnabled() || !table.NeedValidatedLedger(257) {
+		t.Fatal("the rejected ledger still blocks validation or resync")
+	}
+	if _, ok := table.FirstUnsupportedExpected(); ok {
+		t.Fatal("retained the rejected ledger's majority projection")
+	}
+	if _, ok := table.EntryName(anonymous); ok {
+		t.Fatal("retained the rejected ledger's anonymous entry")
+	}
+	if name, ok := table.EntryName(named); !ok || name != "operator" || !table.IsUpVoted(named) {
+		t.Fatal("replacement dropped the operator entry")
+	}
+	if !table.IsEnabled(FeatureDID) || table.IsEnabled(unknownAmendment) {
+		t.Fatal("replacement must remove only provisional activations")
+	}
+}
+
+func TestLateParentDoesNotCommitSuccessorActivation(t *testing.T) {
+	table := NewTable()
+	table.DoValidatedLedger(256, nil, nil)
+	table.Enable(unknownAmendment)
+	before := table.IsBlocked()
+	table.DoValidatedLedger(512, nil, map[[32]byte]uint32{unknownAmendment: 123})
+	if table.IsBlocked() != before {
+		t.Fatal("late parent attributed a child activation to the validated chain")
+	}
+	if !table.IsEnabled(unknownAmendment) || table.FindEntry("") != unknownAmendment {
+		t.Fatal("lost the live amendment entry")
+	}
+	if _, ok := table.FirstUnsupportedExpected(); ok {
+		t.Fatal("projected a future activation for a live amendment")
+	}
+	table.DoValidatedLedger(513, map[[32]byte]bool{unknownAmendment: true}, nil)
+	if !table.IsBlocked() {
+		t.Fatal("validated unsupported amendment did not block")
+	}
+	table.DoValidatedLedger(769, nil, nil)
+	if !table.IsBlocked() {
+		t.Fatal("lost an established amendment block")
+	}
+}
+
 func TestEnable_TracksUnsupported(t *testing.T) {
 	tbl := NewTable()
 

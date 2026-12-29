@@ -3,9 +3,26 @@ package sqlutil
 import (
 	"context"
 	"database/sql"
+	"log/slog"
 
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
+
+// WarnIgnoredVotes reports configuration that no longer controls a persistent store.
+func WarnIgnoredVotes(votes []relationaldb.AmendmentVoteRecord) {
+	var upvotes, vetoes int
+	for _, vote := range votes {
+		if vote.Vetoed {
+			vetoes++
+		} else {
+			upvotes++
+		}
+	}
+	if upvotes+vetoes > 0 {
+		slog.Warn("Ignoring configured amendment votes because the vote table already exists",
+			"upvotes", upvotes, "vetoes", vetoes)
+	}
+}
 
 // MigrateAmendmentVotes preserves vote tables created before schema versioning.
 func MigrateAmendmentVotes(
@@ -16,8 +33,12 @@ func MigrateAmendmentVotes(
 	votes []relationaldb.AmendmentVoteRecord,
 ) error {
 	var exists bool
-	if err := tx.QueryRowContext(ctx, existsQuery).Scan(&exists); err != nil || exists {
+	if err := tx.QueryRowContext(ctx, existsQuery).Scan(&exists); err != nil {
 		return err
+	}
+	if exists {
+		WarnIgnoredVotes(votes)
+		return nil
 	}
 	if err := create(ctx, tx); err != nil {
 		return err

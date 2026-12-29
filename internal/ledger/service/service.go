@@ -669,6 +669,10 @@ func New(cfg Config) (*Service, error) {
 // table (enabled set + majority projection + block detection). Gated to
 // flag-ledger windows by NeedValidatedLedger; no-op when no table is configured.
 func (s *Service) syncTable(l *ledger.Ledger) {
+	s.syncAmendments(l, false)
+}
+
+func (s *Service) syncAmendments(l *ledger.Ledger, provisional bool) {
 	if s.amendmentTable == nil || l == nil {
 		return
 	}
@@ -679,7 +683,12 @@ func (s *Service) syncTable(l *ledger.Ledger) {
 
 	enabled := map[[32]byte]bool{}
 	majorities := map[[32]byte]uint32{}
-	if data, err := l.Read(keylet.Amendments()); err == nil && data != nil {
+	data, err := l.Read(keylet.Amendments())
+	if err != nil {
+		s.logger.Warn("amendment-table resync: failed to read Amendments SLE", "seq", seq, "err", err)
+		return
+	}
+	if data != nil {
 		sle, perr := pseudo.ParseAmendmentsSLE(data)
 		if perr != nil {
 			s.logger.Warn("amendment-table resync: failed to parse Amendments SLE",
@@ -694,7 +703,11 @@ func (s *Service) syncTable(l *ledger.Ledger) {
 		}
 	}
 
-	s.amendmentTable.DoValidatedLedger(seq, enabled, majorities)
+	if provisional {
+		s.amendmentTable.SetProvisionalLedger(seq, enabled, majorities)
+	} else {
+		s.amendmentTable.DoValidatedLedger(seq, enabled, majorities)
+	}
 	if s.amendmentTable.IsBlocked() {
 		s.logger.Error("amendment blocked: an unsupported amendment has activated; "+
 			"node can no longer validate new ledgers", "seq", seq)
@@ -888,7 +901,7 @@ func (s *Service) Start() (err error) {
 		if err := s.installLoadedStartupLocked(selection.ledger, genesisLedger); err != nil {
 			return err
 		}
-		s.syncTable(selection.ledger)
+		s.syncAmendments(selection.ledger, selection.networkState == networkLedgerFastLoadProvisional)
 	} else {
 		s.closedLedger = selection.ledger
 		s.putHistoryLocked(selection.ledger)

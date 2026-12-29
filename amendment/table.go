@@ -21,6 +21,8 @@ const majorityTimeSeconds uint32 = 14 * 24 * 60 * 60
 type Table struct {
 	mu sync.RWMutex
 
+	provisional *provisionalAmendments
+
 	// enabled tracks which amendments are currently enabled in the ledger
 	enabled map[[32]byte]bool
 
@@ -56,6 +58,15 @@ type Table struct {
 	// introspection (the `feature` command). nil until the first round.
 	// Mirrors AmendmentTableImpl::lastVote_.
 	lastVote *LastVote
+}
+
+// Fast load can be replaced at the same sequence before quorum. Only
+// ledger-derived changes are provisional, never operator preferences.
+type provisionalAmendments struct {
+	enabled     map[[32]byte]bool
+	entries     map[[32]byte]bool
+	unsupported bool
+	blocked     bool
 }
 
 // LastVote captures the per-amendment tallies from the most recent amendment
@@ -111,6 +122,16 @@ func (t *Table) IsSupported(featureID [32]byte) bool {
 func (t *Table) Enable(featureID [32]byte) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if p := t.provisional; p != nil {
+		delete(p.enabled, featureID)
+		if !isSupported(featureID) {
+			p.unsupported = true
+		}
+	}
+	t.enableLocked(featureID)
+}
+
+func (t *Table) enableLocked(featureID [32]byte) {
 	t.enabled[featureID] = true
 	if !isSupported(featureID) {
 		t.unsupportedEnabled = true
@@ -185,6 +206,9 @@ func (t *Table) AddEntry(featureID [32]byte, name string) {
 	defer t.mu.Unlock()
 	if existing, ok := t.entries[featureID]; ok && name == "" {
 		name = existing
+	}
+	if t.provisional != nil {
+		delete(t.provisional.entries, featureID)
 	}
 	t.entries[featureID] = name
 }
@@ -370,20 +394,63 @@ func (t *Table) NeedValidatedLedger(seq uint32) bool {
 	return ((seq - 1) / 256) != ((t.lastUpdateSeq - 1) / 256)
 }
 
+// SetProvisionalLedger installs the startup ledger pending network confirmation.
+func (t *Table) SetProvisionalLedger(seq uint32, enabled map[[32]byte]bool, majorities map[[32]byte]uint32) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	t.provisional = &provisionalAmendments{
+		enabled:     make(map[[32]byte]bool),
+		entries:     make(map[[32]byte]bool),
+		unsupported: t.unsupportedEnabled,
+		blocked:     t.blocked,
+	}
+	t.validatedLedgerLocked(seq, enabled, majorities)
+}
+
+// ResolveProvisionalLedger discards the startup contribution only when
+// the network replaces it. The replacement needs a full sync in the same window.
+func (t *Table) ResolveProvisionalLedger(replaced bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	p := t.provisional
+	t.provisional = nil
+	if p == nil || !replaced {
+		return
+	}
+	for id := range p.enabled {
+		delete(t.enabled, id)
+	}
+	for id := range p.entries {
+		delete(t.entries, id)
+	}
+	t.unsupportedEnabled, t.blocked = p.unsupported, p.blocked
+	t.firstUnsupportedExpected = nil
+	t.lastUpdateSeq = 0
+}
+
 // DoValidatedLedger re-syncs the in-memory table from a validated flag ledger:
 // it enables every amendment in `enabled` and recomputes
 // firstUnsupportedExpected from `majorities` (amendment hash → majority close
 // time in XRPL epoch seconds). Blocking is engaged once an unsupported
 // amendment is enabled. Mirrors AmendmentTableImpl::doValidatedLedger.
 func (t *Table) DoValidatedLedger(seq uint32, enabled map[[32]byte]bool, majorities map[[32]byte]uint32) {
-	// enable() locks internally; run it before taking the lock, as rippled does.
-	for id := range enabled {
-		t.Enable(id)
-	}
-
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.provisional = nil
+	t.validatedLedgerLocked(seq, enabled, majorities)
+}
 
+func (t *Table) validatedLedgerLocked(seq uint32, enabled map[[32]byte]bool, majorities map[[32]byte]uint32) {
+	for id := range enabled {
+		if t.provisional != nil && !t.enabled[id] {
+			t.provisional.enabled[id] = true
+		}
+		t.enableLocked(id)
+		if !isSupported(id) {
+			t.blocked = true
+		}
+	}
 	t.lastUpdateSeq = seq
 
 	var earliest uint32
@@ -393,6 +460,9 @@ func (t *Table) DoValidatedLedger(seq uint32, enabled map[[32]byte]bool, majorit
 			continue
 		}
 		if _, known := t.entries[hash]; !known {
+			if t.provisional != nil {
+				t.provisional.entries[hash] = true
+			}
 			t.entries[hash] = ""
 		}
 		if t.enabled[hash] {
@@ -408,10 +478,6 @@ func (t *Table) DoValidatedLedger(seq uint32, enabled map[[32]byte]bool, majorit
 		t.firstUnsupportedExpected = &projected
 	} else {
 		t.firstUnsupportedExpected = nil
-	}
-
-	if t.unsupportedEnabled {
-		t.blocked = true
 	}
 }
 
@@ -439,6 +505,14 @@ func (t *Table) Clone() *Table {
 	}
 	for id, name := range t.entries {
 		clone.entries[id] = name
+	}
+	if p := t.provisional; p != nil {
+		clone.provisional = &provisionalAmendments{
+			enabled:     maps.Clone(p.enabled),
+			entries:     maps.Clone(p.entries),
+			unsupported: p.unsupported,
+			blocked:     p.blocked,
+		}
 	}
 	clone.unsupportedEnabled = t.unsupportedEnabled
 	clone.blocked = t.blocked

@@ -71,6 +71,9 @@ func migrateTo(ctx context.Context, db *sql.DB, migrations []migration, initialV
 	}
 	for _, migration := range migrations {
 		if migration.version <= current {
+			if migration.createsVoteTable {
+				sqlutil.WarnIgnoredVotes(initialVotes)
+			}
 			continue
 		}
 		if migration.createsVoteTable {

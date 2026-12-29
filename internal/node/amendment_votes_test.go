@@ -110,6 +110,7 @@ func TestFreshStandaloneFeatureVotes(t *testing.T) {
 func TestFeatureVoteBeforeActivationQuorum(t *testing.T) {
 	all.RegisterAll()
 	id := amendment.FeatureFixBatchV1_2
+	unknown := [32]byte{0xac}
 	hash := protocol.Hash256Hex(id)
 	table := amendment.NewTable()
 	table.UpVote(id)
@@ -136,17 +137,23 @@ func TestFeatureVoteBeforeActivationQuorum(t *testing.T) {
 				TrustedValidations: 1, Votes: map[[32]byte]int{id: 1},
 				Stances: map[[32]byte]amendmentvote.Stance{id: amendmentvote.VoteUp},
 			}
+			count := 1
 			if seq == 513 {
-				in.Majority = map[[32]byte]time.Time{id: since}
+				// The received set can activate an ID with no prior local vote or majority entry.
+				in.Votes[unknown] = 1
+				in.Stances[unknown] = amendmentvote.VoteUp
+				in.Majority = map[[32]byte]time.Time{id: since, unknown: since}
+				count = 2
 			}
 			blobs, err := amendmentvote.DoVoting(in)
 			require.NoError(t, err)
-			require.Len(t, blobs, 1)
+			require.Len(t, blobs, count)
 			if seq == 513 {
 				_, err = svc.AcceptConsensusResultWithPublicationGuard(t.Context(), tip, blobs, nil, at, true, 0,
 					func(*ledger.Ledger) (func(), error) { return nil, service.ErrConsensusPublicationStale })
 				require.ErrorIs(t, err, service.ErrConsensusPublicationStale)
 				require.False(t, table.IsEnabled(id))
+				require.False(t, table.IsEnabled(unknown))
 			}
 			_, err = svc.AcceptConsensusResult(t.Context(), tip, blobs, nil, at, true)
 			require.NoError(t, err)
@@ -154,6 +161,7 @@ func TestFeatureVoteBeforeActivationQuorum(t *testing.T) {
 			if seq == 257 {
 				svc.SetValidatedLedgerAt(seq, tip.Hash(), at)
 				require.False(t, table.IsEnabled(id))
+				require.False(t, table.IsEnabled(unknown))
 			}
 			continue
 		}
@@ -168,8 +176,16 @@ func TestFeatureVoteBeforeActivationQuorum(t *testing.T) {
 	require.EqualValues(t, 512, svc.GetValidatedLedgerIndex())
 	require.EqualValues(t, 513, tip.Sequence())
 	require.True(t, table.IsEnabled(id))
+	require.True(t, table.IsEnabled(unknown))
 	services := types.NewTestServiceGraph(types.NewServiceContainer(adapter.NewLedgerServiceAdapter(svc)))
 	method := &handlers.FeatureMethod{}
+	admin := &types.RpcContext{Context: t.Context(), Services: services, Role: types.RoleAdmin, ApiVersion: types.ApiVersion2}
+	vote, rpcErr := method.Handle(admin, json.RawMessage(`{"feature":"","vetoed":false}`))
+	require.Nil(t, rpcErr)
+	require.True(t, table.IsUpVoted(unknown))
+	require.Equal(t, map[string]any{
+		protocol.Hash256Hex(unknown): map[string]any{"enabled": true, "supported": false},
+	}, vote)
 	for _, validated := range []bool{false, true} {
 		if validated {
 			svc.SetValidatedLedgerAt(513, tip.Hash(), tip.CloseTime())

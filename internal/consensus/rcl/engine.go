@@ -276,10 +276,9 @@ type Engine struct {
 	// purges. Trust-change callbacks deliberately do not take e.mu because a
 	// refresh can publish while consensus already holds it; the next engine
 	// critical section applies the queued purges before replay/tally use.
-	trustMu            sync.Mutex
-	trustedSnapshot    map[consensus.NodeID]struct{}
-	pendingTrustPurge  map[consensus.NodeID]struct{}
-	trustSnapshotReady bool
+	trustMu           sync.Mutex
+	trustedSnapshot   map[consensus.NodeID]struct{}
+	pendingTrustPurge map[consensus.NodeID]struct{}
 }
 
 type validationConfigProvider interface {
@@ -572,14 +571,19 @@ func NewEngine(adaptor consensus.Adaptor, config Config) *Engine {
 	return e
 }
 
+func trustedNodeSet(nodes []consensus.NodeID) map[consensus.NodeID]struct{} {
+	set := make(map[consensus.NodeID]struct{}, len(nodes))
+	for _, id := range nodes {
+		set[id] = struct{}{}
+	}
+	return set
+}
+
 // recordTrustTransition records validators removed from the live trusted set
 // without taking e.mu. Applying the purge is deferred until an engine critical
 // section so callback delivery cannot deadlock round driving.
 func (e *Engine) recordTrustTransition(trusted []consensus.NodeID) {
-	current := make(map[consensus.NodeID]struct{}, len(trusted))
-	for _, nodeID := range trusted {
-		current[nodeID] = struct{}{}
-	}
+	current := trustedNodeSet(trusted)
 
 	e.trustMu.Lock()
 	for nodeID := range e.trustedSnapshot {
@@ -610,53 +614,35 @@ func (e *Engine) purgePendingTrustLocked() {
 	}
 }
 
-// appendReplayCloseTimesLocked records replayed initial votes that still belong
-// to the callback-linearized trusted set. An initial vote remains eligible
-// after a later seqLeave removes the node's final current position. Caller
-// holds e.mu.
+// A replayed initial vote remains eligible after a later seqLeave removes
+// the node's final current position. Caller holds e.mu.
 func (e *Engine) appendReplayCloseTimesLocked(votes []replayCloseTime) {
 	if e.state == nil {
 		return
 	}
 	e.purgePendingTrustLocked()
+	trusted := trustedNodeSet(e.adaptor.GetTrustedValidators())
 	e.trustMu.Lock()
-	if e.trustSnapshotReady {
-		defer e.trustMu.Unlock()
-		for _, vote := range votes {
-			if _, pending := e.pendingTrustPurge[vote.NodeID]; pending {
-				continue
-			}
-			if _, trusted := e.trustedSnapshot[vote.NodeID]; !trusted {
-				continue
-			}
-			e.state.CloseTimes.Peers[vote.CloseTime]++
-		}
-		return
-	}
-	e.trustMu.Unlock()
-	trusted := e.trustedPredicate()
+	defer e.trustMu.Unlock()
 	for _, vote := range votes {
-		if !trusted(vote.NodeID) {
+		if _, pending := e.pendingTrustPurge[vote.NodeID]; pending {
+			continue
+		}
+		if _, ok := trusted[vote.NodeID]; !ok {
 			continue
 		}
 		e.state.CloseTimes.Peers[vote.CloseTime]++
 	}
 }
 
-// trustedPredicate returns one callback-linearized trust view for a
-// multi-node decision. Production adaptors install the immutable snapshot
-// before invoking the callback; copying it here prevents a trust transition
-// between two entries in one tally from producing a mixed-epoch result.
-// Adaptors without TrustChangeNotifier retain their direct predicate.
+// The adaptor publishes new trust before the engine callback runs. Take one
+// live snapshot without holding trustMu, then exclude any positions awaiting
+// purge, even if their validator has already regained trust.
 func (e *Engine) trustedPredicate() func(consensus.NodeID) bool {
+	snapshot := trustedNodeSet(e.adaptor.GetTrustedValidators())
 	e.trustMu.Lock()
-	if !e.trustSnapshotReady {
-		e.trustMu.Unlock()
-		return e.adaptor.IsTrusted
-	}
-	snapshot := make(map[consensus.NodeID]struct{}, len(e.trustedSnapshot))
-	for nodeID := range e.trustedSnapshot {
-		snapshot[nodeID] = struct{}{}
+	for nodeID := range e.pendingTrustPurge {
+		delete(snapshot, nodeID)
 	}
 	e.trustMu.Unlock()
 	return func(nodeID consensus.NodeID) bool {
@@ -767,10 +753,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	e.setValidationConfig(trusted, quorum, negativeUNL)
 	e.validationTracker.setQuorumUnavailableFunc(e.adaptor.IsQuorumUnavailable)
 	e.trustMu.Lock()
-	e.trustedSnapshot = make(map[consensus.NodeID]struct{}, len(trusted))
-	for _, nodeID := range trusted {
-		e.trustedSnapshot[nodeID] = struct{}{}
-	}
+	e.trustedSnapshot = trustedNodeSet(trusted)
 	e.pendingTrustPurge = make(map[consensus.NodeID]struct{})
 	e.trustMu.Unlock()
 	if wired, ok := e.adaptor.(consensus.WireableAdaptor); ok {
@@ -782,9 +765,6 @@ func (e *Engine) Start(ctx context.Context) error {
 	// count what the newly-trusted validator already signed.
 	if notifier, ok := e.adaptor.(consensus.TrustChangeNotifier); ok {
 		tracker := e.validationTracker
-		e.trustMu.Lock()
-		e.trustSnapshotReady = true
-		e.trustMu.Unlock()
 		notifier.OnTrustChanged(func(trusted []consensus.NodeID, quorum int) {
 			if _, ok := e.adaptor.(validationConfigProvider); ok {
 				e.refreshValidationConfig()
@@ -1870,27 +1850,22 @@ func (e *Engine) closeLedger() {
 		}
 	}
 
-	// Seed disputes against every peer position whose tx set we hold, and
-	// acquire the rest — needed because OnProposal isn't re-fired for replayed
-	// proposals.
+	// Load all cached sets before seeding votes so the first dispute also
+	// counts replayed peers whose sets were absent from the round cache.
 	e.pruneUntrustedProposalsLocked()
 	requested := make(map[consensus.TxSetID]struct{})
 	trusted := e.trustedPredicate()
-	for nodeID, p := range e.proposalTracker.all() {
+	positions := e.proposalTracker.all()
+	for nodeID, p := range positions {
 		if !trusted(nodeID) {
 			continue
 		}
-		if peerSet, ok := e.acquiredTxSets[p.TxSet]; ok {
-			e.createDisputesAgainst(peerSet)
-			continue
-		}
-		if e.ourTxSet != nil && p.TxSet == e.ourTxSet.ID() {
+		if _, ok := e.acquiredTxSets[p.TxSet]; ok {
 			continue
 		}
 		// Try adaptor cache; otherwise dedupe-by-id and request.
 		if peerSet, err := e.adaptor.GetTxSet(p.TxSet); err == nil && peerSet != nil {
 			e.acquiredTxSets[p.TxSet] = peerSet
-			e.createDisputesAgainst(peerSet)
 			continue
 		}
 		if _, already := requested[p.TxSet]; already {
@@ -1898,6 +1873,11 @@ func (e *Engine) closeLedger() {
 		}
 		requested[p.TxSet] = struct{}{}
 		e.adaptor.RequestTxSet(p.TxSet)
+	}
+	for nodeID, p := range positions {
+		if peerSet, ok := e.acquiredTxSets[p.TxSet]; ok && trusted(nodeID) {
+			e.createDisputesAgainst(peerSet, trusted)
+		}
 	}
 
 	e.setPhase(consensus.PhaseEstablish)
