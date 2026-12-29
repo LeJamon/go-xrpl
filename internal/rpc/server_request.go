@@ -170,8 +170,8 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 			writePlainHTTPError(w, http.StatusBadRequest, "params unparsable")
 			return
 		}
-		params = arr[0]
-		if !rawJSONNull(params) {
+		if !rawJSONNull(arr[0]) {
+			params = arr[0]
 			var object map[string]any
 			if err := json.Unmarshal(params, &object); err != nil || object == nil {
 				chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
