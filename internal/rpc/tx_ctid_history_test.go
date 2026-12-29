@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
@@ -56,6 +57,9 @@ func TestTxCompactIDRequiresHistory(t *testing.T) {
 		return receipt{seq, protocol.Hash256Hex(result.Hash), id}
 	}
 	first, second := submit(1), submit(2)
+	require.Eventually(t, func() bool {
+		return svc.GetServerInfo().ValidatedRangeMax == second.seq
+	}, 5*time.Second, time.Millisecond)
 	graph := types.NewTestServiceGraph(&types.ServiceContainer{Ledger: adapter.NewLedgerServiceAdapter(svc)})
 	check := func(row receipt, missing bool) {
 		t.Helper()
