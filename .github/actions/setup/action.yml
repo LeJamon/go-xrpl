@@ -44,7 +44,7 @@ runs:
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
         pipx install --force conan==2.18.1
 
-    - uses: actions/setup-go@v6
+    - uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
         cache: true
