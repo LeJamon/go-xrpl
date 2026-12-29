@@ -1402,7 +1402,7 @@ func addIssuedSaturating(existing, add tx.Amount) (result tx.Amount) {
 			result = state.NewIssuedAmountFromValue(state.MaxMantissa, state.MaxExponent, add.Currency, add.Issuer)
 		}
 	}()
-	sum, err := existing.Add(add)
+	sum, err := existing.AddWithNumberContext(add, tx.NumberContextForRules(nil), state.RoundToNearest)
 	if err != nil {
 		return existing
 	}
