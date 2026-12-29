@@ -36,7 +36,7 @@ jobs:
         with:
           package_json_file: docs/package.json
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version-file: docs/package.json
           cache: pnpm
