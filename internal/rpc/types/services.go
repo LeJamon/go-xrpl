@@ -245,11 +245,8 @@ type ServiceContainer struct {
 	// LastCloseInfo returns proposer count and convergence time (ms) from the last consensus round
 	LastCloseInfo func() (proposers int, convergeTimeMs int)
 
-	// ConsensusInfo returns the live consensus-round state used by the
-	// consensus_info RPC (rippled NetworkOPs::getConsensusInfo →
-	// RCLConsensus::getJson). full requests the detailed view. Nil in
-	// standalone / RPC-only mode (no consensus engine) — the handler then
-	// returns an empty info object, matching rippled's standalone behavior.
+	// ConsensusInfo returns the live round state. Standalone servers without
+	// a consensus engine report their open ledger instead.
 	ConsensusInfo func(full bool) map[string]any
 
 	// Manifests is the validator-manifest lookup used by the
