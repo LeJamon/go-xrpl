@@ -46,7 +46,7 @@ func (m *FeeMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, 
 	}
 	medianFee := dropsFromLevel(metrics.MedFeeLevel, baseFee)
 	minFeeBase := baseFee
-	if maxQueue != nil && txCount >= *maxQueue {
+	if maxQueue == nil || txCount >= *maxQueue {
 		minFeeBase = effectiveBase
 	}
 	minimumFee := dropsFromLevel(metrics.MinProcessingFeeLevel, minFeeBase)
