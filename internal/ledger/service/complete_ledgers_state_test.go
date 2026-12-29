@@ -533,6 +533,20 @@ func TestCompleteLedgers_ClearKeepsValidatedTipAndPendingSave(t *testing.T) {
 	require.True(t, svc.HasCompleteLedgerHash(seq, [32]byte{byte(seq)}))
 }
 
+func TestCompleteLedgers_ClearDropsHistoryWithoutState(t *testing.T) {
+	db := newTestNodeStore(t, 100)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	svc, err := New(Config{NodeStore: db, SHAMapFamily: backend.New(db)})
+	require.NoError(t, err)
+
+	svc.recordValidatedPersistence(28, svc.beginValidatedPersistence(28, [32]byte{0x28}), true)
+	svc.recordValidatedPersistence(29, svc.trackValidatedPersistence(29, [32]byte{0x29}, false), true)
+	require.Equal(t, "28-29", svc.GetServerInfo().CompleteLedgers)
+
+	svc.ClearCompleteLedger(29)
+	require.Equal(t, "28", svc.GetServerInfo().CompleteLedgers)
+}
+
 func TestCompleteLedgers_OnlineDeleteClampRejectsOlderPersists(t *testing.T) {
 	svc, err := New(DefaultConfig())
 	require.NoError(t, err)

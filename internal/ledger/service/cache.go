@@ -250,8 +250,7 @@ func (s *Service) ClearCompleteLedger(seq uint32) {
 	if _, pending := s.completeLedgerTokens[seq]; pending {
 		return
 	}
-	delete(s.completeLedgerHashes, seq)
-	s.completedLedgers.remove(seq)
+	s.removeCoverageLocked(seq)
 }
 
 func (s *Service) invalidateCompleteLedgerRange(start, end uint32) {
