@@ -36,7 +36,7 @@ func TestHTTPDebugErrorMember(t *testing.T) {
 		for _, rpc := range []string{"1.0", "2.0", "3.0"} {
 			for api := 1; api <= 3; api++ {
 				t.Run(fmt.Sprintf("%s/%s/v%d", tc.name, rpc, api), func(t *testing.T) {
-					var batch []string
+					batch := make([]string, 0, 3)
 					for i, method := range []string{"unregistered", "version", "account_info"} {
 						fields := fmt.Sprintf(`"id":%d,"jsonrpc":"2.0","ripplerpc":"%s","api_version":%d`, i+1, rpc, api)
 						batch = append(batch, fmt.Sprintf(`{"method":"%s",%s}`, method, fields))
