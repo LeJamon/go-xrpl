@@ -22,8 +22,7 @@ import (
 // aggregates the real state already exposed to the RPC layer — ledger
 // positions, overlay peers, lifecycle counters, last-close info and the
 // operating-mode state machine. Sections are included only when their backing
-// service is wired. A string subtree selector (rippled Print.cpp:33-37) narrows
-// the output to a single named section.
+// service is wired. A path can select the application root or a named section.
 //
 // Cumulative counters (peer_disconnects, jq_trans_overflow, state-accounting
 // transitions/durations) are rendered as decimal strings to match rippled's
@@ -120,14 +119,30 @@ func (m *PrintMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any
 		}
 	}
 
-	if section, ok := printSection(params); ok && section != "" {
-		if v, ok := out[section]; ok {
-			return map[string]any{section: v}, nil
-		}
-		return map[string]any{}, nil
+	if path, ok := printSection(params); ok {
+		return printPropertyPath(out, path), nil
 	}
 
 	return out, nil
+}
+
+func printPropertyPath(sections map[string]any, path string) map[string]any {
+	path, recursive := strings.CutSuffix(path, "*")
+	path = strings.TrimSuffix(path, "/")
+	path = strings.TrimPrefix(path, "/")
+	name, rest, _ := strings.Cut(path, "/")
+	if name == "" {
+		if !recursive {
+			sections = map[string]any{}
+		}
+		return map[string]any{"app": sections}
+	}
+
+	// Each section is a leaf source. An empty path component ends traversal.
+	if section, ok := sections[name]; ok && (rest == "" || strings.HasPrefix(rest, "/")) {
+		return map[string]any{name: section}
+	}
+	return map[string]any{}
 }
 
 func printSection(params json.RawMessage) (string, bool) {
