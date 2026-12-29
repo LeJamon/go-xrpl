@@ -176,7 +176,7 @@ func TestComputeBookChangesSkipsOverflowingRate(t *testing.T) {
 	}}, result["changes"])
 }
 
-func TestComputeBookChangesCancelFilterMatchesOfferOwner(t *testing.T) {
+func TestComputeBookChangesCancelFilterMatchesDeletedSequence(t *testing.T) {
 	const (
 		submitter = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
 		other     = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe"
@@ -217,11 +217,11 @@ func TestComputeBookChangesCancelFilterMatchesOfferOwner(t *testing.T) {
 			require.Equal(t, []map[string]any{{
 				"currency_a": "XRP_drops",
 				"currency_b": submitter + "/USD",
-				"volume_a":   "14",
-				"volume_b":   "6",
-				"open":       "2",
+				"volume_a":   "4",
+				"volume_b":   "1",
+				"open":       "4",
 				"high":       "4",
-				"low":        "2",
+				"low":        "4",
 				"close":      "4",
 			}}, result["changes"])
 			stream, err := ComputeBookChangesFromTransactionsStrict(ledger, []BookChangesTransaction{{
