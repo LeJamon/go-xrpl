@@ -103,12 +103,9 @@ func (m *TransactionEntryMethod) Handle(ctx *types.RpcContext, params json.RawMe
 		return nil, rpcInternalError("transaction_entry: transaction decoding failed", err)
 	}
 
-	ledgerHash := FormatLedgerHash(targetLedger.Hash())
 	hashString := strings.ToUpper(txHashString)
-
-	response := map[string]any{
-		"tx_json": txprojection.ProjectJSON(storedTx.TxJSON, hashString, ctx.ApiVersion),
-	}
+	response := lookupExtra
+	response["tx_json"] = txprojection.ProjectJSON(storedTx.TxJSON, hashString, ctx.ApiVersion)
 
 	if storedTx.Meta != nil {
 		if ctx.ApiVersion > 1 {
@@ -120,23 +117,27 @@ func (m *TransactionEntryMethod) Handle(ctx *types.RpcContext, params json.RawMe
 
 	if ctx.ApiVersion > 1 {
 		response["hash"] = hashString
-		response["validated"] = validated
-
-		if ledgerHash != "" {
-			response["ledger_hash"] = ledgerHash
-		}
-		if validated {
-			response["ledger_index"] = txInfo.LedgerIndex
-			closeTimeSec := targetLedger.CloseTime()
-			if closeTimeSec > 0 {
-				response["close_time_iso"] = protocol.FormatCloseTimeISO(protocol.FromRippleTime(uint32(closeTimeSec)))
-			}
+		if !validated {
+			response["ledger_hash"] = FormatLedgerHash(transactionEntryIndexedHash(ctx, targetSeq))
+		} else if closeTimeSec := targetLedger.CloseTime(); closeTimeSec > 0 {
+			response["close_time_iso"] = protocol.FormatCloseTimeISO(protocol.FromRippleTime(uint32(closeTimeSec)))
 		}
 	} else {
-		response["ledger_index"] = txInfo.LedgerIndex
-		response["ledger_hash"] = ledgerHash
 		response["validated"] = txInfo.Validated
 	}
 
 	return response, nil
+}
+
+// A closed candidate can be readable before its sequence has an indexed hash.
+func transactionEntryIndexedHash(ctx *types.RpcContext, seq uint32) [32]byte {
+	svc := ctx.Services.Ledger()
+	if source, ok := svc.(types.LedgerContextReader); ok {
+		if info, err := source.GetLedgerContext(ctx.Context, seq); err == nil && info != nil {
+			return info.Hash
+		}
+	} else if reader, err := svc.GetLedgerBySequence(seq); err == nil && reader != nil && reader.IsClosed() {
+		return reader.Hash()
+	}
+	return [32]byte{}
 }
