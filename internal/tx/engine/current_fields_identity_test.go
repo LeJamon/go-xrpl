@@ -50,6 +50,53 @@ func markBothSignatureCaches(tx *flattenCountingTx, id [32]byte, rules *amendmen
 	sigcache.MarkVerifiedWithRules(id, tx.GetCommon().SignatureCacheLegacyRole(rules))
 }
 
+func TestPreflightReusesOnlyMatchingWireIdentity(t *testing.T) {
+	sigcache.Reset()
+	t.Cleanup(sigcache.Reset)
+	rules := amendment.AllSupportedRules()
+	engine := verifyingEngine(rules)
+	tx, id := boundCountingTx(t)
+	markBothSignatureCaches(tx, id, rules)
+	tx.MarkPreflightVerified(rules, id)
+	if got := engine.preflight(tx); got != ter.TesSUCCESS {
+		t.Fatalf("cached preflight = %s", got)
+	}
+	if tx.flattenCalls != 1 {
+		t.Fatalf("cached preflight flattened %d times, want 1", tx.flattenCalls)
+	}
+
+	tx.Fee = "11"
+	changedID, err := txcore.ComputeCurrentTransactionHash(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx.MarkPreflightVerified(rules, changedID)
+	markBothSignatureCaches(tx, changedID, rules)
+	if got := engine.preflight(tx); got != ter.TemINVALID {
+		t.Fatalf("changed fields with matching caches = %s, want temINVALID", got)
+	}
+}
+
+type mutatingPreflightTx struct {
+	*flattenCountingTx
+}
+
+func (tx *mutatingPreflightTx) Validate() error {
+	tx.Fee = "11"
+	return nil
+}
+
+func TestPreflightRechecksIdentityAfterValidation(t *testing.T) {
+	sigcache.Reset()
+	t.Cleanup(sigcache.Reset)
+	rules := amendment.AllSupportedRules()
+	tx, id := boundCountingTx(t)
+	markBothSignatureCaches(tx, id, rules)
+	if got := verifyingEngine(rules).preflight(&mutatingPreflightTx{tx}); got != ter.TemINVALID {
+		t.Fatalf("mutation during validation = %s, want temINVALID", got)
+	}
+}
+
 func TestVerifySignaturesWireCacheHitsSerializeCurrentFieldsOnce(t *testing.T) {
 	rules := amendment.AllSupportedRules()
 	for _, test := range []struct {

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"encoding/hex"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -16,6 +17,12 @@ import (
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
+type sourceAccountSnapshot struct {
+	accountID [20]byte
+	data      []byte
+	account   *state.AccountRoot
+}
+
 // preclaim validates the transaction against the current ledger state.
 // Mirrors rippled's invoke_preclaim pipeline (applySteps.cpp, PR #6192):
 //
@@ -27,11 +34,11 @@ import (
 // The signature stage precedes the fee check so that no fee-charging TER is
 // returned before the signature has been verified.
 func (e *Engine) preclaim(tx txcore.Transaction, txHash [32]byte) (result ter.Result) {
-	result, _ = e.preclaimWithCause(tx, txHash)
+	result, _ = e.preclaimWithCause(tx, txHash, nil)
 	return result
 }
 
-func (e *Engine) preclaimWithCause(tx txcore.Transaction, txHash [32]byte) (result ter.Result, cause error) {
+func (e *Engine) preclaimWithCause(tx txcore.Transaction, txHash [32]byte, snapshot *sourceAccountSnapshot) (result ter.Result, cause error) {
 	e.resetStateErrors()
 	// Any panic reachable from adversarial ledger state — most commonly an
 	// IOUAmount / XRPLNumber arithmetic overflow while reading a crafted balance
@@ -59,7 +66,7 @@ func (e *Engine) preclaimWithCause(tx txcore.Transaction, txHash [32]byte) (resu
 	common := tx.GetCommon()
 
 	// Resolve and parse the source account; this is shared by all subsequent steps.
-	accountID, account, result, cause := e.preclaimLoadAccount(common)
+	accountID, account, result, cause := e.preclaimLoadAccount(common, snapshot)
 	if result != ter.TesSUCCESS {
 		return result, cause
 	}
@@ -140,7 +147,7 @@ func (e *Engine) preclaimWithCause(tx txcore.Transaction, txHash [32]byte) (resu
 	return ter.TesSUCCESS, cause
 }
 
-func (e *Engine) preclaimInnerWithCause(tx txcore.Transaction, txHash [32]byte) (result ter.Result, cause error) {
+func (e *Engine) preclaimInnerWithCause(tx txcore.Transaction, txHash [32]byte, snapshot *sourceAccountSnapshot) (result ter.Result, cause error) {
 	e.resetStateErrors()
 	defer func() {
 		if r := recover(); r != nil {
@@ -157,7 +164,7 @@ func (e *Engine) preclaimInnerWithCause(tx txcore.Transaction, txHash [32]byte) 
 	}()
 
 	common := tx.GetCommon()
-	accountID, account, result, cause := e.preclaimLoadAccount(common)
+	accountID, account, result, cause := e.preclaimLoadAccount(common, snapshot)
 	if result != ter.TesSUCCESS {
 		return result, cause
 	}
@@ -213,7 +220,7 @@ func (e *Engine) checkBatchInnerSequences(tx txcore.Transaction) (ter.Result, er
 			}
 			return ter.TefPAST_SEQ, nil
 		}
-		id, account, result, err := e.preclaimLoadAccount(common)
+		id, account, result, err := e.preclaimLoadAccount(common, nil)
 		if err != nil {
 			return ter.TefEXCEPTION, err
 		}
@@ -239,18 +246,29 @@ func (e *Engine) checkTicketProposal(transaction txcore.Transaction) ter.Result 
 
 // preclaimLoadAccount decodes the source account and reads + parses its SLE.
 // Returns the decoded accountID, the parsed AccountRoot, and a TER result.
-func (e *Engine) preclaimLoadAccount(common *txcore.Common) ([20]byte, *state.AccountRoot, ter.Result, error) {
+func (e *Engine) preclaimLoadAccount(common *txcore.Common, snapshot *sourceAccountSnapshot) ([20]byte, *state.AccountRoot, ter.Result, error) {
 	accountID, err := state.DecodeAccountID(common.Account)
 	if err != nil {
 		return [20]byte{}, nil, ter.TemBAD_SRC_ACCOUNT, nil
 	}
 
-	account, err := txcore.ReadAccountRoot(e.view, accountID)
+	accountData, err := e.view.Read(keylet.Account(accountID))
 	if err != nil {
 		return accountID, nil, ter.TefINTERNAL, err
 	}
-	if account == nil {
+	if accountData == nil {
 		return accountID, nil, ter.TerNO_ACCOUNT, nil
+	}
+
+	if snapshot != nil {
+		accountData = bytes.Clone(accountData)
+	}
+	account, err := state.ParseAccountRoot(accountData)
+	if err != nil {
+		return accountID, nil, ter.TefINTERNAL, err
+	}
+	if snapshot != nil {
+		*snapshot = sourceAccountSnapshot{accountID: accountID, data: accountData, account: account}
 	}
 	return accountID, account, ter.TesSUCCESS, nil
 }
@@ -505,7 +523,7 @@ func (e *Engine) CheckSignerAuthorization(transaction txcore.Transaction) ter.Re
 	if common.SigningPubKey == "" && len(common.Signers) == 0 {
 		return ter.TefBAD_AUTH
 	}
-	accountID, account, result, err := e.preclaimLoadAccount(common)
+	accountID, account, result, err := e.preclaimLoadAccount(common, nil)
 	if err != nil || result != ter.TesSUCCESS {
 		return result
 	}

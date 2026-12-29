@@ -30,6 +30,33 @@ func TestSigningPreservesLegacyMemoWrapper(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
+func TestBoundSigningFieldsMatchWirePayloads(t *testing.T) {
+	transaction := primarySignedTx(t)
+	common := transaction.GetCommon()
+	common.AddMemo("AB", "CD", "")
+	raw, err := tx.SerializeTransaction(transaction)
+	require.NoError(t, err)
+	require.NoError(t, tx.BindRawBytes(transaction, raw))
+	wire, err := binarycodec.DecodeBytesAllowOverCap(raw)
+	require.NoError(t, err)
+	fields, err := flattenForSigning(transaction)
+	require.NoError(t, err)
+	for _, signer := range []*string{nil, &common.Account} {
+		for _, role := range []binarycodec.SigningRole{binarycodec.TransactionRole, binarycodec.CounterpartyRole, binarycodec.SponsorRole} {
+			for _, cleanup := range []bool{false, true} {
+				want, err := binarycodec.EncodeDecodedSigningFields(wire, signer, role, cleanup)
+				require.NoError(t, err)
+				got, err := encodeSigningFields(transaction, fields, signer, role, cleanup)
+				require.NoError(t, err)
+				require.Equal(t, want, got)
+			}
+		}
+	}
+	common.Fee = "11"
+	_, err = flattenForSigning(transaction)
+	require.Error(t, err)
+}
+
 func TestRoleSigningHelpers(t *testing.T) {
 	for _, algorithm := range []string{"ed25519", "secp256k1"} {
 		t.Run(algorithm, func(t *testing.T) {

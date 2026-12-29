@@ -7,7 +7,7 @@ import (
 )
 
 func (e *Engine) verifySignatures(tx txcore.Transaction) ter.Result {
-	return e.verifySignaturesWithFlags(tx, e.config.ApplyFlags)
+	return e.verifySignaturesWithFlags(tx, e.config.ApplyFlags, nil)
 }
 
 func (e *Engine) preflightStructure(tx txcore.Transaction, common *txcore.Common) ter.Result {
@@ -15,7 +15,7 @@ func (e *Engine) preflightStructure(tx txcore.Transaction, common *txcore.Common
 }
 
 func (e *Engine) preclaimInner(tx txcore.Transaction, txHash [32]byte) ter.Result {
-	result, _ := e.preclaimInnerWithCause(tx, txHash)
+	result, _ := e.preclaimInnerWithCause(tx, txHash, nil)
 	return result
 }
 

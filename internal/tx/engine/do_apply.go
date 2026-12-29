@@ -67,7 +67,7 @@ func (st *applyState) sourceFeeCharged() uint64 {
 // re-derive from result: an invariant reset can turn any committed outcome into
 // tecINVARIANT_FAILED, which is applied even on a retry pass.
 // Reference: rippled Transactor.cpp - tec results claim fee but don't apply effects
-func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, baseFee uint64, metadata *txcore.Metadata, txHash [32]byte) (result ter.Result, chargedFee uint64, applied bool) {
+func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, baseFee uint64, metadata *txcore.Metadata, txHash [32]byte, snapshot *sourceAccountSnapshot) (result ter.Result, chargedFee uint64, applied bool) {
 	defer func() {
 		if e.stateError() != nil {
 			result = ter.TefEXCEPTION
@@ -85,7 +85,7 @@ func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, baseFee uin
 		return ter.TefINTERNAL, 0, false
 	}
 
-	account, err := state.ParseAccountRoot(accountData)
+	account, originalAccountData, err := accountRootForApply(accountData, accountID, snapshot)
 	if err != nil {
 		return ter.TefINTERNAL, 0, false
 	}
@@ -98,13 +98,6 @@ func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, baseFee uin
 	if payerResult != ter.TesSUCCESS {
 		return payerResult, 0, false
 	}
-
-	// Save original serialized account data for tec recovery.
-	// On tec results, we restore the account to its original state
-	// and only apply fee deduction + sequence increment.
-	// Reference: rippled Transactor.cpp — saves/restores entire SLE on tec.
-	originalAccountData := make([]byte, len(accountData))
-	copy(originalAccountData, accountData)
 
 	// Create ApplyStateTable for transaction-specific changes
 	table := applystate.NewApplyStateTableWithErrorRecorder(e.view, txHash, e.config.LedgerSequence, e.rules(), e.stateErrors.record)
@@ -240,6 +233,21 @@ func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, baseFee uin
 		return r, 0, false
 	}
 	return r, st.chargedFee, true
+}
+
+// Preclaim retains no references, so apply can take ownership after an identical second read.
+func accountRootForApply(accountData []byte, accountID [20]byte, snapshot *sourceAccountSnapshot) (*state.AccountRoot, []byte, error) {
+	if snapshot != nil && snapshot.account != nil &&
+		snapshot.accountID == accountID && bytes.Equal(accountData, snapshot.data) {
+		account := snapshot.account
+		snapshot.account = nil
+		return account, snapshot.data, nil
+	}
+	account, err := state.ParseAccountRoot(accountData)
+	if err != nil {
+		return nil, nil, err
+	}
+	return account, bytes.Clone(accountData), nil
 }
 
 // applyPreApplyAccountChanges charges the fee, consumes an account sequence,

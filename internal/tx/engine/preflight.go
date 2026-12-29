@@ -49,7 +49,13 @@ func (e *Engine) preflightWithFlags(tx txcore.Transaction, flags txcore.ApplyFla
 
 	// The cached verdict has no apply flags in its key. A flags-aware
 	// transactor can reuse it only under the default flags.
-	if !cacheable || !common.PreflightVerified(rules, currentTxID) {
+	var checkedID *[32]byte
+	if cacheable && common.PreflightVerified(rules, currentTxID) {
+		// No transactor hook ran between hashing the fields and checking the signature.
+		if boundID, bound := common.RawFieldsIdentity(); bound && boundID == currentTxID {
+			checkedID = &currentTxID
+		}
+	} else {
 		if result := e.preflightStructureWithFlags(tx, common, flags); result != ter.TesSUCCESS {
 			return result
 		}
@@ -68,7 +74,7 @@ func (e *Engine) preflightWithFlags(tx txcore.Transaction, flags txcore.ApplyFla
 	// is the final step of every tx's preflight(). A transaction that is both
 	// malformed and mis-signed therefore surfaces its type-specific tem* code,
 	// not the signature code.
-	if result := e.verifySignaturesWithFlags(tx, flags); result != ter.TesSUCCESS {
+	if result := e.verifySignaturesWithFlags(tx, flags, checkedID); result != ter.TesSUCCESS {
 		return result
 	}
 
@@ -448,7 +454,7 @@ func (e *Engine) preflightSequence(common *txcore.Common, hasParentBatch bool) t
 // verifySignaturesWithFlags performs cryptographic signature verification
 // (single or multi) when SkipSignatureVerification is false. Authorization
 // checks (master/regular key) live in preclaim.
-func (e *Engine) verifySignaturesWithFlags(tx txcore.Transaction, flags txcore.ApplyFlags) ter.Result {
+func (e *Engine) verifySignaturesWithFlags(tx txcore.Transaction, flags txcore.ApplyFlags, checkedID *[32]byte) ter.Result {
 	common := tx.GetCommon()
 	if e.config.SkipSignatureVerification || flags&txcore.TapDRY_RUN != 0 {
 		return ter.TesSUCCESS
@@ -458,9 +464,16 @@ func (e *Engine) verifySignaturesWithFlags(tx txcore.Transaction, flags txcore.A
 	}
 	rules := e.rules()
 	legacyRole := common.SignatureCacheLegacyRole(rules)
-	txID, matches, idErr := txcore.CurrentFieldsIdentity(tx)
-	if !matches {
-		return ter.TemINVALID
+	var txID [32]byte
+	var idErr error
+	if checkedID != nil {
+		txID = *checkedID
+	} else {
+		var matches bool
+		txID, matches, idErr = txcore.CurrentFieldsIdentity(tx)
+		if !matches {
+			return ter.TemINVALID
+		}
 	}
 	if idErr == nil && common.SignatureVerifiedWithRules(txID, rules) {
 		return ter.TesSUCCESS
