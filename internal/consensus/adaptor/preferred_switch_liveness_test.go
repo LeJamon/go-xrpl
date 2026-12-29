@@ -20,6 +20,15 @@ type pausedSwitchAdaptor struct {
 	*Adaptor
 	preparing chan struct{}
 	resume    chan struct{}
+	peersRead func()
+}
+
+func (a *pausedSwitchAdaptor) PeerReportedLedgers() []consensus.LedgerID {
+	reported := a.Adaptor.PeerReportedLedgers()
+	if a.peersRead != nil {
+		a.peersRead()
+	}
+	return reported
 }
 
 func (a *pausedSwitchAdaptor) PreparePreferredLedger(ctx context.Context, l consensus.Ledger) (consensus.PreferredLedgerPreparation, error) {
@@ -56,7 +65,7 @@ func newPausedSwitchFixture(t *testing.T) *pausedSwitchFixture {
 	svc := newTestService(t, nonStandaloneServiceConfig)
 	parent := storeClosedLedger(t, svc, svc.GetClosedLedger(), time.Now().Add(-time.Hour))
 	require.NoError(t, svc.SwitchToPreferredLedger(parent))
-	a := &pausedSwitchAdaptor{New(Config{LedgerService: svc}), make(chan struct{}, 1), make(chan struct{})}
+	a := &pausedSwitchAdaptor{New(Config{LedgerService: svc}), make(chan struct{}, 1), make(chan struct{}), nil}
 	a.SetOperatingMode(consensus.OpModeConnected)
 	cfg := rcl.DefaultConfig()
 	cfg.ManualTick = true
@@ -157,23 +166,29 @@ func TestCloseKeepsHeldTransactionsDuringPreferredSwitch(t *testing.T) {
 	}, progressTimeout, 5*time.Millisecond)
 }
 
-func TestClosedLedgerChangeDuringPreferredSwitch(t *testing.T) {
+func TestPeerStatusChangeDuringPreferredSwitch(t *testing.T) {
 	f := newPausedSwitchFixture(t)
-	parent := f.svc.GetClosedLedger()
-	_, child, _, _ := buildSuccessorAgainstParent(t, parent)
-	_, grandchild, _, _ := buildSuccessorAgainstParent(t, child)
-	network := storeClosedLedger(t, f.svc, child, time.Now())
-	closed := storeClosedLedger(t, f.svc, grandchild, time.Now())
-	require.NoError(t, f.svc.SwitchToPreferredLedger(closed))
+	_, child, _, _ := buildSuccessorAgainstParent(t, f.svc.GetClosedLedger())
+	first := storeClosedLedger(t, f.svc, child, time.Now().Add(-time.Minute))
+	second := storeClosedLedger(t, f.svc, child, time.Now().Add(-2*time.Minute))
 
-	f.startSwitch(t, network)
-	f.reportPeers(parent.Hash())
+	f.startSwitch(t, first)
+	f.adaptor.UpdatePeerLCL(1, second.Hash())
+	f.adaptor.UpdatePeerLCL(2, second.Hash())
+	reads := 0
+	f.adaptor.peersRead = func() {
+		if reads++; reads == 2 {
+			f.adaptor.UpdatePeerLCL(1, first.Hash())
+		}
+	}
 	f.tick(t)
+	require.Equal(t, consensus.ModeWrongLedger, f.engine.Mode())
 
+	f.adaptor.peersRead = nil
+	f.reportPeers(first.Hash())
 	f.resume()
 	require.Eventually(t, func() bool {
-		return f.engine.Mode() == consensus.ModeSwitchedLedger &&
-			f.engine.GetJSON(false)["ledger_seq"] == closed.Sequence()+1
+		f.engine.TimerEntry()
+		return f.engine.Mode() == consensus.ModeSwitchedLedger && f.svc.GetClosedLedger().Hash() == first.Hash()
 	}, progressTimeout, 5*time.Millisecond)
-	require.Equal(t, closed.Hash(), f.svc.GetClosedLedger().Hash())
 }
