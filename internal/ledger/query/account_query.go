@@ -287,31 +287,12 @@ func AccountOffers(ctx context.Context, targetLedger *ledger.Ledger, validated b
 		}
 
 		accountOffer := AccountOffer{
-			Flags: offer.Flags,
-			Seq:   offer.Sequence,
+			Flags:     offer.Flags,
+			Seq:       offer.Sequence,
+			TakerGets: amountToJSON(offer.TakerGets),
+			TakerPays: amountToJSON(offer.TakerPays),
+			Quality:   qualityFromBookDir(offer.BookDirectory),
 		}
-
-		if offer.TakerGets.IsNative() {
-			accountOffer.TakerGets = offer.TakerGets.Value()
-		} else {
-			accountOffer.TakerGets = map[string]string{
-				"currency": offer.TakerGets.Currency,
-				"issuer":   offer.TakerGets.Issuer,
-				"value":    offer.TakerGets.Value(),
-			}
-		}
-
-		if offer.TakerPays.IsNative() {
-			accountOffer.TakerPays = offer.TakerPays.Value()
-		} else {
-			accountOffer.TakerPays = map[string]string{
-				"currency": offer.TakerPays.Currency,
-				"issuer":   offer.TakerPays.Issuer,
-				"value":    offer.TakerPays.Value(),
-			}
-		}
-
-		accountOffer.Quality = qualityFromBookDir(offer.BookDirectory)
 
 		if offer.Expiration > 0 {
 			accountOffer.Expiration = offer.Expiration
