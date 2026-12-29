@@ -2045,8 +2045,9 @@ func TestTxMethodCTIDLookupUsesMetadataTransactionIndex(t *testing.T) {
 		}{hash: secondHash, data: secondData},
 	)
 
-	service := &ledgerMock{mockLedgerService: newMockLedgerService()}
+	service := newMockLedgerServiceTx()
 	configureCTIDMockPublishedRange(service.mockLedgerService, 1, 100)
+	service.transactions[fmt.Sprintf("%X", secondHash)] = &types.TransactionInfo{TxData: secondData, LedgerIndex: 100, Validated: true, TxIndex: 3}
 	service.getLedgerBySequenceFn = func(seq uint32) (types.LedgerReader, error) {
 		require.Equal(t, uint32(100), seq)
 		return reader, nil
@@ -2320,6 +2321,7 @@ func TestTxMethodCTIDCorruptedStoredData(t *testing.T) {
 	for _, storedData := range append(corruptedStoredTransactionData(t), txMetadataCorruptionData(t)...) {
 		t.Run(storedData.name, func(t *testing.T) {
 			ledger.txData = storedData.data
+			base.transactions[fmt.Sprintf("%X", ledger.txHash)] = &types.TransactionInfo{TxData: storedData.data, LedgerIndex: ledger.sequence, Validated: true}
 			for _, responseFormat := range []struct {
 				name   string
 				binary bool

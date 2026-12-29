@@ -101,13 +101,27 @@ func (m *TxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *
 	}
 
 	if hasCTID {
-		return m.lookupByCTID(ctx, ctidLedgerSeq, ctidTxIndex, binaryMode)
+		var found bool
+		txHash, found = txHashByCTID(ctx, ctidLedgerSeq, ctidTxIndex)
+		if !found {
+			return nil, rpcerrors.RpcErrorTxnNotFound("Transaction not found.")
+		}
+		// With explicit bounds, a resolved CTID replaces the search interval.
+		rangeMin, rangeMax = ctidLedgerSeq, uint32(ctidTxIndex)
 	}
 
 	var txInfo *types.TransactionInfo
 	var searched types.TxSearchResult
 	var err error
-	if hasLedgerRange {
+	if hasLedgerRange && rangeMin > rangeMax {
+		// A reversed CTID interval has no rows. Only an adjacent pair
+		// has a zero expected count in the unsigned range calculation.
+		txInfo, err = ctx.Services.Ledger().GetTransaction(txHash)
+		searched = types.TxSearchSome
+		if rangeMin == rangeMax+1 {
+			searched = types.TxSearchAll
+		}
+	} else if hasLedgerRange {
 		if ranged, ok := ctx.Services.Ledger().(types.RangedTransactionLookup); ok {
 			txInfo, searched, err = ranged.GetTransactionWithRange(ctx.Context, txHash, rangeMin, rangeMax)
 		} else {
@@ -138,7 +152,7 @@ func (m *TxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *
 		}
 	}
 
-	return m.buildResponse(ctx, storedTx, txInfo, strings.ToUpper(transaction), closeTimeSec, binaryMode), nil
+	return m.buildResponse(ctx, storedTx, txInfo, protocol.Hash256Hex(txHash), closeTimeSec, binaryMode), nil
 }
 
 func txNotFoundForSearch(hasRange bool, searched types.TxSearchResult) *rpcerrors.RpcError {
@@ -318,88 +332,29 @@ func (m *TxMethod) buildResponseV2(
 	return response
 }
 
-// lookupByCTID looks up a transaction using a CTID (Compact Transaction ID)
-func (m *TxMethod) lookupByCTID(ctx *types.RpcContext, ledgerSeq uint32, txIndex uint16, binary bool) (any, *rpcerrors.RpcError) {
-	// CTID resolution is limited to the complete validated range. The ledger
-	// service also resolves a matching sequence to cached history, but rippled's
-	// LedgerMaster::txnIdFromIndex only searches through the available frontier.
-	serverInfo := ctx.Services.Ledger().GetServerInfo()
-	if !serverInfo.HaveValidatedRange || serverInfo.ValidatedRangeMax < ledgerSeq {
-		return nil, rpcerrors.RpcErrorTxnNotFound("Transaction not found.")
+func txHashByCTID(ctx *types.RpcContext, ledgerSeq uint32, txIndex uint16) ([32]byte, bool) {
+	svc := ctx.Services.Ledger()
+	info := svc.GetServerInfo()
+	if !info.HaveValidatedRange || info.ValidatedRangeMax < ledgerSeq {
+		return [32]byte{}, false
 	}
-
-	ledger, err := ctx.Services.Ledger().GetLedgerBySequence(ledgerSeq)
+	ledger, err := svc.GetLedgerBySequence(ledgerSeq)
 	if err != nil || ledger == nil || !ledger.IsClosed() || !ledger.IsValidated() {
-		return nil, rpcerrors.RpcErrorTxnNotFound("Transaction not found.")
+		return [32]byte{}, false
 	}
 
 	// SHAMap iteration order differs from the metadata's transaction order.
-	var foundHash [32]byte
-	var foundData []byte
+	var hash [32]byte
 	var found bool
-
-	ledger.ForEachTransaction(func(txHash [32]byte, txData []byte) bool {
-		metadataIndex, ok := txcore.TransactionIndexFromTxWithMetaBlob(txData)
-		if ok && metadataIndex == uint32(txIndex) {
-			foundHash = txHash
-			foundData = make([]byte, len(txData))
-			copy(foundData, txData)
-			found = true
+	err = ledger.ForEachTransaction(func(txHash [32]byte, txData []byte) bool {
+		index, ok := txcore.TransactionIndexFromTxWithMetaBlob(txData)
+		if ok && index == uint32(txIndex) {
+			hash, found = txHash, true
 			return false
 		}
 		return true
 	})
-
-	if !found {
-		return nil, rpcerrors.RpcErrorTxnNotFound("Transaction not found.")
-	}
-
-	hashStr := protocol.Hash256Hex(foundHash)
-	validated := ledger.IsValidated()
-	closeTimeSec := ledger.CloseTime()
-	ledgerHashStr := protocol.Hash256Hex(ledger.Hash())
-
-	storedTx, decodeErr := decodeTxBlobForTx(foundData)
-	if decodeErr != nil {
-		return nil, rpcDBDeserializationError("tx: CTID transaction deserialization failed", decodeErr)
-	}
-
-	return m.ctidResponse(ctx, storedTx, hashStr, ledgerSeq, txIndex, closeTimeSec, validated, ledgerHashStr, binary), nil
-}
-
-func (m *TxMethod) ctidResponse(
-	ctx *types.RpcContext,
-	storedTx StoredTransaction,
-	hashStr string,
-	ledgerSeq uint32,
-	txIndex uint16,
-	closeTimeSec int64,
-	validated bool,
-	ledgerHashStr string,
-	binary bool,
-) map[string]any {
-	txInfo := &types.TransactionInfo{
-		LedgerIndex: ledgerSeq,
-		LedgerHash:  ledgerHashStr,
-		Validated:   validated,
-		TxIndex:     uint32(txIndex),
-	}
-
-	networkID := uint16(ctx.Services.Ledger().GetServerInfo().NetworkID)
-	response := m.buildResponse(ctx, storedTx, txInfo, hashStr, closeTimeSec, binary)
-
-	if ctx.ApiVersion > 1 {
-		if txJSON, ok := response["tx_json"].(map[string]any); ok {
-			// buildResponseV2 omits the ctid for ledger 0; the CTID lookup
-			// still reports it.
-			if ctid, ok := encodeCTID(ledgerSeq, uint32(txIndex), uint32(networkID)); ok {
-				txJSON["ctid"] = ctid
-			}
-		}
-		return response
-	}
-
-	return response
+	return hash, found && err == nil
 }
 
 func txResultCTID(meta map[string]any, txInfo *types.TransactionInfo, networkID uint32) (string, bool) {

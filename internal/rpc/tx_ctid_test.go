@@ -47,13 +47,20 @@ func newCTIDTestReader(t *testing.T, sequence uint32, closed, validated bool) *m
 func newCTIDTestContext(
 	t *testing.T,
 	first, published uint32,
-	reader types.LedgerReader,
-) (*types.RpcContext, *ledgerMock, *int) {
+	reader *mockLedgerReader,
+) (*types.RpcContext, *mockLedgerServiceTx, *int) {
 	t.Helper()
 
-	base := newMockLedgerService()
-	configureCTIDMockPublishedRange(base, first, published)
-	service := &ledgerMock{mockLedgerService: base}
+	service := newMockLedgerServiceTx()
+	configureCTIDMockPublishedRange(service.mockLedgerService, first, published)
+	if reader != nil {
+		for _, tx := range reader.transactions {
+			service.transactions[fmt.Sprintf("%X", tx.hash)] = &types.TransactionInfo{
+				TxData: tx.data, LedgerIndex: reader.Sequence(), LedgerHash: handlers.FormatLedgerHash(reader.Hash()),
+				CloseTime: reader.CloseTime(), Validated: reader.IsValidated(),
+			}
+		}
+	}
 	lookupCalls := 0
 	service.getLedgerBySequenceFn = func(sequence uint32) (types.LedgerReader, error) {
 		lookupCalls++
