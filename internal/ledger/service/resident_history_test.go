@@ -104,7 +104,7 @@ func TestEvictedHistoryMissRechecksSavedSequence(t *testing.T) {
 			var token uint64
 			wantHash := hash
 			read := false
-			hook := ledgerHeaderReadHook{Database: store, afterRead: func() {
+			hook := &ledgerHeaderReadHook{Database: store, afterRead: func() {
 				read = true
 				switch name {
 				case "cancel":
