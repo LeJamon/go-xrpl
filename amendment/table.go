@@ -126,20 +126,22 @@ func (t *Table) IsSupported(featureID [32]byte) bool {
 func (t *Table) Enable(featureID [32]byte) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if p := t.provisional; p != nil {
-		delete(p.enabled, featureID)
-		if !isSupported(featureID) {
-			p.unsupported = true
-			p.blocked = true
-		}
-	}
 	t.enableLocked(featureID)
 }
 
 func (t *Table) enableLocked(featureID [32]byte) {
+	unsupported := !isSupported(featureID)
+	if p := t.provisional; p != nil {
+		delete(p.enabled, featureID)
+		delete(p.entries, featureID)
+		if unsupported {
+			p.unsupported = true
+			p.blocked = true
+		}
+	}
 	delete(t.accepted, featureID)
 	t.enabled[featureID] = true
-	if !isSupported(featureID) {
+	if unsupported {
 		t.unsupportedEnabled = true
 		t.blocked = true
 	}
@@ -442,13 +444,24 @@ func (t *Table) SetProvisionalLedger(seq uint32, enabled map[[32]byte]bool, majo
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.provisional = &provisionalAmendments{
+	p := &provisionalAmendments{
 		enabled:     make(map[[32]byte]bool),
 		entries:     make(map[[32]byte]bool),
 		unsupported: t.unsupportedEnabled,
 		blocked:     t.blocked,
 	}
+	for id := range enabled {
+		if !t.enabled[id] {
+			p.enabled[id] = true
+		}
+	}
+	for id := range majorities {
+		if _, known := t.entries[id]; !known && !isSupported(id) {
+			p.entries[id] = true
+		}
+	}
 	t.validatedLedgerLocked(seq, enabled, majorities)
+	t.provisional = p
 }
 
 // ResolveProvisionalLedger keeps a rejected startup projection in place until
@@ -482,16 +495,13 @@ func (t *Table) DoValidatedLedger(seq uint32, enabled map[[32]byte]bool, majorit
 			delete(t.entries, id)
 		}
 		t.unsupportedEnabled, t.blocked = p.unsupported, p.blocked
+		t.provisional = nil
 	}
-	t.provisional = nil
 	t.validatedLedgerLocked(seq, enabled, majorities)
 }
 
 func (t *Table) validatedLedgerLocked(seq uint32, enabled map[[32]byte]bool, majorities map[[32]byte]uint32) {
 	for id := range enabled {
-		if t.provisional != nil && !t.enabled[id] {
-			t.provisional.enabled[id] = true
-		}
 		t.enableLocked(id)
 	}
 	t.lastUpdateSeq = seq
@@ -502,10 +512,10 @@ func (t *Table) validatedLedgerLocked(seq uint32, enabled map[[32]byte]bool, maj
 		if isSupported(hash) {
 			continue
 		}
+		if p := t.provisional; p != nil {
+			delete(p.entries, hash)
+		}
 		if _, known := t.entries[hash]; !known {
-			if t.provisional != nil {
-				t.provisional.entries[hash] = true
-			}
 			t.entries[hash] = ""
 		}
 		if t.enabled[hash] || t.accepted[hash] {

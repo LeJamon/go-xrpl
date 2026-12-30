@@ -640,6 +640,14 @@ func (s *Service) SetOnValidatedLedger(handler func(seq uint32, hash, parentHash
 	s.onValidatedLedger = handler
 }
 
+// SetOnAmendmentBlocked reports an unsupported local activation (true) or
+// a newly detected block from a validated ledger (false) after publication.
+func (s *Service) SetOnAmendmentBlocked(handler func(activation bool)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onAmendmentBlocked = handler
+}
+
 type validatedLedgerNotification struct {
 	handler    func(seq uint32, hash, parentHash [32]byte)
 	seq        uint32
@@ -675,10 +683,17 @@ type transactionResultSource interface {
 	ForEachTransactionContext(context.Context, func(txHash [32]byte, txData []byte) bool) error
 }
 
-func (s *Service) recordFeatureActivations(staged *stagedTransactionResults) {
-	if s.amendmentTable != nil && staged != nil && len(staged.activations) != 0 {
-		s.amendmentTable.RecordFeatureActivations(staged.activations)
+func (s *Service) recordFeatureActivations(staged *stagedTransactionResults) func(bool) {
+	if s.amendmentTable == nil || staged == nil || len(staged.activations) == 0 {
+		return nil
 	}
+	s.amendmentTable.RecordFeatureActivations(staged.activations)
+	for _, id := range staged.activations {
+		if !s.amendmentTable.IsSupported(id) {
+			return s.onAmendmentBlocked
+		}
+	}
+	return nil
 }
 
 type stagedTransactionResults struct {

@@ -15,6 +15,8 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/config"
 	"github.com/LeJamon/go-xrpl/drops"
+	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/consensus/adaptor"
 	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
@@ -82,6 +84,13 @@ func TestFeatureVoteBeforeActivationQuorum(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, svc.Start())
 	t.Cleanup(svc.Stop)
+	a := adaptor.New(adaptor.Config{LedgerService: svc, Table: table})
+	a.SetOperatingMode(consensus.OpModeFull)
+	var modes []consensus.OperatingMode
+	a.SetOnOperatingModeChange(func(mode consensus.OperatingMode) {
+		require.EqualValues(t, 513, svc.GetClosedLedgerIndex())
+		modes = append(modes, mode)
+	})
 	g, err := genesis.Create(cfg)
 	require.NoError(t, err)
 	tip, err := ledger.FromGenesis(g.Header, g.StateMap, g.TxMap, drops.DefaultFees())
@@ -115,6 +124,8 @@ func TestFeatureVoteBeforeActivationQuorum(t *testing.T) {
 					func(*ledger.Ledger) (func(), error) { return nil, service.ErrConsensusPublicationStale })
 				require.ErrorIs(t, err, service.ErrConsensusPublicationStale)
 				require.False(t, svc.IsAmendmentBlocked())
+				require.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
+				require.Empty(t, modes)
 				require.False(t, table.IsEnabled(id))
 				require.False(t, table.IsEnabled(unknown))
 				require.False(t, table.FeatureSnapshot().IsEnabled(id))
@@ -144,6 +155,8 @@ func TestFeatureVoteBeforeActivationQuorum(t *testing.T) {
 	require.EqualValues(t, 513, tip.Sequence())
 	require.True(t, table.NeedValidatedLedger(513))
 	require.True(t, svc.IsAmendmentBlocked())
+	require.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
+	require.Equal(t, []consensus.OperatingMode{consensus.OpModeConnected}, modes)
 	require.True(t, table.HasUnsupportedEnabled())
 	require.True(t, table.FeatureSnapshot().IsEnabled(id))
 	require.True(t, table.FeatureSnapshot().IsEnabled(unknown))
@@ -159,6 +172,7 @@ func TestFeatureVoteBeforeActivationQuorum(t *testing.T) {
 	for _, validated := range []bool{false, true} {
 		if validated {
 			svc.SetValidatedLedgerAt(513, tip.Hash(), tip.CloseTime())
+			require.Equal(t, []consensus.OperatingMode{consensus.OpModeConnected}, modes)
 			require.EqualValues(t, 513, svc.GetValidatedLedgerIndex())
 			require.True(t, table.IsEnabled(id))
 			require.True(t, table.IsEnabled(unknown))

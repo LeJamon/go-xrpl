@@ -289,6 +289,10 @@ type Service struct {
 	amendmentTable *amendment.Table
 	voteWriteGate  chan struct{}
 
+	// Guarded by mu. The startup hash may still need proof after quorum
+	// advances the validated tip beyond the available skip list.
+	amendmentAnchor *amendmentAnchor
+
 	// Current open ledger (accepting transactions)
 	openLedger *ledger.Ledger
 
@@ -326,7 +330,8 @@ type Service struct {
 	validationCandidateOrder []uint32
 
 	// Invoked after the validated tip advances and after mu is released.
-	onValidatedLedger func(seq uint32, hash, parentHash [32]byte)
+	onValidatedLedger  func(seq uint32, hash, parentHash [32]byte)
+	onAmendmentBlocked func(activation bool)
 
 	networkLedgerState networkLedgerState
 
@@ -665,8 +670,15 @@ func New(cfg Config) (*Service, error) {
 	return s, nil
 }
 
+type amendmentAnchor struct {
+	seq             uint32
+	hash            [32]byte
+	haveQuorumState bool
+}
+
 type amendmentUpdate struct {
 	seq        uint32
+	hash       [32]byte
 	enabled    map[[32]byte]bool
 	majorities map[[32]byte]uint32
 }
@@ -705,16 +717,24 @@ func (s *Service) readAmendments(ctx context.Context, l *ledger.Ledger, force bo
 			majorities[m.Amendment] = m.CloseTime
 		}
 	}
-	return &amendmentUpdate{seq: seq, enabled: enabled, majorities: majorities}
+	return &amendmentUpdate{seq: seq, hash: l.Hash(), enabled: enabled, majorities: majorities}
 }
 
 func (s *Service) applyAmendments(update *amendmentUpdate, provisional bool) {
-	if update == nil || !s.amendmentTable.NeedValidatedLedger(update.seq) {
+	if update == nil {
+		return
+	}
+	anchor := s.amendmentAnchor
+	if (anchor == nil || anchor.haveQuorumState) && !s.amendmentTable.NeedValidatedLedger(update.seq) {
 		return
 	}
 	if provisional {
+		s.amendmentAnchor = &amendmentAnchor{seq: update.seq, hash: update.hash}
 		s.amendmentTable.SetProvisionalLedger(update.seq, update.enabled, update.majorities)
 	} else {
+		if anchor != nil {
+			anchor.haveQuorumState = true
+		}
 		s.amendmentTable.DoValidatedLedger(update.seq, update.enabled, update.majorities)
 	}
 	if s.amendmentTable.IsBlocked() {

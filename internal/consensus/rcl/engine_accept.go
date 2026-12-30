@@ -442,9 +442,9 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	e.consensusCount++
 	// Phase is already PhaseAccepted (set before the off-lock apply).
 
-	// Auto-advance only in Full mode; otherwise the router re-adopts until
-	// caught up and checkAndStartRound takes over.
-	if e.adaptor.GetOperatingMode() == consensus.OpModeFull {
+	// Activation demotes the operating mode during the build. Enter the
+	// successor now so it cannot inherit the activating round's eligibility.
+	if e.adaptor.GetOperatingMode() == consensus.OpModeFull || e.adaptor.IsAmendmentBlocked() {
 		// Preferred-LCL jump: retarget prev to a different preferred LCL we
 		// hold locally to skip a handleWrongLedger detour; acquire via
 		// handleWrongLedger when not cached.

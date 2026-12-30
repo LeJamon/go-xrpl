@@ -68,6 +68,43 @@ func TestProvisionalParentAfterUnsupportedActivation(t *testing.T) {
 	}
 }
 
+func TestProvisionalRollbackKeepsIndependentUpdates(t *testing.T) {
+	table := NewTable()
+	shared, startupOnly, accepted := [32]byte{1}, [32]byte{2}, [32]byte{3}
+	table.SetProvisionalLedger(257,
+		map[[32]byte]bool{unknownAmendment: true, FeatureDID: true},
+		map[[32]byte]uint32{shared: 123, startupOnly: 234, accepted: 345},
+	)
+	table.DoValidatedLedger(514,
+		map[[32]byte]bool{unknownAmendment: true, FeatureAMM: true},
+		map[[32]byte]uint32{shared: 123},
+	)
+	if !table.IsEnabled(FeatureDID) {
+		t.Fatal("rolled back the startup ledger without ancestry proof")
+	}
+	withActivation := table.Clone()
+	withActivation.RecordFeatureActivations([][32]byte{accepted})
+	for _, current := range []*Table{table, withActivation} {
+		current.ResolveProvisionalLedger(true)
+		current.DoValidatedLedger(515, nil, nil)
+		if current.IsEnabled(FeatureDID) || !current.IsEnabled(FeatureAMM) || !current.IsEnabled(unknownAmendment) {
+			t.Fatal("rollback must retain independently validated activations")
+		}
+		if !current.HasUnsupportedEnabled() || !current.IsBlocked() {
+			t.Fatal("rollback cleared the independently confirmed block")
+		}
+		if _, ok := current.EntryName(shared); !ok {
+			t.Fatal("lost the independently validated majority entry")
+		}
+		if _, ok := current.EntryName(startupOnly); ok {
+			t.Fatal("retained a rejected majority entry")
+		}
+	}
+	if _, ok := withActivation.EntryName(accepted); !ok || !withActivation.FeatureSnapshot().IsEnabled(accepted) {
+		t.Fatal("lost an activation published while ancestry was unresolved")
+	}
+}
+
 func TestProvisionalReplacementKeepsPublishedActivations(t *testing.T) {
 	table := NewTable()
 	activated := [32]byte{0xac}

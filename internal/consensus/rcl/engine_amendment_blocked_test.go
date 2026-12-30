@@ -80,6 +80,7 @@ func TestValidationWhenBuildActivatesUnsupportedAmendment(t *testing.T) {
 	a.buildLedgerHook = func() {
 		a.mu.Lock()
 		a.amendmentBlocked = true
+		a.opMode = consensus.OpModeConnected
 		a.mu.Unlock()
 	}
 	e := NewEngine(a, DefaultConfig())
@@ -92,6 +93,9 @@ func TestValidationWhenBuildActivatesUnsupportedAmendment(t *testing.T) {
 	e.mu.Unlock()
 	if len(a.validationsBroadcast) != 1 || !a.validationsBroadcast[0].Full || a.validationsBroadcast[0].LedgerSeq != 101 {
 		t.Fatal("activation changed validation eligibility for its own round")
+	}
+	if e.IsValidating() || e.Mode() != consensus.ModeObserving || e.Phase() != consensus.PhaseOpen {
+		t.Fatal("blocked node did not enter the next round as an observer")
 	}
 	if err := e.StartRound(consensus.RoundID{Seq: 102, ParentHash: a.lastLCL.ID()}, true); err != nil {
 		t.Fatal(err)
