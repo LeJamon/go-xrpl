@@ -220,7 +220,7 @@ func localChecksMemosFromMap(memos any) string {
 			return "A memo array may contain only Memo objects."
 		}
 		for name := range memo {
-			if name != "MemoType" && name != "MemoData" && name != "MemoFormat" {
+			if !isMemoField(name) {
 				return "A memo may contain only MemoType, MemoData or MemoFormat fields."
 			}
 		}
@@ -316,6 +316,9 @@ func hasUnsupportedMPTField(txType Type, fields map[string]any) bool {
 func LocalChecksFailureReason(common *Common) string {
 	if len(common.Memos) == 0 {
 		return ""
+	}
+	if saved, ok := common.legacyArrayFields["Memos"]; ok && saved.matches(flattenMemos(common.Memos)) {
+		return localChecksMemosFromMap(saved.wire)
 	}
 
 	serializedLen, err := serializedMemosLength(common.Memos)
