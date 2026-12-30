@@ -341,7 +341,7 @@ func (t *Tracker) sweepIfDueLocked(now time.Time) {
 // Info returns the fetch_info snapshot keyed by ledger sequence (decimal, when
 // seq > 1) or hash, mirroring rippled InboundLedgers::getInfo. In-flight entries
 // report have_header/have_state/have_transactions/peers and the latest cached
-// needed_*_hashes after an outstanding tree has been scanned; completed entries
+// needed_*_hashes for each outstanding tree. Completed entries
 // report complete:true until their retention window elapses; recent failures
 // report failed:true after the richer terminal snapshot expires.
 // Terminal lifecycle belongs to the acquisition owner; Info only reads each
@@ -383,11 +383,8 @@ func acquisitionKey(seq uint32, hash [32]byte) string {
 	return protocol.Hash256Hex(hash)
 }
 
-// AcquisitionJSON mirrors rippled's InboundLedger::getJson
-// (InboundLedger.cpp:1302-1349): hash and timeouts always; complete/failed/peers
-// gated by state; and, once the header is in hand, have_state/have_transactions
-// plus the needed_*_hashes arrays for outstanding trees whose frontier has been
-// scanned at least once.
+// AcquisitionJSON includes an array for each incomplete tree once the
+// header is known, even if no missing hashes are currently available.
 func AcquisitionJSON(snap Snapshot) map[string]any {
 	entry := map[string]any{
 		"hash":                           protocol.Hash256Hex(snap.Hash),
@@ -438,10 +435,10 @@ func AcquisitionJSON(snap Snapshot) map[string]any {
 	if snap.HaveHeader {
 		entry["have_state"] = snap.HaveState
 		entry["have_transactions"] = snap.HaveTransactions
-		if !snap.HaveState && snap.NeededState != nil {
+		if !snap.HaveState {
 			entry["needed_state_hashes"] = hashList(snap.NeededState)
 		}
-		if !snap.HaveTransactions && snap.NeededTx != nil {
+		if !snap.HaveTransactions {
 			entry["needed_transaction_hashes"] = hashList(snap.NeededTx)
 		}
 	}
@@ -465,6 +462,7 @@ func cursorMemoryJSON(stats shamap.BackedWalkStats) map[string]any {
 }
 
 func hashList(hs [][32]byte) []any {
+	hs = hs[:min(len(hs), missingNodeBatch)]
 	out := make([]any, 0, len(hs))
 	for _, h := range hs {
 		out = append(out, protocol.Hash256Hex(h))
