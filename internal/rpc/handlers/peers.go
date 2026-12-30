@@ -3,6 +3,8 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -31,6 +33,22 @@ func (m *PeersMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any
 	}
 	if cluster == nil {
 		cluster = map[string]any{}
+	}
+	if ctx.ApiVersion == types.ApiVersion1 {
+		peers = slices.Clone(peers)
+		for i, peer := range peers {
+			var sanity string
+			switch peer["track"] {
+			case "diverged":
+				sanity = "insane"
+			case "unknown":
+				sanity = "unknown"
+			default:
+				continue
+			}
+			peers[i] = maps.Clone(peer)
+			peers[i]["sanity"] = sanity
+		}
 	}
 	return map[string]any{
 		"peers":   peers,
