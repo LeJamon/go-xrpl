@@ -29,8 +29,12 @@ func TestProvisionalAmendmentReplacement(t *testing.T) {
 	}
 
 	table.ResolveProvisionalLedger(true)
-	if table.IsBlocked() || table.HasUnsupportedEnabled() || !table.NeedValidatedLedger(257) {
-		t.Fatal("the rejected ledger still blocks validation or resync")
+	if !table.IsBlocked() || !table.HasUnsupportedEnabled() || !table.NeedValidatedLedger(257) {
+		t.Fatal("the startup block must remain until the replacement is available")
+	}
+	table.DoValidatedLedger(257, map[[32]byte]bool{FeatureAMM: true}, nil)
+	if table.IsBlocked() || table.HasUnsupportedEnabled() || table.NeedValidatedLedger(257) || !table.IsEnabled(FeatureAMM) {
+		t.Fatal("the rejected ledger still blocks validation or the replacement was not installed")
 	}
 	if _, ok := table.FirstUnsupportedExpected(); ok {
 		t.Fatal("retained the rejected ledger's majority projection")
@@ -55,6 +59,10 @@ func TestProvisionalReplacementKeepsPublishedActivations(t *testing.T) {
 	)
 	table.RecordFeatureActivations([][32]byte{unknownAmendment, activated})
 	table.ResolveProvisionalLedger(true)
+	table.DoValidatedLedger(257, nil, nil)
+	if !table.HasUnsupportedEnabled() || !table.IsBlocked() {
+		t.Fatal("the replacement cleared a published unsupported activation before child quorum")
+	}
 	for _, id := range [][32]byte{unknownAmendment, activated} {
 		if table.IsEnabled(id) || !table.FeatureSnapshot().IsEnabled(id) {
 			t.Fatalf("lost published activation %x with the provisional ledger", id)

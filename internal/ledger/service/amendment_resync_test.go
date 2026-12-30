@@ -3,8 +3,11 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/skiplist"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/shamap"
@@ -51,15 +54,90 @@ func TestService_TableResync(t *testing.T) {
 	require.False(t, svc.IsAmendmentBlocked(), "all genesis amendments are supported")
 }
 
-func TestAmendmentResyncRetriesWithinWindow(t *testing.T) {
-	id := [32]byte{0xab}
-	data, err := pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{
-		Amendments: [][32]byte{amendment.FeatureDID},
-		Majorities: []pseudo.MajorityEntry{{Amendment: id, CloseTime: 123}},
-	})
+func amendmentState(t *testing.T, sle *pseudo.AmendmentsSLE) *shamap.SHAMap {
+	t.Helper()
+	data, err := pseudo.SerializeAmendmentsSLE(sle)
 	require.NoError(t, err)
 	state := shamap.New(shamap.TypeState)
 	require.NoError(t, state.Put(keylet.Amendments().Key, data))
+	return state
+}
+
+func provisionalAmendmentService(t *testing.T, startup *ledger.Ledger, candidates ...*ledger.Ledger) *Service {
+	t.Helper()
+	cfg := DefaultConfig()
+	cfg.Standalone = false
+	cfg.Table = amendment.NewTable()
+	svc, err := New(cfg)
+	require.NoError(t, err)
+	require.NoError(t, svc.Start())
+	t.Cleanup(svc.Stop)
+	require.NoError(t, startup.SetValidated())
+	svc.applyAmendments(svc.readAmendments(t.Context(), startup, false), true)
+	svc.mu.Lock()
+	svc.historyComponent.mu.Lock()
+	svc.networkLedgerState = networkLedgerFastLoadProvisional
+	svc.validatedLedger = startup
+	svc.putHistoryLocked(startup)
+	for _, l := range candidates {
+		svc.closedLedger = l
+		svc.putHistoryLocked(l)
+	}
+	svc.historyComponent.mu.Unlock()
+	svc.mu.Unlock()
+	return svc
+}
+
+func TestFastLoadAmendmentAncestry(t *testing.T) {
+	unknown := [32]byte{0xab}
+	for _, tc := range []struct {
+		name      string
+		seq       uint32
+		ancestor  byte
+		keepEntry bool
+	}{
+		{"child", 513, 1, true},
+		{"skipped child", 514, 1, true},
+		{"different ancestor", 514, 2, false},
+		{"empty ancestor hash", 514, 0, true},
+		{"unavailable ancestry", 515, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initial := amendmentState(t, &pseudo.AmendmentsSLE{
+				Majorities: []pseudo.MajorityEntry{{Amendment: unknown, CloseTime: 123}},
+			})
+			startup := replayAdmissionLedger(t, 512, [32]byte{1}, [32]byte{}, initial, shamap.New(shamap.TypeTransaction))
+			state := amendmentState(t, &pseudo.AmendmentsSLE{Amendments: [][32]byte{amendment.FeatureAMM}})
+			parent := startup.Hash()
+			if tc.seq > 513 {
+				parent = [32]byte{3}
+				if tc.seq == 514 {
+					hashes := make([][32]byte, 256)
+					hashes[254], hashes[255] = [32]byte{tc.ancestor}, parent
+					require.NoError(t, skiplist.Write(state, keylet.LedgerHashes().Key, nil, hashes, 513))
+				}
+			}
+			tip := replayAdmissionLedger(t, tc.seq, [32]byte{4}, parent, state, shamap.New(shamap.TypeTransaction))
+			svc := provisionalAmendmentService(t, startup, tip)
+			_, projected := svc.Table().FirstUnsupportedExpected()
+			require.True(t, projected)
+			svc.SetValidatedLedger(tc.seq, tip.Hash())
+			require.Same(t, tip, svc.GetValidatedLedger())
+			require.True(t, svc.Table().IsEnabled(amendment.FeatureAMM))
+			_, projected = svc.Table().FirstUnsupportedExpected()
+			require.False(t, projected)
+			_, retained := svc.Table().EntryName(unknown)
+			require.Equal(t, tc.keepEntry, retained)
+		})
+	}
+}
+
+func TestAmendmentResyncRetriesWithinWindow(t *testing.T) {
+	id := [32]byte{0xab}
+	state := amendmentState(t, &pseudo.AmendmentsSLE{
+		Amendments: [][32]byte{amendment.FeatureDID},
+		Majorities: []pseudo.MajorityEntry{{Amendment: id, CloseTime: 123}},
+	})
 	store := backend.NewMemory()
 	require.NoError(t, state.StoreDirty(func(entries []shamap.FlushEntry) error {
 		return store.StoreBatch(t.Context(), entries)
@@ -70,7 +148,7 @@ func TestAmendmentResyncRetriesWithinWindow(t *testing.T) {
 	release := first.PrepareCleanResidencyRelease(missing)
 	require.NotNil(t, release)
 	release()
-	_, err = first.Read(keylet.Amendments())
+	_, err := first.Read(keylet.Amendments())
 	require.Error(t, err)
 
 	tbl := amendment.NewTable()
@@ -86,6 +164,80 @@ func TestAmendmentResyncRetriesWithinWindow(t *testing.T) {
 	require.True(t, tbl.IsEnabled(amendment.FeatureDID))
 	_, retained := tbl.EntryName(id)
 	require.True(t, retained)
+
+	initial := amendmentState(t, &pseudo.AmendmentsSLE{Amendments: [][32]byte{id}})
+	startup := replayAdmissionLedger(t, 257, [32]byte{3}, [32]byte{}, initial, shamap.New(shamap.TypeTransaction))
+	svc = provisionalAmendmentService(t, startup, first, next)
+	svc.SetValidatedLedger(first.Sequence(), first.Hash())
+	require.Same(t, first, svc.GetValidatedLedger())
+	require.True(t, svc.IsAmendmentBlocked())
+	require.True(t, svc.Table().IsEnabled(id))
+	require.True(t, svc.Table().NeedValidatedLedger(258))
+	svc.SetValidatedLedger(next.Sequence(), next.Hash())
+	require.Same(t, next, svc.GetValidatedLedger())
+	require.False(t, svc.IsAmendmentBlocked())
+	require.False(t, svc.Table().IsEnabled(id))
+	require.True(t, svc.Table().IsEnabled(amendment.FeatureDID))
+	require.False(t, svc.Table().NeedValidatedLedger(258))
+}
+
+func TestDelayedAmendmentReadCannotOverwriteNewerValidation(t *testing.T) {
+	id := [32]byte{0xbc}
+	initial := amendmentState(t, &pseudo.AmendmentsSLE{Amendments: [][32]byte{id}})
+	startup := replayAdmissionLedger(t, 512, [32]byte{1}, [32]byte{}, initial, shamap.New(shamap.TypeTransaction))
+	state := amendmentState(t, &pseudo.AmendmentsSLE{
+		Majorities: []pseudo.MajorityEntry{{Amendment: id, CloseTime: 123}},
+	})
+	family := &acceptanceBlockingFamily{
+		Family: backend.NewMemory(), entered: make(chan struct{}), release: make(chan struct{}),
+	}
+	require.NoError(t, state.StoreDirty(func(entries []shamap.FlushEntry) error {
+		return family.StoreBatch(t.Context(), entries)
+	}))
+	replacement := replayAdmissionLedger(t, 512, [32]byte{2}, [32]byte{}, state, shamap.New(shamap.TypeTransaction))
+	replacement.SetStateMapFamily(family)
+	release := replacement.PrepareCleanResidencyRelease(family)
+	require.NotNil(t, release)
+	release()
+	childState := amendmentState(t, &pseudo.AmendmentsSLE{Amendments: [][32]byte{amendment.FeatureAMM}})
+	child := replayAdmissionLedger(t, 513, [32]byte{3}, replacement.Hash(), childState, shamap.New(shamap.TypeTransaction))
+	svc := provisionalAmendmentService(t, startup, replacement, child)
+	defer family.unblock()
+	family.armed.Store(true)
+	validate := func(l *ledger.Ledger) <-chan struct{} {
+		done := make(chan struct{})
+		go func() {
+			svc.SetValidatedLedger(l.Sequence(), l.Hash())
+			close(done)
+		}()
+		return done
+	}
+	older := validate(replacement)
+	select {
+	case <-family.entered:
+	case <-time.After(progressTimeout):
+		t.Fatal("replacement did not reach the amendment read")
+	}
+	require.True(t, svc.IsAmendmentBlocked())
+	require.True(t, svc.Table().IsEnabled(id))
+	select {
+	case <-validate(child):
+	case <-time.After(progressTimeout):
+		t.Fatal("the stalled amendment read blocked the child validation")
+	}
+	family.unblock()
+	select {
+	case <-older:
+	case <-time.After(progressTimeout):
+		t.Fatal("the older validation did not finish")
+	}
+	require.Same(t, child, svc.GetValidatedLedger())
+	require.False(t, svc.IsAmendmentBlocked())
+	require.True(t, svc.Table().IsEnabled(amendment.FeatureAMM))
+	_, projected := svc.Table().FirstUnsupportedExpected()
+	require.False(t, projected)
+	_, retained := svc.Table().EntryName(id)
+	require.False(t, retained)
 }
 
 // TestService_SetAmendmentVote verifies operator veto/upvote mutate the table.

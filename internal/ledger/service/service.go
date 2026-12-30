@@ -665,35 +665,38 @@ func New(cfg Config) (*Service, error) {
 	return s, nil
 }
 
-// syncTable folds a newly-validated ledger into the live amendment
-// table (enabled set + majority projection + block detection). Gated to
-// flag-ledger windows by NeedValidatedLedger; no-op when no table is configured.
-func (s *Service) syncTable(l *ledger.Ledger) {
-	s.syncAmendments(l, false)
+type amendmentUpdate struct {
+	seq        uint32
+	enabled    map[[32]byte]bool
+	majorities map[[32]byte]uint32
 }
 
-func (s *Service) syncAmendments(l *ledger.Ledger, provisional bool) {
+func (s *Service) syncTable(l *ledger.Ledger) {
+	s.applyAmendments(s.readAmendments(context.Background(), l, false), false)
+}
+
+func (s *Service) readAmendments(ctx context.Context, l *ledger.Ledger, force bool) *amendmentUpdate {
 	if s.amendmentTable == nil || l == nil {
-		return
+		return nil
 	}
 	seq := l.Sequence()
-	if !s.amendmentTable.NeedValidatedLedger(seq) {
-		return
+	if !force && !s.amendmentTable.NeedValidatedLedger(seq) {
+		return nil
 	}
 
 	enabled := map[[32]byte]bool{}
 	majorities := map[[32]byte]uint32{}
-	data, err := l.Read(keylet.Amendments())
+	data, err := l.ReadContext(ctx, keylet.Amendments())
 	if err != nil {
 		s.logger.Warn("amendment-table resync: failed to read Amendments SLE", "seq", seq, "err", err)
-		return
+		return nil
 	}
 	if data != nil {
 		sle, perr := pseudo.ParseAmendmentsSLE(data)
 		if perr != nil {
 			s.logger.Warn("amendment-table resync: failed to parse Amendments SLE",
 				"seq", seq, "err", perr)
-			return
+			return nil
 		}
 		for _, id := range sle.Amendments {
 			enabled[id] = true
@@ -702,15 +705,21 @@ func (s *Service) syncAmendments(l *ledger.Ledger, provisional bool) {
 			majorities[m.Amendment] = m.CloseTime
 		}
 	}
+	return &amendmentUpdate{seq: seq, enabled: enabled, majorities: majorities}
+}
 
+func (s *Service) applyAmendments(update *amendmentUpdate, provisional bool) {
+	if update == nil || !s.amendmentTable.NeedValidatedLedger(update.seq) {
+		return
+	}
 	if provisional {
-		s.amendmentTable.SetProvisionalLedger(seq, enabled, majorities)
+		s.amendmentTable.SetProvisionalLedger(update.seq, update.enabled, update.majorities)
 	} else {
-		s.amendmentTable.DoValidatedLedger(seq, enabled, majorities)
+		s.amendmentTable.DoValidatedLedger(update.seq, update.enabled, update.majorities)
 	}
 	if s.amendmentTable.IsBlocked() {
 		s.logger.Error("amendment blocked: an unsupported amendment has activated; "+
-			"node can no longer validate new ledgers", "seq", seq)
+			"node can no longer validate new ledgers", "seq", update.seq)
 	}
 }
 
@@ -901,7 +910,8 @@ func (s *Service) Start() (err error) {
 		if err := s.installLoadedStartupLocked(selection.ledger, genesisLedger); err != nil {
 			return err
 		}
-		s.syncAmendments(selection.ledger, selection.networkState == networkLedgerFastLoadProvisional)
+		update := s.readAmendments(context.Background(), selection.ledger, false)
+		s.applyAmendments(update, selection.networkState == networkLedgerFastLoadProvisional)
 	} else {
 		s.closedLedger = selection.ledger
 		s.putHistoryLocked(selection.ledger)

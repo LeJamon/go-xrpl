@@ -70,6 +70,7 @@ type provisionalAmendments struct {
 	entries     map[[32]byte]bool
 	unsupported bool
 	blocked     bool
+	replaced    bool
 }
 
 // LastVote captures the per-amendment tallies from the most recent amendment
@@ -238,8 +239,10 @@ func (t *Table) RecordFeatureActivations(ids [][32]byte) {
 	for _, id := range ids {
 		t.accepted[id] = true
 		if !isSupported(id) {
-			if t.provisional != nil {
-				delete(t.provisional.entries, id)
+			if p := t.provisional; p != nil {
+				delete(p.entries, id)
+				p.unsupported = true
+				p.blocked = true
 			}
 			if _, named := t.entries[id]; !named {
 				t.entries[id] = ""
@@ -417,9 +420,8 @@ func (t *Table) LastVote() *LastVote {
 }
 
 // NeedValidatedLedger reports whether DoValidatedLedger should run for the
-// ledger at seq. Amendment state can only change at flag ledgers (every 256),
-// so it returns true only when seq and the last folded-in ledger fall in
-// different 256-ledger windows. Mirrors AmendmentTableImpl::needValidatedLedger.
+// ledger at seq. A rejected startup ledger also needs a fresh projection
+// when the replacement falls in the same 256-ledger window.
 //
 // The (seq-1) underflow at the initial lastUpdateSeq==0 is intentional and
 // matches rippled bit-for-bit: (0-1)/256 wraps to a sentinel window so the first
@@ -427,7 +429,8 @@ func (t *Table) LastVote() *LastVote {
 func (t *Table) NeedValidatedLedger(seq uint32) bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return ((seq - 1) / 256) != ((t.lastUpdateSeq - 1) / 256)
+	return (t.provisional != nil && t.provisional.replaced) ||
+		((seq - 1) / 256) != ((t.lastUpdateSeq - 1) / 256)
 }
 
 // SetProvisionalLedger installs the startup ledger pending network confirmation.
@@ -444,25 +447,19 @@ func (t *Table) SetProvisionalLedger(seq uint32, enabled map[[32]byte]bool, majo
 	t.validatedLedgerLocked(seq, enabled, majorities)
 }
 
-// ResolveProvisionalLedger discards the startup contribution only when
-// the network replaces it. The replacement needs a full sync in the same window.
+// ResolveProvisionalLedger keeps a rejected startup projection in place until
+// the replacement can be read, even when both ledgers share a voting window.
 func (t *Table) ResolveProvisionalLedger(replaced bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	p := t.provisional
-	t.provisional = nil
-	if p == nil || !replaced {
+	if t.provisional == nil || t.provisional.replaced {
 		return
 	}
-	for id := range p.enabled {
-		delete(t.enabled, id)
+	if replaced {
+		t.provisional.replaced = true
+	} else {
+		t.provisional = nil
 	}
-	for id := range p.entries {
-		delete(t.entries, id)
-	}
-	t.unsupportedEnabled, t.blocked = p.unsupported, p.blocked
-	t.firstUnsupportedExpected = nil
-	t.lastUpdateSeq = 0
 }
 
 // DoValidatedLedger re-syncs the in-memory table from a validated flag ledger:
@@ -473,6 +470,15 @@ func (t *Table) ResolveProvisionalLedger(replaced bool) {
 func (t *Table) DoValidatedLedger(seq uint32, enabled map[[32]byte]bool, majorities map[[32]byte]uint32) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if p := t.provisional; p != nil && p.replaced {
+		for id := range p.enabled {
+			delete(t.enabled, id)
+		}
+		for id := range p.entries {
+			delete(t.entries, id)
+		}
+		t.unsupportedEnabled, t.blocked = p.unsupported, p.blocked
+	}
 	t.provisional = nil
 	t.validatedLedgerLocked(seq, enabled, majorities)
 }
@@ -545,6 +551,7 @@ func (t *Table) Clone() *Table {
 			entries:     maps.Clone(p.entries),
 			unsupported: p.unsupported,
 			blocked:     p.blocked,
+			replaced:    p.replaced,
 		}
 	}
 	clone.accepted = maps.Clone(t.accepted)

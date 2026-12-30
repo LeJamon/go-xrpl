@@ -497,6 +497,8 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		storedVerifiedHash [32]byte
 		storedAncestors    []ancestorHash
 		gateHeld           bool
+		amendments         *amendmentUpdate
+		replaceAmendments  bool
 	)
 	defer func() {
 		if gateHeld {
@@ -504,8 +506,19 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		}
 	}()
 	acquireGateAndRetry := func() error {
+		provisional := s.networkLedgerState == networkLedgerFastLoadProvisional
 		s.historyComponent.mu.Unlock()
 		s.mu.Unlock()
+		if s.amendmentTable != nil && amendments == nil &&
+			(previousValidated == nil || seq >= previousValidated.Sequence()) {
+			// A later quorum may confirm the startup chain without validating
+			// its tip separately. Only a proven mismatch permits rollback.
+			if provisional && previousValidated != nil {
+				hash, known, err := l.HashOfSeqContext(workCtx, previousValidated.Sequence())
+				replaceAmendments = err == nil && known && hash != ([32]byte{}) && hash != previousValidated.Hash()
+			}
+			amendments = s.readAmendments(workCtx, l, replaceAmendments)
+		}
 		if _, err := s.lockOpenLedgerIfRunningTimed(workCtx, openLedgerValidation); err != nil {
 			return err
 		}
@@ -704,6 +717,7 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 	provisionalWorkingTip := s.networkLedgerState == networkLedgerFastLoadProvisional &&
 		s.closedLedger != nil && seq == s.closedLedger.Sequence() && expectedHash == s.closedLedger.Hash()
 	if sameValidatedTip && !provisionalWorkingTip {
+		s.applyAmendments(amendments, false)
 		s.historyComponent.mu.Unlock()
 		s.mu.Unlock()
 		return
@@ -717,6 +731,9 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		if !fromStored {
 			_ = l.SetValidated()
 			s.confirmFastLoadLocked(seq, expectedHash)
+			if sameValidatedTip {
+				s.applyAmendments(amendments, false)
+			}
 			s.enqueueValidatedHistoryPersist(l)
 			s.dispatchLedgerEvent(s.validatedLedgerEventLocked(l))
 		}
@@ -749,11 +766,10 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		s.confirmFastLoadLocked(seq, expectedHash)
 	}
 	if s.networkLedgerState == networkLedgerFastLoadProvisional && s.amendmentTable != nil {
-		// Quorum may skip the startup height and validate a different branch
-		// in the same amendment window.
-		s.amendmentTable.ResolveProvisionalLedger(true)
+		s.amendmentTable.ResolveProvisionalLedger(replaceAmendments)
 	}
 	s.validatedLedger = l
+	s.applyAmendments(amendments, false)
 	if signTime.IsZero() {
 		signTime = l.CloseTime()
 	}
@@ -786,7 +802,6 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 	}
 	s.openLedgerMu.Unlock()
 	gateHeld = false
-	s.syncTable(l)
 	s.publishHeldLedgers(workCtx)
 
 	s.validationWG.Done()
