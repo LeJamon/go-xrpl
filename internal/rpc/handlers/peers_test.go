@@ -100,6 +100,7 @@ func TestPeersMethod_RelaysClusterMap(t *testing.T) {
 }
 
 func TestPeersMethod_SanityOnlyOnVersion1(t *testing.T) {
+	source := &fakePeerSource{peers: []map[string]any{{"track": "diverged"}, {"track": "unknown"}, {}}}
 	for _, tc := range []struct {
 		version int
 		want    []any
@@ -111,7 +112,7 @@ func TestPeersMethod_SanityOnlyOnVersion1(t *testing.T) {
 			Context:    context.Background(),
 			Role:       types.RoleAdmin,
 			ApiVersion: tc.version,
-			PeerSource: &fakePeerSource{peers: []map[string]any{{"track": "diverged"}, {"track": "unknown"}, {}}},
+			PeerSource: source,
 		}
 		result, rpcErr := (&handlers.PeersMethod{}).Handle(ctx, nil)
 		require.Nil(t, rpcErr)
