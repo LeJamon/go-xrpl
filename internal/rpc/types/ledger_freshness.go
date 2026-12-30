@@ -11,6 +11,12 @@ import (
 // RPC operations that require a current ledger.
 const MaxValidatedLedgerAge = 120 * time.Second
 
+// LedgerLagsValidated applies the ten-ledger allowance in uint32 arithmetic.
+// The sum wraps at the last ten ledger indexes.
+func LedgerLagsValidated(index, validated uint32) bool {
+	return index+10 < validated
+}
+
 type ValidatedLedgerAgeSource interface {
 	GetValidatedLedgerAge() time.Duration
 }

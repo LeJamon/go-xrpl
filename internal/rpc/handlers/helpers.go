@@ -662,7 +662,7 @@ func resolveRPCSelection[T ledgerselector.Ledger](
 	case ledgerselector.KindValidated:
 		resolved.Validated = true
 	case ledgerselector.KindAbsent, ledgerselector.KindCurrent, ledgerselector.KindClosed:
-		if hasSyncState && uint64(resolved.Sequence)+10 < uint64(svc.GetValidatedLedgerIndex()) {
+		if hasSyncState && types.LedgerLagsValidated(resolved.Sequence, svc.GetValidatedLedgerIndex()) {
 			return empty, ledgerUnavailable(ctx.ApiVersion)
 		}
 		if kind != ledgerselector.KindClosed {
