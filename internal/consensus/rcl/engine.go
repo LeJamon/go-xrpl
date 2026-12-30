@@ -1642,15 +1642,15 @@ func (e *Engine) closeTimesOutOfBounds(timeSincePrevClose time.Duration) bool {
 		timeSincePrevClose > 10*time.Minute
 }
 
-// closedProposerCounts returns trusted peers that have closed (proposed
-// this round) and trusted validators that have validated our prev ledger.
+// closedProposerCounts returns trusted proposal and validation counts for
+// the active parent, which can differ from the ledger we hold.
 // proposersValidated reads the PERSISTENT tracker, not the round-scoped
 // map (empty early in a round), so early validation pressure is visible.
 func (e *Engine) closedProposerCounts() (proposersClosed, proposersValidated int) {
 	e.purgePendingTrustLocked()
 	proposersClosed = e.proposalTracker.countTrusted(e.trustedPredicate())
 	if e.prevLedger != nil && e.validationTracker != nil {
-		proposersValidated = e.validationTracker.proposersValidated(e.prevLedger.ID())
+		proposersValidated = e.validationTracker.proposersValidated(e.proposalTracker.parentID)
 	}
 	return proposersClosed, proposersValidated
 }
