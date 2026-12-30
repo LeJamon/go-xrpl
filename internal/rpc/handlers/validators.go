@@ -152,7 +152,7 @@ type validatorListSnapshot struct {
 }
 
 func resolveValidatorListSnapshot(services *types.ServiceGraph, now time.Time) validatorListSnapshot {
-	snapshot := validatorListSnapshot{localStatic: []string{}}
+	snapshot := validatorListSnapshot{localStatic: []string{}, threshold: 1}
 	if services == nil {
 		snapshot.summary = map[string]any{"count": 0, "status": "unknown", "expiration": "unknown"}
 		return snapshot

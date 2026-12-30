@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
@@ -95,6 +99,58 @@ func TestValidatorsEmptyList(t *testing.T) {
 	// Quorum should be 0 for stub
 	assert.Equal(t, float64(0), resp["validation_quorum"],
 		"Stub should return validation_quorum of 0")
+}
+
+func TestValidatorsListThreshold(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reader types.ValidatorListReader
+		want   json.Number
+	}{
+		{"standalone", nil, "1"},
+		{"empty list", &serverInfoValidatorList{threshold: 1}, "1"},
+		{"explicit zero", &serverInfoValidatorList{threshold: 0}, "0"},
+		{"custom threshold", &serverInfoValidatorList{threshold: 2}, "2"},
+	} {
+		for _, version := range []int{0, types.ApiVersion1, types.ApiVersion2, types.ApiVersion3} {
+			t.Run(fmt.Sprintf("%s/version=%d", tc.name, version), func(t *testing.T) {
+				services := types.NewTestServiceGraph(&types.ServiceContainer{
+					ValidatorList: tc.reader,
+					BetaRPCAPI:    version == types.ApiVersion3,
+				})
+				server := NewServer(ServerOptions{Services: services, Timeout: time.Second})
+				params := `{}`
+				if version != 0 {
+					params = fmt.Sprintf(`{"api_version":%d}`, version)
+				}
+				body := `{"method":"validators","params":[` + params + `]}`
+				req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+				req.RemoteAddr = "127.0.0.1:1234"
+				response := httptest.NewRecorder()
+				server.ServeHTTP(response, withLoopbackAdmin(req))
+				require.Equal(t, http.StatusOK, response.Code)
+
+				var got map[string]any
+				decoder := json.NewDecoder(response.Body)
+				decoder.UseNumber()
+				require.NoError(t, decoder.Decode(&got))
+				require.Equal(t, map[string]any{"result": map[string]any{
+					"status":                 "success",
+					"validation_quorum":      json.Number("0"),
+					"local_static_keys":      []any{},
+					"publisher_lists":        []any{},
+					"trusted_validator_keys": []any{},
+					"signing_keys":           map[string]any{},
+					"validator_list": map[string]any{
+						"count":                    json.Number("0"),
+						"status":                   "unknown",
+						"expiration":               "unknown",
+						"validator_list_threshold": tc.want,
+					},
+				}}, got)
+			})
+		}
+	}
 }
 
 func TestValidatorsDisabledQuorumUsesRippledWireValue(t *testing.T) {
