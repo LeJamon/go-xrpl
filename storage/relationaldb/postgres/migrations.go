@@ -6,18 +6,20 @@ import (
 	"fmt"
 
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
+	"github.com/LeJamon/go-xrpl/storage/relationaldb/internal/sqlutil"
 )
 
 type migration struct {
-	version int
-	apply   func(context.Context, *sql.Tx) error
+	version          int
+	createsVoteTable bool
+	apply            func(context.Context, *sql.Tx) error
 }
 
-func migrate(ctx context.Context, db *sql.DB) error {
-	return migrateTo(ctx, db, postgresMigrations)
+func migrate(ctx context.Context, db *sql.DB, initialVotes ...relationaldb.AmendmentVoteRecord) error {
+	return migrateTo(ctx, db, postgresMigrations, initialVotes...)
 }
 
-func migrateTo(ctx context.Context, db *sql.DB, migrations []migration) error {
+func migrateTo(ctx context.Context, db *sql.DB, migrations []migration, initialVotes ...relationaldb.AmendmentVoteRecord) error {
 	latest, err := validateMigrationDefinitions(migrations)
 	if err != nil {
 		return err
@@ -69,9 +71,19 @@ func migrateTo(ctx context.Context, db *sql.DB, migrations []migration) error {
 	}
 	for _, migration := range migrations {
 		if migration.version <= current {
+			if migration.createsVoteTable {
+				sqlutil.WarnIgnoredVotes(initialVotes)
+			}
 			continue
 		}
-		if err := migration.apply(ctx, tx); err != nil {
+		if migration.createsVoteTable {
+			err = sqlutil.MigrateAmendmentVotes(ctx, tx, `SELECT EXISTS (
+				SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'feature_votes'
+			)`, migration.apply, initialVotes)
+		} else {
+			err = migration.apply(ctx, tx)
+		}
+		if err != nil {
 			return fmt.Errorf("migration %d: %w", migration.version, err)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version) VALUES ($1)`, migration.version); err != nil {
@@ -165,8 +177,8 @@ var postgresMigrations = []migration{
 			`CREATE INDEX IF NOT EXISTS idx_validations_initial ON validations(initial_seq, ledger_seq)`,
 		)
 	}},
-	{version: 3, apply: func(ctx context.Context, tx *sql.Tx) error {
-		return execAll(ctx, tx, `CREATE TABLE IF NOT EXISTS feature_votes (
+	{version: 3, createsVoteTable: true, apply: func(ctx context.Context, tx *sql.Tx) error {
+		return execAll(ctx, tx, `CREATE TABLE feature_votes (
 			amendment VARCHAR(64) PRIMARY KEY,
 			name TEXT NOT NULL,
 			vetoed BOOLEAN NOT NULL

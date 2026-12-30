@@ -575,7 +575,7 @@ func TestAmendmentStances_ConfigCanUpvoteRegisteredUnsupported(t *testing.T) {
 	stance, present := a.amendmentStances[target.ID]
 	require.True(t, present, "operator-listed unsupported amendment must enter stances")
 	assert.Equal(t, amendmentvote.VoteUp, stance)
-	assert.NotContains(t, a.GetAmendmentVote(), target.ID,
+	assert.NotContains(t, a.GetAmendmentVote(nil), target.ID,
 		"unsupported amendment must not be announced in validations")
 }
 
@@ -601,7 +601,7 @@ func TestGetAmendmentVote_FiltersUnknownAndObsoleteEntries(t *testing.T) {
 	table.Veto(all[vetoedIndex].ID)
 
 	a := New(Config{Table: table})
-	votes := a.GetAmendmentVote()
+	votes := a.GetAmendmentVote(nil)
 	assert.NotContains(t, votes, all[unsupportedIndex].ID)
 	assert.NotContains(t, votes, unknown)
 	assert.NotContains(t, votes, all[obsoleteIndex].ID)
@@ -617,7 +617,7 @@ func TestGetAmendmentVote_NoVoteOmitsAmendmentsField(t *testing.T) {
 	require.NotEmpty(t, a.currentAmendmentStances())
 
 	validation := buildTestValidation()
-	validation.Amendments = a.GetAmendmentVote()
+	validation.Amendments = a.GetAmendmentVote(nil)
 	parsed, err := parseSTValidation(serializeSTValidation(validation))
 	require.NoError(t, err)
 	assert.Nil(t, parsed.Amendments)

@@ -287,6 +287,11 @@ type Service struct {
 	// amendmentTable is the live amendment table folded by each validated flag
 	// ledger (nil disables resync). Has its own internal mutex.
 	amendmentTable *amendment.Table
+	voteWriteGate  chan struct{}
+
+	// Guarded by mu. The startup hash may still need proof after quorum
+	// advances the validated tip beyond the available skip list.
+	amendmentAnchor *amendmentAnchor
 
 	// Current open ledger (accepting transactions)
 	openLedger *ledger.Ledger
@@ -325,7 +330,9 @@ type Service struct {
 	validationCandidateOrder []uint32
 
 	// Invoked after the validated tip advances and after mu is released.
-	onValidatedLedger func(seq uint32, hash, parentHash [32]byte)
+	onValidatedLedger  func(seq uint32, hash, parentHash [32]byte)
+	onAmendmentBlocked func()
+	isUNLBlocked       func() bool
 
 	networkLedgerState networkLedgerState
 
@@ -614,6 +621,7 @@ func New(cfg Config) (*Service, error) {
 		shamapFamily:   cfg.SHAMapFamily,
 		relationalDB:   cfg.RelationalDB,
 		amendmentTable: cfg.Table,
+		voteWriteGate:  make(chan struct{}, 1),
 		persistenceWorker: persistenceWorker{
 			validatedPersistJobs: make(map[uint32]*persistJob),
 			persistWake:          make(chan struct{}, 1),
@@ -663,26 +671,42 @@ func New(cfg Config) (*Service, error) {
 	return s, nil
 }
 
-// syncTable folds a newly-validated ledger into the live amendment
-// table (enabled set + majority projection + block detection). Gated to
-// flag-ledger windows by NeedValidatedLedger; no-op when no table is configured.
-func (s *Service) syncTable(l *ledger.Ledger) {
+type amendmentAnchor struct {
+	seq             uint32
+	hash            [32]byte
+	haveQuorumState bool
+}
+
+func (s *Service) syncTable(l *ledger.Ledger, provisional, unlBlocked bool) {
+	update := s.readAmendments(context.Background(), l, false)
+	if update != nil {
+		update.Provisional = provisional
+	}
+	s.applyAmendments(l, update, unlBlocked)
+}
+
+func (s *Service) readAmendments(ctx context.Context, l *ledger.Ledger, force bool) *amendment.LedgerUpdate {
 	if s.amendmentTable == nil || l == nil {
-		return
+		return nil
 	}
 	seq := l.Sequence()
-	if !s.amendmentTable.NeedValidatedLedger(seq) {
-		return
+	if !force && !s.amendmentTable.NeedValidatedLedger(seq) {
+		return nil
 	}
 
 	enabled := map[[32]byte]bool{}
 	majorities := map[[32]byte]uint32{}
-	if data, err := l.Read(keylet.Amendments()); err == nil && data != nil {
+	data, err := l.ReadContext(ctx, keylet.Amendments())
+	if err != nil {
+		s.logger.Warn("amendment-table resync: failed to read Amendments SLE", "seq", seq, "err", err)
+		return nil
+	}
+	if data != nil {
 		sle, perr := pseudo.ParseAmendmentsSLE(data)
 		if perr != nil {
 			s.logger.Warn("amendment-table resync: failed to parse Amendments SLE",
 				"seq", seq, "err", perr)
-			return
+			return nil
 		}
 		for _, id := range sle.Amendments {
 			enabled[id] = true
@@ -691,12 +715,31 @@ func (s *Service) syncTable(l *ledger.Ledger) {
 			majorities[m.Amendment] = m.CloseTime
 		}
 	}
+	return &amendment.LedgerUpdate{Enabled: enabled, Majorities: majorities}
+}
 
-	s.amendmentTable.DoValidatedLedger(seq, enabled, majorities)
-	if s.amendmentTable.IsBlocked() {
+func (s *Service) applyAmendments(l *ledger.Ledger, update *amendment.LedgerUpdate, unlBlocked bool) bool {
+	if s.amendmentTable == nil || l == nil {
+		return false
+	}
+	seq := l.Sequence()
+	anchor := s.amendmentAnchor
+	if (anchor == nil || anchor.haveQuorumState) && !s.amendmentTable.NeedValidatedLedger(seq) {
+		update = nil
+	} else if update == nil {
+		// A required read failed. Keep the prior window intact for retry.
+		return false
+	} else if update.Provisional {
+		s.amendmentAnchor = &amendmentAnchor{seq: seq, hash: l.Hash()}
+	} else if anchor != nil {
+		anchor.haveQuorumState = true
+	}
+	blocked := s.amendmentTable.ApplyValidatedLedger(seq, update, unlBlocked)
+	if blocked {
 		s.logger.Error("amendment blocked: an unsupported amendment has activated; "+
 			"node can no longer validate new ledgers", "seq", seq)
 	}
+	return blocked
 }
 
 // Table returns the live amendment table shared with the consensus
@@ -705,14 +748,29 @@ func (s *Service) Table() *amendment.Table {
 	return s.amendmentTable
 }
 
-// SetAmendmentVote records an operator veto (vetoed=true) or un-veto and persists
-// it. The in-memory change always applies; an error is returned only on
-// persistence failure. vetoed=false maps to UpVote — the server then votes FOR
-// the amendment; for a VoteDefaultNo amendment this is how an operator opts in
-// (it does not abstain).
+// SetAmendmentVote records an operator veto or upvote. Once applied, a vote
+// remains live even if the storage write fails.
 func (s *Service) SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool) error {
+	return s.SetAmendmentVoteIf(ctx, id, vetoed, nil)
+}
+
+// SetAmendmentVoteIf evaluates the RPC's vote transition after earlier
+// writes complete, including requests that turn out to be no-ops.
+func (s *Service) SetAmendmentVoteIf(ctx context.Context, id [32]byte, vetoed bool, eligible func() bool) error {
 	if s.amendmentTable == nil {
 		return errors.New("amendment table not configured")
+	}
+	select {
+	case s.voteWriteGate <- struct{}{}:
+		defer func() { <-s.voteWriteGate }()
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+	if eligible != nil && !eligible() {
+		return nil
 	}
 	if vetoed {
 		s.amendmentTable.Veto(id)
@@ -722,10 +780,8 @@ func (s *Service) SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool
 	if s.relationalDB == nil || s.relationalDB.Amendment() == nil {
 		return nil
 	}
-	// Persist the name rippled's table holds: a supported amendment's own, or
-	// the one recorded when a vote added it.
 	name, _ := s.amendmentTable.EntryName(id)
-	if f := amendment.FeatureByID(id); f != nil && f.IsSupported() {
+	if f := amendment.FeatureByID(id); name == "" && f != nil && f.IsSupported() {
 		name = f.Name
 	}
 	return s.relationalDB.Amendment().SaveAmendmentVote(ctx, relationaldb.AmendmentVoteRecord{
@@ -747,6 +803,7 @@ func (s *Service) IsAmendmentBlocked() bool {
 
 // Start initializes the service with a genesis ledger.
 func (s *Service) Start() (err error) {
+	unlBlocked := s.amendmentUNLBlocked()
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
 	switch s.lifecycleState {
@@ -873,7 +930,7 @@ func (s *Service) Start() (err error) {
 		if err := s.installLoadedStartupLocked(selection.ledger, genesisLedger); err != nil {
 			return err
 		}
-		s.syncTable(selection.ledger)
+		s.syncTable(selection.ledger, selection.networkState == networkLedgerFastLoadProvisional, unlBlocked)
 	} else {
 		s.closedLedger = selection.ledger
 		s.putHistoryLocked(selection.ledger)
@@ -882,6 +939,7 @@ func (s *Service) Start() (err error) {
 			s.validatedSignTime = selection.ledger.CloseTime()
 			s.publishedLedgerSeq = selection.ledger.Sequence()
 			s.havePublished = true
+			s.syncTable(selection.ledger, false, unlBlocked)
 		}
 	}
 	s.networkLedgerState = selection.networkState

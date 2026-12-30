@@ -640,6 +640,22 @@ func (s *Service) SetOnValidatedLedger(handler func(seq uint32, hash, parentHash
 	s.onValidatedLedger = handler
 }
 
+// SetAmendmentCallbacks wires the validation-time UNL check and the
+// post-publication notification for an amendment block.
+func (s *Service) SetAmendmentCallbacks(isUNLBlocked func() bool, onBlocked func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.isUNLBlocked = isUNLBlocked
+	s.onAmendmentBlocked = onBlocked
+}
+
+func (s *Service) amendmentUNLBlocked() bool {
+	s.mu.RLock()
+	check := s.isUNLBlocked
+	s.mu.RUnlock()
+	return s.amendmentTable != nil && check != nil && check()
+}
+
 type validatedLedgerNotification struct {
 	handler    func(seq uint32, hash, parentHash [32]byte)
 	seq        uint32
@@ -675,7 +691,21 @@ type transactionResultSource interface {
 	ForEachTransactionContext(context.Context, func(txHash [32]byte, txData []byte) bool) error
 }
 
+func (s *Service) recordFeatureActivations(staged *stagedTransactionResults) func() {
+	if s.amendmentTable == nil || staged == nil || len(staged.activations) == 0 {
+		return nil
+	}
+	s.amendmentTable.RecordFeatureActivations(staged.activations)
+	for _, id := range staged.activations {
+		if !s.amendmentTable.IsSupported(id) {
+			return s.onAmendmentBlocked
+		}
+	}
+	return nil
+}
+
 type stagedTransactionResults struct {
+	activations      [][32]byte
 	results          []TransactionResultEvent
 	positions        map[[32]byte]uint32
 	missingPositions [][32]byte
@@ -727,6 +757,10 @@ func stageTransactionResultsContext(ctx context.Context, l transactionResultSour
 		result.AffectedAccounts = accepted.AffectedAccounts()
 		if err := ctx.Err(); err != nil {
 			return false
+		}
+
+		if id, ok := accepted.amendmentActivation(); ok {
+			staged.activations = append(staged.activations, id)
 		}
 
 		if txIndex, ok := accepted.TransactionIndex(); ok {

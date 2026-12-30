@@ -9,8 +9,13 @@ func TestAmendmentsConfig_Validate(t *testing.T) {
 	}
 
 	clash := AmendmentsConfig{Upvote: []string{"a", "b"}, Veto: []string{"b"}}
-	if err := clash.Validate(); err == nil {
-		t.Fatal("an amendment in both upvote and veto must be rejected")
+	if err := clash.Validate(); err != nil {
+		t.Fatalf("the vote store resolves overlapping preferences: %v", err)
+	}
+	for _, cfg := range []AmendmentsConfig{{Upvote: []string{""}}, {Veto: []string{"two names"}}} {
+		if cfg.Validate() == nil {
+			t.Fatalf("accepted malformed preference %+v", cfg)
+		}
 	}
 
 	empty := AmendmentsConfig{}

@@ -56,6 +56,11 @@ var _ relationaldb.RepositoryManager = (*RepositoryManager)(nil)
 
 // NewRepositoryManager opens and migrates SQLite repositories in dbDir.
 func NewRepositoryManager(ctx context.Context, dbDir string, settings Settings) (*RepositoryManager, error) {
+	return NewRepositoryManagerWithVotes(ctx, dbDir, settings, nil)
+}
+
+// NewRepositoryManagerWithVotes seeds initial votes only when creating the amendment vote table.
+func NewRepositoryManagerWithVotes(ctx context.Context, dbDir string, settings Settings, initialVotes []relationaldb.AmendmentVoteRecord) (*RepositoryManager, error) {
 	if dbDir == "" {
 		return nil, relationaldb.NewConfigurationError("new_repository_manager", "database directory is required", nil)
 	}
@@ -92,7 +97,7 @@ func NewRepositoryManager(ctx context.Context, dbDir string, settings Settings) 
 			return nil, relationaldb.NewConnectionError("new_repository_manager", "apply SQLite pragmas", err)
 		}
 	}
-	if err := migrate(ctx, ledgerRaw, ledgerMigrations); err != nil {
+	if err := migrate(ctx, ledgerRaw, ledgerMigrations, initialVotes...); err != nil {
 		cleanup()
 		return nil, relationaldb.NewSchemaError("new_repository_manager", "migrate ledger database", err)
 	}

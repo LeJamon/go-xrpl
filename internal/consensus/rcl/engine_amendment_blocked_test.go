@@ -73,6 +73,38 @@ func TestEngine_AcceptLedger_AmendmentBlockedSuppressesValidation(t *testing.T) 
 	}
 }
 
+func TestValidationWhenBuildActivatesUnsupportedAmendment(t *testing.T) {
+	a := newMockAdaptor()
+	a.validator = true
+	a.opMode = consensus.OpModeFull
+	a.buildLedgerHook = func() {
+		a.mu.Lock()
+		a.amendmentBlocked = true
+		a.opMode = consensus.OpModeConnected
+		a.mu.Unlock()
+	}
+	e := NewEngine(a, DefaultConfig())
+	if err := e.StartRound(consensus.RoundID{Seq: 101, ParentHash: a.lastLCL.ID()}, true); err != nil {
+		t.Fatal(err)
+	}
+	driveToEstablish(t, e, a)
+	e.mu.Lock()
+	e.acceptLedger(consensus.ResultSuccess)
+	e.mu.Unlock()
+	if len(a.validationsBroadcast) != 1 || !a.validationsBroadcast[0].Full || a.validationsBroadcast[0].LedgerSeq != 101 {
+		t.Fatal("activation changed validation eligibility for its own round")
+	}
+	if e.IsValidating() || e.Mode() != consensus.ModeObserving || e.Phase() != consensus.PhaseOpen {
+		t.Fatal("blocked node did not enter the next round as an observer")
+	}
+	if err := e.StartRound(consensus.RoundID{Seq: 102, ParentHash: a.lastLCL.ID()}, true); err != nil {
+		t.Fatal(err)
+	}
+	if e.IsValidating() || e.Mode() != consensus.ModeObserving {
+		t.Fatal("blocked successor must observe without validating")
+	}
+}
+
 // TestEngine_TimerEntry_AmendmentBlockedDemotesToConnected pins the mode
 // latch: once blocked, the heartbeat drops the operating mode to Connected so
 // the node stops claiming to be synced (rippled setMode caps while blocked).

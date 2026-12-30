@@ -344,11 +344,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	consensusFail := result == consensus.ResultMovedOn || result == consensus.ResultFail
 	newLedgerID := newLedger.ID()
 	hashShort := fmt.Sprintf("%x", newLedgerID[:8])
-	// blocked kills emission entirely: an amendment-blocked node builds
-	// un-amended ledgers, and even a partial from it would misdirect peers.
-	blocked := e.adaptor.IsAmendmentBlocked()
-	// The round-scoped eligibility snapshot is independent of sync state, so
-	// observing validators can emit partial validations.
+	// An activation in this ledger affects eligibility starting next round.
 	isValidator := e.validating.Load()
 	canValidate := e.peekCanValidateSeqLocked(newLedger.Seq())
 	// isCompatible suppresses emission when the build is on a side chain (not
@@ -369,7 +365,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	if isValidator && !compatible {
 		e.validating.Store(false)
 	}
-	willEmit := isValidator && !blocked && !consensusFail && canValidate && compatible
+	willEmit := isValidator && !consensusFail && canValidate && compatible
 
 	slog.Info("validation gate",
 		"t", "consensus",
@@ -378,7 +374,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 		"hash", hashShort,
 		"result", result.String(),
 		"is_validator", isValidator,
-		"amendment_blocked", blocked,
+		"amendment_blocked", e.adaptor.IsAmendmentBlocked(),
 		"consensus_fail", consensusFail,
 		"wrong_lcl", e.mode == consensus.ModeWrongLedger,
 		"compatible", compatible,
@@ -386,7 +382,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 		"our_last_validated_seq", e.ourLastValidatedSeq,
 		"max_disallowed_seq", e.adaptor.GetMaxDisallowedLedgerSeq(),
 		"mode", e.mode.String(),
-		"decision", emitDecision(willEmit, isValidator, blocked, consensusFail, canValidate, compatible),
+		"decision", emitDecision(willEmit, isValidator, consensusFail, canValidate, compatible),
 	)
 
 	if willEmit {
@@ -446,9 +442,9 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	e.consensusCount++
 	// Phase is already PhaseAccepted (set before the off-lock apply).
 
-	// Auto-advance only in Full mode; otherwise the router re-adopts until
-	// caught up and checkAndStartRound takes over.
-	if e.adaptor.GetOperatingMode() == consensus.OpModeFull {
+	// Activation demotes the operating mode during the build. Enter the
+	// successor now so it cannot inherit the activating round's eligibility.
+	if e.adaptor.GetOperatingMode() == consensus.OpModeFull || e.adaptor.IsAmendmentBlocked() {
 		// Preferred-LCL jump: retarget prev to a different preferred LCL we
 		// hold locally to skip a handleWrongLedger detour; acquire via
 		// handleWrongLedger when not cached.
@@ -765,7 +761,7 @@ func (e *Engine) sendValidation(ledger consensus.Ledger) {
 		}
 
 		// Amendment vote (flag ledgers only); nil when there's no vote to cast.
-		validation.Amendments = e.adaptor.GetAmendmentVote()
+		validation.Amendments = e.adaptor.GetAmendmentVote(ledger)
 	}
 
 	// Tie to the converged tx-set so peers tie-break concurrent same-seq
@@ -826,15 +822,12 @@ func (e *Engine) sendValidation(ledger consensus.Ledger) {
 
 // emitDecision labels which arm of the validation gate fired. wrongLedger
 // is intentionally NOT a skip reason (rippled emits a partial there, #451).
-func emitDecision(emit, isValidator, blocked, consensusFail, canValidate, compatible bool) string {
+func emitDecision(emit, isValidator, consensusFail, canValidate, compatible bool) string {
 	if emit {
 		return "emit"
 	}
 	if !isValidator {
 		return "skip:not-validator"
-	}
-	if blocked {
-		return "skip:amendment-blocked"
 	}
 	if consensusFail {
 		return "skip:consensus-fail"

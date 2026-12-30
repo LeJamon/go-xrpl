@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
@@ -27,6 +28,13 @@ func (s *Service) AcceptLedger(ctx context.Context) (uint32, error) {
 // acceptLedgerAt lets replay tests keep close_time byte-identical without
 // exposing deterministic clock control through the RPC service or wire.
 func (s *Service) acceptLedgerAt(ctx context.Context, explicitCloseTime time.Time) (sequence uint32, retErr error) {
+	var onBlock func()
+	defer func() {
+		if onBlock != nil {
+			onBlock()
+		}
+	}()
+	unlBlocked := s.amendmentUNLBlocked()
 	if s.config.Standalone && ctx.Err() == nil {
 		s.RetryHeldTransactions()
 	}
@@ -146,8 +154,9 @@ func (s *Service) acceptLedgerAt(ctx context.Context, explicitCloseTime time.Tim
 	s.putHistoryLocked(closed)
 	s.evictOldHistoryLocked(closedSeq)
 	s.openLedger = newOpen
+	onBlock = s.recordFeatureActivations(stagedResults)
 	// Fold the validated ledger into the amendment table.
-	s.syncTable(s.validatedLedger)
+	s.syncTable(s.validatedLedger, false, unlBlocked)
 
 	s.commitTransactionResultsLocked(stagedResults)
 	if s.localTxs != nil {
@@ -469,6 +478,14 @@ func (s *Service) PromoteStoredValidatedLedgerAtContext(ctx context.Context, seq
 }
 
 func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expectedHash [32]byte, signTime time.Time, allowStored bool) {
+	var onBlock func()
+	var notification validatedLedgerNotification
+	defer func() {
+		if onBlock != nil {
+			onBlock()
+		}
+		notification.notify()
+	}()
 	workCtx, cancel := s.ledgerWorkContext(ctx)
 	defer cancel()
 	releaseAdmission, err := s.acquireLedgerWork(workCtx)
@@ -496,6 +513,10 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		storedVerifiedHash [32]byte
 		storedAncestors    []ancestorHash
 		gateHeld           bool
+		amendments         *amendment.LedgerUpdate
+		unlBlocked         bool
+		verifiedAnchor     *amendmentAnchor
+		replaceAmendments  bool
 	)
 	defer func() {
 		if gateHeld {
@@ -503,13 +524,37 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		}
 	}()
 	acquireGateAndRetry := func() error {
+		anchor := s.amendmentAnchor
+		needQuorumState := anchor != nil && !anchor.haveQuorumState
 		s.historyComponent.mu.Unlock()
 		s.mu.Unlock()
+		if s.amendmentTable != nil && amendments == nil &&
+			(previousValidated == nil || seq >= previousValidated.Sequence()) {
+			if anchor != nil && verifiedAnchor == nil {
+				hash, known, err := s.canonicalLedgerHashFromTip(workCtx, l, anchor.seq)
+				if err == nil && known && hash != ([32]byte{}) {
+					verifiedAnchor = anchor
+					replaceAmendments = hash != anchor.hash
+				}
+			}
+			force := replaceAmendments || (verifiedAnchor == nil && needQuorumState)
+			amendments = s.readAmendments(workCtx, l, force)
+		}
+		unlBlocked = s.amendmentUNLBlocked()
 		if _, err := s.lockOpenLedgerIfRunningTimed(workCtx, openLedgerValidation); err != nil {
 			return err
 		}
 		gateHeld = true
 		return nil
+	}
+	applyValidatedAmendments := func() {
+		if verifiedAnchor != nil && s.amendmentAnchor == verifiedAnchor {
+			s.amendmentTable.ResolveProvisionalLedger(replaceAmendments)
+			s.amendmentAnchor = nil
+		}
+		if s.applyAmendments(l, amendments, unlBlocked) {
+			onBlock = s.onAmendmentBlocked
+		}
 	}
 	unlockForLookup := func() {
 		s.historyComponent.mu.Unlock()
@@ -703,6 +748,7 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 	provisionalWorkingTip := s.networkLedgerState == networkLedgerFastLoadProvisional &&
 		s.closedLedger != nil && seq == s.closedLedger.Sequence() && expectedHash == s.closedLedger.Hash()
 	if sameValidatedTip && !provisionalWorkingTip {
+		applyValidatedAmendments()
 		s.historyComponent.mu.Unlock()
 		s.mu.Unlock()
 		return
@@ -716,6 +762,9 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		if !fromStored {
 			_ = l.SetValidated()
 			s.confirmFastLoadLocked(seq, expectedHash)
+			if sameValidatedTip {
+				applyValidatedAmendments()
+			}
 			s.enqueueValidatedHistoryPersist(l)
 			s.dispatchLedgerEvent(s.validatedLedgerEventLocked(l))
 		}
@@ -748,6 +797,7 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		s.confirmFastLoadLocked(seq, expectedHash)
 	}
 	s.validatedLedger = l
+	applyValidatedAmendments()
 	if signTime.IsZero() {
 		signTime = l.CloseTime()
 	}
@@ -769,7 +819,7 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		}
 	}
 	s.enqueuePersist(l)
-	notification := s.validatedLedgerNotificationLocked(previousValidated)
+	notification = s.validatedLedgerNotificationLocked(previousValidated)
 	s.dispatchLedgerEvent(event)
 	s.historyComponent.mu.Unlock()
 	s.mu.Unlock()
@@ -780,13 +830,10 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 	}
 	s.openLedgerMu.Unlock()
 	gateHeld = false
-	s.syncTable(l)
 	s.publishHeldLedgers(workCtx)
 
 	s.validationWG.Done()
 	updateFinished = true
-	releaseAdmission()
-	notification.notify()
 }
 
 func (s *Service) completeInitialSyncLocked() {
@@ -800,6 +847,10 @@ func (s *Service) confirmFastLoadLocked(seq uint32, hash [32]byte) {
 		return
 	}
 	if seq == s.validatedLedger.Sequence() && hash == s.validatedLedger.Hash() {
+		if anchor := s.amendmentAnchor; anchor != nil && seq == anchor.seq && hash == anchor.hash {
+			s.amendmentTable.ResolveProvisionalLedger(false)
+			s.amendmentAnchor = nil
+		}
 		s.networkLedgerState = networkLedgerReady
 		s.clearFastLoadBaseLocked()
 	}
