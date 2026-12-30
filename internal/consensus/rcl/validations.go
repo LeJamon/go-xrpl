@@ -1099,16 +1099,19 @@ func countTrustedAtSeqLocked(
 	return countTrustedExcludingNegUNLLocked(ledgerVals, trusted, negUNL, &seq)
 }
 
-// GetPreferred returns the network-preferred ledger and its parent as
-// decided by the ancestry trie. Parked validations whose ledger has been
-// acquired since the last poll are replayed into the trie first, so the
-// trie decides unconditionally (rippled getPreferred via withTrie,
-// Validations.h:849-879). When the trie yields no tip at all, falls back
-// to the majority over still-acquiring ledgers; ok is false only when
-// the trie is unwired or both sources are empty. largestIssued is the
-// highest sequence this node has validated; it seeds uncommitted support
-// from earlier seqs.
+// A validation can expire during a ledger build. Remove stale support
+// before replaying acquisitions so a late arrival cannot displace a tip.
+func (vt *ValidationTracker) expireCurrent() {
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
+	vt.expireCurrentLocked(vt.now().Truncate(time.Second))
+}
+
+// GetPreferred selects a ledger from the ancestry trie, falling back to
+// the majority over pending acquisitions when the trie has no preference.
+// largestIssued is the highest sequence this node has validated.
 func (vt *ValidationTracker) GetPreferred(largestIssued uint32) (consensus.PreferredLedger, bool) {
+	vt.expireCurrent()
 	vt.checkAcquired()
 
 	vt.mu.Lock()
@@ -1197,10 +1200,7 @@ func (vt *ValidationTracker) proposersFinished(prev consensus.Ledger) int {
 	if prev == nil {
 		return 0
 	}
-	// Support can expire between the pause decision and the successor query.
-	vt.mu.Lock()
-	vt.expireCurrentLocked(vt.now().Truncate(time.Second))
-	vt.mu.Unlock()
+	vt.expireCurrent()
 	prevID := prev.ID()
 	prevSeq := prev.Seq()
 	for attempt := 0; attempt < 2; attempt++ {
@@ -1271,26 +1271,23 @@ func (vt *ValidationTracker) proposersFinished(prev consensus.Ledger) int {
 // matching the trie-backed GetPreferred (rippled steers on trusted()
 // alone). Ties resolved by higher seq then lexicographic ID.
 func (vt *ValidationTracker) PreferredFromValidations(minSeq uint32) (consensus.LedgerID, uint32, bool) {
-	vt.mu.RLock()
-	defer vt.mu.RUnlock()
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
 
 	type tally struct {
 		count int
 		seq   uint32
 	}
 	tips := make(map[consensus.LedgerID]tally)
-	for nodeID, v := range vt.byNode {
-		if !vt.trusted[nodeID] {
-			continue
-		}
-		if v.LedgerSeq < minSeq {
-			continue
+	vt.visitCurrentLocked(vt.now().Truncate(time.Second), func(nodeID consensus.NodeID, v *consensus.Validation) {
+		if !vt.trusted[nodeID] || v.LedgerSeq < minSeq {
+			return
 		}
 		t := tips[v.LedgerID]
 		t.count++
 		t.seq = v.LedgerSeq
 		tips[v.LedgerID] = t
-	}
+	})
 	if len(tips) == 0 {
 		return consensus.LedgerID{}, 0, false
 	}
