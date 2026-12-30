@@ -554,14 +554,8 @@ func (vt *ValidationTracker) addStatusWithFinality(validation *consensus.Validat
 		return valStatusStale
 	}
 
-	vt.checkAcquired()
-
-	// Pre-resolve ancestry outside vt.mu — cold-LRU walks would otherwise
-	// serialise concurrent Add()s behind us.
-	vt.mu.RLock()
-	ancestrySnap := vt.ancestry
-	trieSnap := vt.trie
-	vt.mu.RUnlock()
+	// Resolve outside the tracker lock, but apply only after admission.
+	trieSnap, ancestrySnap, acquired := vt.resolvePending()
 	var preResolvedLedger ancestryResolution
 	if trieSnap != nil && ancestrySnap != nil {
 		preResolvedLedger, _ = resolveAncestry(ancestrySnap, validation.LedgerID, &validation.LedgerSeq)
@@ -647,11 +641,11 @@ func (vt *ValidationTracker) addStatusWithFinality(validation *consensus.Validat
 	// mirroring rippled's updateTrie precondition. negUNL exclusion lives
 	// on the quorum/support read paths, not on trie membership.
 	if vt.trusted[resolvedID] {
-		var prior *acquiringKey
 		if hasExisting {
-			prior = &acquiringKey{seq: existing.LedgerSeq, id: existing.LedgerID}
+			vt.unparkLocked(acquiringKey{seq: existing.LedgerSeq, id: existing.LedgerID}, resolvedID)
 		}
-		vt.updateTrieLocked(resolvedID, validation, preResolvedLedger, trieSnap, prior)
+		vt.applyAcquiredLocked(trieSnap, acquired)
+		vt.updateTrieLocked(resolvedID, validation, preResolvedLedger, trieSnap)
 	}
 
 	// Queue the fire-tuple under the lock; the deferred drainer revalidates
