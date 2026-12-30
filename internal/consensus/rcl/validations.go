@@ -41,8 +41,8 @@ type valStatus int
 const (
 	// valStatusCurrent — added; counts toward quorum and steers the trie.
 	valStatusCurrent valStatus = iota
-	// valStatusStale — outside the freshness window, below the sequence
-	// floor, or superseded by the node's tracked tip.
+	// valStatusStale — outside the freshness window or superseded by
+	// the node's tracked tip.
 	valStatusStale
 	// valStatusBadSeq — violates the increasing-seq requirement without
 	// double-sign evidence.
@@ -215,13 +215,6 @@ type ValidationTracker struct {
 	finalityGeneration  uint64
 	dispatchingFinality bool
 	finalityDeferrals   int
-
-	// minSeq is the sequence floor for accepting new validations.
-	// Validations with LedgerSeq < minSeq are rejected in Add(). The
-	// gate prevents a flood of far-stale validations from a broken peer
-	// from inflating memory or tripping old-ledger quorum firings.
-	// Caller (the engine) advances minSeq as ledgers accept.
-	minSeq uint32
 
 	// keepLow, keepHigh pin the sequence range [keepLow, keepHigh) against
 	// ExpireOld: validations in it survive even below the retention floor and
@@ -397,18 +390,6 @@ func (vt *ValidationTracker) setNegativeUNLLocked(nodes []consensus.NodeID) {
 	}
 }
 
-// setMinSeq advances the sequence floor below which incoming
-// validations are rejected. Called by the engine after a ledger is
-// accepted to discard far-stale validations without holding them in
-// memory. Passing a value <= current minSeq is a no-op.
-func (vt *ValidationTracker) setMinSeq(seq uint32) {
-	vt.mu.Lock()
-	defer vt.mu.Unlock()
-	if seq > vt.minSeq {
-		vt.minSeq = seq
-	}
-}
-
 // SetFullyValidatedCallback sets the callback for when a ledger is fully validated.
 // Fired once per ledger the first time trusted-validation count crosses the quorum
 // threshold. Seq is passed alongside the ledger ID so the callee can look up or
@@ -523,10 +504,6 @@ func (vt *ValidationTracker) Add(validation *consensus.Validation) bool {
 //     already signed a different ledger — or the same ledger with a
 //     different sign time — at that seq, as multiple on a cookie
 //     mismatch, else as badSeq.
-//   - Validations with seq below minSeq are rejected. Once a ledger
-//     accepts, validations for seqs many rounds back are noise that
-//     can never retroactively become quorum; keeping them in memory
-//     wastes work on every checkFullValidation pass.
 //   - The current/by-node tip follows rippled's signing-time rule: a
 //     validation replaces the current tip only when its sign time is newer.
 //     Sequence monotonicity and equivocation remain enforced independently by
@@ -593,8 +570,7 @@ func (vt *ValidationTracker) addStatusWithFinality(validation *consensus.Validat
 	// as by-seq evidence, then enforce monotonically increasing seqs per
 	// node. On a non-monotonic seq, classify against the entry already
 	// tracked at that exact seq — catching a double-sign even after the
-	// node's tip moved past it. Runs before the minSeq gate: rippled
-	// classifies anything inside the freshness window.
+	// node's tip moved past it.
 	tracked := vt.trackBySequenceLocked(resolvedID, validation, now)
 	enf := vt.seqEnforcers[resolvedID]
 	if enf == nil {
@@ -612,11 +588,6 @@ func (vt *ValidationTracker) addStatusWithFinality(validation *consensus.Validat
 			return valStatusMultiple
 		}
 		return valStatusBadSeq
-	}
-
-	// Reject far-stale validations below the sequence floor.
-	if vt.minSeq > 0 && validation.LedgerSeq < vt.minSeq {
-		return valStatusStale
 	}
 
 	existing, hasExisting := vt.byNode[resolvedID]
@@ -1393,15 +1364,8 @@ func (vt *ValidationTracker) flushStale() {
 // ExpireOld drops old validation sets below minSeq and fires onStale
 // outside the mutex.
 //
-// A set created or read within validationSetExpires is retained even
-// below the sequence floor — rippled's access-age expiry
-// (validationSET_EXPIRES with byLedger touch) — so hot ledgers stay
-// queryable for RPC and late peers. Memory stays bounded: Add rejects
-// below the engine's minSeq gate, so a below-floor set cannot reheat
-// from the network, and it drops on the first ExpireOld after going
-// cold. The seq floor coarsely protects the recent (negative-UNL voting)
-// window, but is anchored at the validated tip; SetSeqToKeep pins the exact
-// flag-ledger window so a fast-advancing tip can't outrun the vote's read.
+// Sets created or read within validationSetExpires remain available below
+// minSeq. SetSeqToKeep also pins the flag-ledger window for negative-UNL voting.
 func (vt *ValidationTracker) ExpireOld(minSeq uint32) {
 	vt.mu.Lock()
 
@@ -1454,8 +1418,8 @@ func (vt *ValidationTracker) ExpireOld(minSeq uint32) {
 // flush discards all current validation state — the latest validation per node,
 // the per-ledger maps, the fully-validated firing set, and the trie — while
 // preserving the retained quorum proof and configuration (trusted set, negUNL,
-// quorum, freshness, clock, callbacks, ancestry, and sequence
-// floor). Called on orderly shutdown and to reset for a clean
+// quorum, freshness, clock, callbacks, and ancestry).
+// Called on orderly shutdown and to reset for a clean
 // restart-in-process. It does not fire onStale: the state is dropped,
 // not archived.
 func (vt *ValidationTracker) flush() {
