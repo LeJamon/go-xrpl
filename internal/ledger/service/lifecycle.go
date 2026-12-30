@@ -146,6 +146,7 @@ func (s *Service) acceptLedgerAt(ctx context.Context, explicitCloseTime time.Tim
 	s.putHistoryLocked(closed)
 	s.evictOldHistoryLocked(closedSeq)
 	s.openLedger = newOpen
+	s.recordFeatureActivations(stagedResults)
 	// Fold the validated ledger into the amendment table.
 	s.syncTable(s.validatedLedger)
 
@@ -748,7 +749,9 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		s.confirmFastLoadLocked(seq, expectedHash)
 	}
 	if s.networkLedgerState == networkLedgerFastLoadProvisional && s.amendmentTable != nil {
-		s.amendmentTable.ResolveProvisionalLedger(replaceProvisional)
+		// Quorum may skip the startup height and validate a different branch
+		// in the same amendment window.
+		s.amendmentTable.ResolveProvisionalLedger(true)
 	}
 	s.validatedLedger = l
 	if signTime.IsZero() {

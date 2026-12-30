@@ -124,7 +124,7 @@ func featureSnapshot(tbl *amendment.Table, fallback map[[32]byte]bool) (*amendme
 	if tbl == nil {
 		return nil, fallback, nil
 	}
-	view := tbl.Clone()
+	view := tbl.FeatureSnapshot()
 	enabled := make(map[[32]byte]bool)
 	for _, id := range view.EnabledIDs() {
 		enabled[id] = true

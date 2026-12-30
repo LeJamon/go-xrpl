@@ -155,13 +155,14 @@ func (e *EnableAmendment) Apply(ctx *tx.ApplyContext) ter.Result {
 		ctx.Log.Info("enable amendment: amendment enabled",
 			"amendment", e.Amendment,
 		)
-		// The ledger service updates the live table only if the close is published.
 		sle.Amendments = append(sle.Amendments, amendmentHash)
 		if amendmentHash == amendment.FeatureSmartEscrow {
 			if res := initializeSmartEscrowFees(ctx); res != ter.TesSUCCESS {
 				return res
 			}
 		}
+
+		// The ledger service updates the live table only if the close is published.
 	}
 
 	// Reference: rippled lines 337-340

@@ -677,13 +677,17 @@ func configuredAmendmentVotes(cfg config.AmendmentsConfig, log xrpllog.Logger) [
 // Replaying config here would recreate unsupported entries after a veto.
 func buildTable(ctx context.Context, cfg config.AmendmentsConfig, repo relationaldb.RepositoryManager, log xrpllog.Logger) (*amendment.Table, error) {
 	var votes []*relationaldb.AmendmentVoteRecord
-	if repo == nil || repo.Amendment() == nil {
+	if repo == nil {
 		for _, vote := range configuredAmendmentVotes(cfg, log) {
 			votes = append(votes, &vote)
 		}
 	} else {
+		store := repo.Amendment()
+		if store == nil {
+			return nil, errors.New("amendment vote repository unavailable")
+		}
 		var err error
-		votes, err = repo.Amendment().LoadAmendmentVotes(ctx)
+		votes, err = store.LoadAmendmentVotes(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("load amendment votes: %w", err)
 		}
@@ -691,6 +695,9 @@ func buildTable(ctx context.Context, cfg config.AmendmentsConfig, repo relationa
 
 	t := amendment.NewTable()
 	for _, vote := range votes {
+		if vote == nil {
+			return nil, errors.New("empty amendment vote record")
+		}
 		id, err := protocol.Hash256FromHex(vote.Amendment)
 		if err != nil {
 			return nil, fmt.Errorf("invalid amendment ID %q: %w", vote.Amendment, err)

@@ -23,6 +23,9 @@ type Table struct {
 
 	provisional *provisionalAmendments
 
+	// Accepted activations are visible to feature requests before validation.
+	accepted map[[32]byte]bool
+
 	// enabled tracks which amendments are currently enabled in the ledger
 	enabled map[[32]byte]bool
 
@@ -126,15 +129,18 @@ func (t *Table) Enable(featureID [32]byte) {
 		delete(p.enabled, featureID)
 		if !isSupported(featureID) {
 			p.unsupported = true
+			p.blocked = true
 		}
 	}
 	t.enableLocked(featureID)
 }
 
 func (t *Table) enableLocked(featureID [32]byte) {
+	delete(t.accepted, featureID)
 	t.enabled[featureID] = true
 	if !isSupported(featureID) {
 		t.unsupportedEnabled = true
+		t.blocked = true
 	}
 }
 
@@ -219,6 +225,36 @@ func (t *Table) EntryName(featureID [32]byte) (string, bool) {
 	defer t.mu.RUnlock()
 	name, ok := t.entries[featureID]
 	return name, ok
+}
+
+// RecordFeatureActivations publishes successful local activations for feature
+// queries. A late validation of the parent still has its own majority window.
+func (t *Table) RecordFeatureActivations(ids [][32]byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.accepted == nil {
+		t.accepted = make(map[[32]byte]bool)
+	}
+	for _, id := range ids {
+		t.accepted[id] = true
+		if !isSupported(id) {
+			if t.provisional != nil {
+				delete(t.provisional.entries, id)
+			}
+			if _, named := t.entries[id]; !named {
+				t.entries[id] = ""
+			}
+		}
+	}
+}
+
+// FeatureSnapshot includes locally accepted activations before quorum.
+func (t *Table) FeatureSnapshot() *Table {
+	view := t.Clone()
+	for id := range view.accepted {
+		view.Enable(id)
+	}
+	return view
 }
 
 // FindEntry resolves a live table name. A stored name replaces the registry
@@ -447,9 +483,6 @@ func (t *Table) validatedLedgerLocked(seq uint32, enabled map[[32]byte]bool, maj
 			t.provisional.enabled[id] = true
 		}
 		t.enableLocked(id)
-		if !isSupported(id) {
-			t.blocked = true
-		}
 	}
 	t.lastUpdateSeq = seq
 
@@ -514,6 +547,7 @@ func (t *Table) Clone() *Table {
 			blocked:     p.blocked,
 		}
 	}
+	clone.accepted = maps.Clone(t.accepted)
 	clone.unsupportedEnabled = t.unsupportedEnabled
 	clone.blocked = t.blocked
 	clone.lastUpdateSeq = t.lastUpdateSeq

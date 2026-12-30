@@ -675,6 +675,12 @@ type transactionResultSource interface {
 	ForEachTransactionContext(context.Context, func(txHash [32]byte, txData []byte) bool) error
 }
 
+func (s *Service) recordFeatureActivations(staged *stagedTransactionResults) {
+	if s.amendmentTable != nil && staged != nil && len(staged.activations) != 0 {
+		s.amendmentTable.RecordFeatureActivations(staged.activations)
+	}
+}
+
 type stagedTransactionResults struct {
 	activations      [][32]byte
 	results          []TransactionResultEvent

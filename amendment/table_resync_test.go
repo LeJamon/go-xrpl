@@ -46,14 +46,39 @@ func TestProvisionalAmendmentReplacement(t *testing.T) {
 	}
 }
 
-func TestLateParentDoesNotCommitSuccessorActivation(t *testing.T) {
+func TestProvisionalReplacementKeepsPublishedActivations(t *testing.T) {
+	table := NewTable()
+	activated := [32]byte{0xac}
+	table.SetProvisionalLedger(257,
+		map[[32]byte]bool{unknownAmendment: true},
+		map[[32]byte]uint32{activated: 123},
+	)
+	table.RecordFeatureActivations([][32]byte{unknownAmendment, activated})
+	table.ResolveProvisionalLedger(true)
+	for _, id := range [][32]byte{unknownAmendment, activated} {
+		if table.IsEnabled(id) || !table.FeatureSnapshot().IsEnabled(id) {
+			t.Fatalf("lost published activation %x with the provisional ledger", id)
+		}
+		if _, ok := table.EntryName(id); !ok {
+			t.Fatalf("lost published entry %x with the provisional ledger", id)
+		}
+	}
+	table.DoValidatedLedger(258, map[[32]byte]bool{activated: true}, nil)
+	if !table.IsEnabled(activated) || !table.HasUnsupportedEnabled() || !table.IsBlocked() {
+		t.Fatal("confirmation did not block on the unsupported amendment")
+	}
+}
+
+func TestUnsupportedActivationRemainsBlockedAcrossValidation(t *testing.T) {
 	table := NewTable()
 	table.DoValidatedLedger(256, nil, nil)
 	table.Enable(unknownAmendment)
-	before := table.IsBlocked()
+	if !table.IsBlocked() {
+		t.Fatal("enabling an unsupported amendment did not block")
+	}
 	table.DoValidatedLedger(512, nil, map[[32]byte]uint32{unknownAmendment: 123})
-	if table.IsBlocked() != before {
-		t.Fatal("late parent attributed a child activation to the validated chain")
+	if !table.IsBlocked() {
+		t.Fatal("late validation cleared an established block")
 	}
 	if !table.IsEnabled(unknownAmendment) || table.FindEntry("") != unknownAmendment {
 		t.Fatal("lost the live amendment entry")
@@ -68,6 +93,23 @@ func TestLateParentDoesNotCommitSuccessorActivation(t *testing.T) {
 	table.DoValidatedLedger(769, nil, nil)
 	if !table.IsBlocked() {
 		t.Fatal("lost an established amendment block")
+	}
+}
+
+func TestFeatureSnapshotKeepsActivationAheadOfValidation(t *testing.T) {
+	table := NewTable()
+	table.DoValidatedLedger(256, nil, nil)
+	table.RecordFeatureActivations([][32]byte{unknownAmendment})
+	table.DoValidatedLedger(512, nil, map[[32]byte]uint32{unknownAmendment: 123})
+	if !table.FeatureSnapshot().IsEnabled(unknownAmendment) || table.FindEntry("") != unknownAmendment {
+		t.Fatal("late parent hid a live feature")
+	}
+	if at, ok := table.FirstUnsupportedExpected(); !ok || at != 123+majorityTimeSeconds {
+		t.Fatal("a feature query lost the validated majority warning")
+	}
+	table.DoValidatedLedger(513, map[[32]byte]bool{unknownAmendment: true}, nil)
+	if !table.IsBlocked() || !table.FeatureSnapshot().IsEnabled(unknownAmendment) {
+		t.Fatal("lost the validated activation")
 	}
 }
 
@@ -177,6 +219,32 @@ func TestDoValidatedLedger_FirstUnsupportedExpected(t *testing.T) {
 	}
 	if !tbl.IsBlocked() {
 		t.Fatal("node must be blocked after the unsupported amendment activates")
+	}
+}
+
+func TestDoValidatedLedger_KeepsMajorityEntries(t *testing.T) {
+	tbl := NewTable()
+	tbl.AddEntry(FeatureMPTokensV2, "MPTokensV2")
+	tbl.UpVote(FeatureMPTokensV2)
+	tbl.DoValidatedLedger(257, nil, map[[32]byte]uint32{
+		FeatureMPTokensV2: 100,
+		unknownAmendment:  200,
+	})
+	if at, ok := tbl.FirstUnsupportedExpected(); !ok || at != 100+majorityTimeSeconds {
+		t.Fatalf("first projected activation = (%d, %t), want the earlier majority", at, ok)
+	}
+	tbl.DoValidatedLedger(513, nil, nil)
+	if _, ok := tbl.FirstUnsupportedExpected(); ok {
+		t.Fatal("lost majorities must clear the projected activation")
+	}
+	if name, ok := tbl.EntryName(unknownAmendment); !ok || name != "" {
+		t.Fatalf("previous majority entry = (%q, %t), want an unnamed entry", name, ok)
+	}
+	if name, ok := tbl.EntryName(FeatureMPTokensV2); !ok || name != "MPTokensV2" {
+		t.Fatalf("operator entry = (%q, %t), want the existing name", name, ok)
+	}
+	if !tbl.IsUpVoted(FeatureMPTokensV2) || tbl.IsSupported(FeatureMPTokensV2) || tbl.IsUpVoted(unknownAmendment) {
+		t.Fatal("majority changes altered support or local votes")
 	}
 }
 

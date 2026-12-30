@@ -593,6 +593,11 @@ func TestService_FastLoadRestoresPersistedValidatedLedger(t *testing.T) {
 }
 
 func TestService_FastLoadSameHeightSwitchRemainsProvisionalUntilValidated(t *testing.T) {
+	t.Run("replacement reaches quorum", func(t *testing.T) { testFastLoadReplacement(t, false) })
+	t.Run("child reaches quorum first", func(t *testing.T) { testFastLoadReplacement(t, true) })
+}
+
+func testFastLoadReplacement(t *testing.T, validateChildFirst bool) {
 	ctx := context.Background()
 	db := newTestNodeStore(t, 10_000)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
@@ -678,6 +683,19 @@ func TestService_FastLoadSameHeightSwitchRemainsProvisionalUntilValidated(t *tes
 
 	require.True(t, table.IsEnabled(amendment.FeatureDID))
 	require.False(t, table.IsEnabled(amendment.FeatureAMM))
+	if validateChildFirst {
+		seq, err := svc.AcceptConsensusResult(ctx, replacement, nil, nil, replacement.CloseTime().Add(time.Second), true)
+		require.NoError(t, err)
+		child := svc.GetClosedLedger()
+		require.Equal(t, replacementHash, child.ParentHash())
+		svc.SetValidatedLedgerAt(seq, child.Hash(), child.CloseTime())
+		require.Equal(t, child.Hash(), svc.GetValidatedLedger().Hash())
+		require.False(t, svc.IsFastLoadProvisional())
+		require.False(t, table.IsEnabled(amendment.FeatureDID))
+		require.True(t, table.IsEnabled(amendment.FeatureAMM))
+		require.True(t, table.IsVetoed(amendment.FeatureDID))
+		return
+	}
 	validated := make(chan [32]byte, 1)
 	svc.SetOnValidatedLedger(func(seq uint32, hash, _ [32]byte) {
 		if seq == replacement.Sequence() {

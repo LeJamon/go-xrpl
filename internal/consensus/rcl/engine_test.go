@@ -4312,11 +4312,7 @@ func TestShouldPause_AheadAndLaggards(t *testing.T) {
 	}
 }
 
-// TestShouldPause_BootstrapEarlyOut pins the early-out at
-// Consensus.h:1269-1276: shouldPause MUST return false before the node
-// has ever fully validated a ledger. Without this guard a fresh
-// validator could pause itself out of the very first round and never
-// emit anything — the network would never reach consensus.
+// A validator with no fully validated ledger can start its first round.
 func TestShouldPause_BootstrapEarlyOut(t *testing.T) {
 	adaptor := newMockAdaptor()
 	adaptor.validator = true
@@ -4345,7 +4341,7 @@ func TestShouldPause_BootstrapEarlyOut(t *testing.T) {
 	engine.mu.Unlock()
 
 	if paused {
-		t.Fatalf("shouldPause must return false before any prior validation (bootstrap); a fresh node never pauses out of round 1")
+		t.Fatal("shouldPause must return false without a fully validated ledger")
 	}
 }
 
