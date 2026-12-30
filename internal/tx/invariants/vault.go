@@ -898,6 +898,40 @@ func (c *vvChecker) transferRate(a vvAsset) uint32 {
 	return issuer.TransferRate
 }
 
+func (v vvVault) isDebit(exact, rounded state.XRPLNumber) bool {
+	if v.leVersion == vault.VaultVersionFixedPrecision {
+		return exact.Signum() < 0
+	}
+	return rounded.Signum() < 0
+}
+
+func (c *vvChecker) reconcileDebitTotals(operation string, after vvVault, scale int, exact, rounded state.XRPLNumber) string {
+	before := c.beforeVault[0]
+	available := after.assetsAvailable.Sub(before.assetsAvailable)
+	// Fixed-precision totals cache a floored sum. Only the available balance
+	// tracks the transfer exactly, even when the total crosses a power of ten.
+	if after.leVersion == vault.VaultVersionFixedPrecision {
+		if available.Cmp(exact) != 0 {
+			return operation + " and assets available must add up"
+		}
+		return ""
+	}
+	matches := func(change state.XRPLNumber) bool {
+		change = after.asset.round(change, scale)
+		if c.fixCleanup3_4_0Enabled() {
+			return c.agreesWithinOneUnit(change, rounded, after.asset, scale)
+		}
+		return change.Cmp(rounded) == 0
+	}
+	if !matches(after.assetsTotal.Sub(before.assetsTotal)) {
+		return operation + " and assets outstanding must add up"
+	}
+	if !matches(available) {
+		return operation + " and assets available must add up"
+	}
+	return ""
+}
+
 func (c *vvChecker) reconcileWithdrawAssets(beforeVault, afterVault vvVault, vaultAsset vvAsset) string {
 	maybeVaultDeltaAssets, ok := c.deltaAssets(vaultAsset, afterVault.pseudoID)
 	zeroDeltaIsLegitimate := c.rules != nil && c.fixCleanup3_4_0Enabled() &&
@@ -915,7 +949,7 @@ func (c *vvChecker) reconcileWithdrawAssets(beforeVault, afterVault vvVault, vau
 	minScale := c.vaultMinScale(vaultAsset, afterVault, maybeVaultDeltaAssets, totalDelta, availableDelta)
 
 	vaultPseudoDeltaAssets := vaultAsset.round(maybeVaultDeltaAssets.delta, minScale)
-	if !zeroDeltaIsLegitimate && vaultPseudoDeltaAssets.Signum() >= 0 {
+	if !zeroDeltaIsLegitimate && !afterVault.isDebit(maybeVaultDeltaAssets.delta, vaultPseudoDeltaAssets) {
 		return "withdrawal must decrease vault balance"
 	}
 
@@ -980,23 +1014,7 @@ func (c *vvChecker) reconcileWithdrawAssets(beforeVault, afterVault vvVault, vau
 		}
 	}
 
-	assetTotalDelta := vaultAsset.round(afterVault.assetsTotal.Sub(beforeVault.assetsTotal), minScale)
-	addsUp := assetTotalDelta.Cmp(vaultPseudoDeltaAssets) == 0
-	if c.rules != nil && c.fixCleanup3_4_0Enabled() {
-		addsUp = c.agreesWithinOneUnit(assetTotalDelta, vaultPseudoDeltaAssets, vaultAsset, minScale)
-	}
-	if !addsUp {
-		return "withdrawal and assets outstanding must add up"
-	}
-	assetAvailableDelta := vaultAsset.round(afterVault.assetsAvailable.Sub(beforeVault.assetsAvailable), minScale)
-	addsUp = assetAvailableDelta.Cmp(vaultPseudoDeltaAssets) == 0
-	if c.rules != nil && c.fixCleanup3_4_0Enabled() {
-		addsUp = c.agreesWithinOneUnit(assetAvailableDelta, vaultPseudoDeltaAssets, vaultAsset, minScale)
-	}
-	if !addsUp {
-		return "withdrawal and assets available must add up"
-	}
-	return ""
+	return c.reconcileDebitTotals("withdrawal", afterVault, minScale, maybeVaultDeltaAssets.delta, vaultPseudoDeltaAssets)
 }
 
 func (c *vvChecker) finalizeClawback(afterVault vvVault, beforeShares *vvShares) string {
@@ -1041,26 +1059,12 @@ func (c *vvChecker) reconcileClawbackAssets(beforeVault, afterVault vvVault, vau
 		availableDelta := vaultAsset.makeDelta(beforeVault.assetsAvailable, afterVault.assetsAvailable)
 		minScale := c.vaultMinScale(vaultAsset, afterVault, maybeVaultDeltaAssets, totalDelta, availableDelta)
 		vaultDeltaAssets := vaultAsset.round(maybeVaultDeltaAssets.delta, minScale)
-		if vaultDeltaAssets.Signum() >= 0 {
+		if !afterVault.isDebit(maybeVaultDeltaAssets.delta, vaultDeltaAssets) {
 			return "clawback must decrease vault balance"
 		}
-		assetsTotalDelta := vaultAsset.round(afterVault.assetsTotal.Sub(beforeVault.assetsTotal), minScale)
-		addsUp := assetsTotalDelta.Cmp(vaultDeltaAssets) == 0
-		if c.rules != nil && c.fixCleanup3_4_0Enabled() {
-			addsUp = c.agreesWithinOneUnit(assetsTotalDelta, vaultDeltaAssets, vaultAsset, minScale)
-		}
-		if !addsUp {
-			return "clawback and assets outstanding must add up"
-		}
-		assetAvailableDelta := vaultAsset.round(afterVault.assetsAvailable.Sub(beforeVault.assetsAvailable), minScale)
-		addsUp = assetAvailableDelta.Cmp(vaultDeltaAssets) == 0
-		if c.rules != nil && c.fixCleanup3_4_0Enabled() {
-			addsUp = c.agreesWithinOneUnit(assetAvailableDelta, vaultDeltaAssets, vaultAsset, minScale)
-		}
-		if !addsUp {
-			return "clawback and assets available must add up"
-		}
-	} else if !beforeVault.holdsNoAssets() {
+		return c.reconcileDebitTotals("clawback", afterVault, minScale, maybeVaultDeltaAssets.delta, vaultDeltaAssets)
+	}
+	if !beforeVault.holdsNoAssets() {
 		return "clawback must change vault balance"
 	}
 	return ""
