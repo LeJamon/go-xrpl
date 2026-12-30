@@ -153,6 +153,10 @@ func TestFeatureVoteBeforeActivationQuorum(t *testing.T) {
 	}
 	require.EqualValues(t, 512, svc.GetValidatedLedgerIndex())
 	require.EqualValues(t, 513, tip.Sequence())
+	before := adaptor.WrapLedger(svc.GetValidatedLedger())
+	after := adaptor.WrapLedger(tip)
+	require.Contains(t, a.GetAmendmentVote(before), id)
+	require.NotContains(t, a.GetAmendmentVote(after), id)
 	require.True(t, table.NeedValidatedLedger(513))
 	require.True(t, svc.IsAmendmentBlocked())
 	require.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
@@ -174,6 +178,8 @@ func TestFeatureVoteBeforeActivationQuorum(t *testing.T) {
 			svc.SetValidatedLedgerAt(513, tip.Hash(), tip.CloseTime())
 			require.Equal(t, []consensus.OperatingMode{consensus.OpModeConnected}, modes)
 			require.EqualValues(t, 513, svc.GetValidatedLedgerIndex())
+			require.Contains(t, a.GetAmendmentVote(before), id)
+			require.NotContains(t, a.GetAmendmentVote(after), id)
 			require.True(t, table.IsEnabled(id))
 			require.True(t, table.IsEnabled(unknown))
 		}

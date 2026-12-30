@@ -591,7 +591,7 @@ omit one to use rippled's `TxQ::Setup` default, or set it explicitly
   blocking consensus. Independent maintenance drains expired rows in bounded
   batches even while archive writes are idle.
 - **`[amendments]`** — `upvote` and `veto` set initial votes by amendment name.
-  An amendment must not appear in both lists. With SQLite or PostgreSQL, the
+  An upvote takes precedence over a veto in these lists. With SQLite or PostgreSQL, the
   node imports these preferences when it creates the vote table. Once that
   table exists, even if empty, use the admin `feature` RPC to change votes.
   The CLI requires `database_path`. Only programmatic callers that omit the

@@ -340,7 +340,7 @@ type adaptorLedgers interface {
 	WithValidatorDuty(fn func() error) error
 	SetValidatedLedgerAgeClock(now func() time.Time)
 	SetOnValidatedLedger(handler func(seq uint32, hash, parentHash [32]byte))
-	SetOnAmendmentBlocked(handler func(activation bool))
+	SetAmendmentCallbacks(isUNLBlocked func() bool, onBlocked func())
 
 	OpenLedgerTxs() [][]byte
 	OpenLedgerHasTx(hash [32]byte) (bool, error)
@@ -544,10 +544,8 @@ func New(cfg Config) *Adaptor {
 	if cfg.LedgerService != nil {
 		cfg.LedgerService.SetValidatedLedgerAgeClock(a.Now)
 		cfg.LedgerService.SetOnValidatedLedger(a.onValidatedLedger)
-		cfg.LedgerService.SetOnAmendmentBlocked(func(activation bool) {
-			if activation || !a.IsUNLBlocked() {
-				a.SetOperatingMode(consensus.OpModeConnected)
-			}
+		cfg.LedgerService.SetAmendmentCallbacks(a.IsUNLBlocked, func() {
+			a.SetOperatingMode(consensus.OpModeConnected)
 		})
 	}
 	return a

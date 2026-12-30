@@ -640,12 +640,20 @@ func (s *Service) SetOnValidatedLedger(handler func(seq uint32, hash, parentHash
 	s.onValidatedLedger = handler
 }
 
-// SetOnAmendmentBlocked reports an unsupported local activation (true) or
-// a newly detected block from a validated ledger (false) after publication.
-func (s *Service) SetOnAmendmentBlocked(handler func(activation bool)) {
+// SetAmendmentCallbacks wires the validation-time UNL check and the
+// post-publication notification for an amendment block.
+func (s *Service) SetAmendmentCallbacks(isUNLBlocked func() bool, onBlocked func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.onAmendmentBlocked = handler
+	s.isUNLBlocked = isUNLBlocked
+	s.onAmendmentBlocked = onBlocked
+}
+
+func (s *Service) amendmentUNLBlocked() bool {
+	s.mu.RLock()
+	check := s.isUNLBlocked
+	s.mu.RUnlock()
+	return s.amendmentTable != nil && check != nil && check()
 }
 
 type validatedLedgerNotification struct {
@@ -683,7 +691,7 @@ type transactionResultSource interface {
 	ForEachTransactionContext(context.Context, func(txHash [32]byte, txData []byte) bool) error
 }
 
-func (s *Service) recordFeatureActivations(staged *stagedTransactionResults) func(bool) {
+func (s *Service) recordFeatureActivations(staged *stagedTransactionResults) func() {
 	if s.amendmentTable == nil || staged == nil || len(staged.activations) == 0 {
 		return nil
 	}

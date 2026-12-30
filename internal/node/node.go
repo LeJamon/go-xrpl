@@ -654,10 +654,17 @@ func applyValidatorReloadContextWithGate(
 
 func configuredAmendmentVotes(cfg config.AmendmentsConfig, log xrpllog.Logger) []relationaldb.AmendmentVoteRecord {
 	var votes []relationaldb.AmendmentVoteRecord
+	upvotes := make(map[[32]byte]bool, len(cfg.Upvote))
 	add := func(name string, vetoed bool) {
 		f := amendment.FeatureByName(name)
 		if f == nil {
 			log.Warn("unknown amendment in [amendments], ignoring", "name", name)
+			return
+		}
+		if !vetoed {
+			upvotes[f.ID] = true
+		} else if upvotes[f.ID] {
+			log.Warn("ignoring configured veto for an upvoted amendment", "name", name)
 			return
 		}
 		votes = append(votes, relationaldb.AmendmentVoteRecord{

@@ -64,7 +64,7 @@ func (s *Service) acceptConsensusResult(
 	s.consensusWG.Add(1)
 	s.lifecycleMu.Unlock()
 	var notification validatedLedgerNotification
-	var onBlock func(bool)
+	var onBlock func()
 	var successor *PreparedPreferredLedger
 	defer func() {
 		s.consensusWG.Done()
@@ -79,7 +79,7 @@ func (s *Service) acceptConsensusResult(
 			successor.Release()
 		}
 		if onBlock != nil {
-			onBlock(true)
+			onBlock()
 		}
 		notification.notify()
 		timings.callback = time.Since(callbackStarted)

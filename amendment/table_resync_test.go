@@ -68,6 +68,58 @@ func TestProvisionalParentAfterUnsupportedActivation(t *testing.T) {
 	}
 }
 
+func TestProvisionalMajorityWarning(t *testing.T) {
+	table := NewTable()
+	table.SetProvisionalLedger(257, nil, map[[32]byte]uint32{unknownAmendment: 123})
+	confirmed := table.Clone()
+	confirmed.ResolveProvisionalLedger(false)
+	date, warned := confirmed.UnsupportedMajorityWarning()
+	if !warned || date == nil || *date != 123+majorityTimeSeconds {
+		t.Fatal("confirmation lost the startup warning")
+	}
+	*date = 0
+	if at, ok := confirmed.FirstUnsupportedExpected(); !ok || at != 123+majorityTimeSeconds {
+		t.Fatal("the warning exposed the table's projected date")
+	}
+	table.ResolveProvisionalLedger(true)
+	table.DoValidatedLedger(257, nil, nil)
+	if _, warned := table.UnsupportedMajorityWarning(); warned {
+		t.Fatal("retained a rejected startup warning")
+	}
+	confirmed.DoValidatedLedger(513, nil, nil)
+	confirmed.ApplyValidatedLedger(768, nil, true)
+	if date, warned := confirmed.UnsupportedMajorityWarning(); !warned || date != nil {
+		t.Fatal("a UNL block must defer the flag ledger warning check")
+	}
+	confirmed.ApplyValidatedLedger(769, &LedgerUpdate{}, false)
+	if _, warned := confirmed.UnsupportedMajorityWarning(); !warned {
+		t.Fatal("a non-flag ledger cleared the warning")
+	}
+	confirmed.ApplyValidatedLedger(1024, nil, false)
+	if _, warned := confirmed.UnsupportedMajorityWarning(); warned {
+		t.Fatal("retained the warning after the unblocked flag ledger")
+	}
+}
+
+func TestAmendmentWarningDuringDeferredBlock(t *testing.T) {
+	table := NewTable()
+	table.DoValidatedLedger(257, nil, map[[32]byte]uint32{unknownAmendment: 123})
+	table.ApplyValidatedLedger(513, &LedgerUpdate{Enabled: map[[32]byte]bool{unknownAmendment: true}}, true)
+	if date, warned := table.UnsupportedMajorityWarning(); !warned || date != nil {
+		t.Fatal("the existing warning must survive a UNL block without a stale date")
+	}
+	clone := table.Clone()
+	if !clone.ApplyValidatedLedger(514, nil, false) || !clone.IsBlocked() {
+		t.Fatal("lost the pending block on clone")
+	}
+	if _, warned := clone.UnsupportedMajorityWarning(); warned {
+		t.Fatal("amendment block must suppress the warning")
+	}
+	if table.IsBlocked() || !table.HasUnsupportedEnabled() {
+		t.Fatal("the clone altered the original deferred block")
+	}
+}
+
 func TestProvisionalRollbackKeepsIndependentUpdates(t *testing.T) {
 	table := NewTable()
 	shared, startupOnly, accepted := [32]byte{1}, [32]byte{2}, [32]byte{3}

@@ -761,7 +761,7 @@ func (e *Engine) sendValidation(ledger consensus.Ledger) {
 		}
 
 		// Amendment vote (flag ledgers only); nil when there's no vote to cast.
-		validation.Amendments = e.adaptor.GetAmendmentVote()
+		validation.Amendments = e.adaptor.GetAmendmentVote(ledger)
 	}
 
 	// Tie to the converged tx-set so peers tie-break concurrent same-seq

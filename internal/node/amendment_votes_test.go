@@ -115,6 +115,29 @@ func TestAmendmentVoteRestart(t *testing.T) {
 	})
 }
 
+func TestOverlappingAmendmentPreferences(t *testing.T) {
+	cfg := config.AmendmentsConfig{Upvote: []string{"DID"}, Veto: []string{"DID"}}
+	require.NoError(t, cfg.Validate())
+	id := amendment.FeatureDID
+	dir := t.TempDir()
+	for _, path := range []string{"", dir} {
+		withVoteLedger(t, path, cfg, func(services *types.ServiceGraph) {
+			table := services.Ledger().(*voteLedger).Table()
+			require.True(t, table.IsUpVoted(id))
+			require.False(t, table.IsVetoed(id))
+			ctx := &types.RpcContext{Context: t.Context(), Services: services, Role: types.RoleAdmin, ApiVersion: types.ApiVersion1}
+			_, rpcErr := (&handlers.FeatureMethod{}).Handle(ctx, json.RawMessage(`{"feature":"DID","vetoed":true}`))
+			require.Nil(t, rpcErr)
+			require.True(t, table.IsVetoed(id))
+		})
+	}
+	withVoteLedger(t, dir, cfg, func(services *types.ServiceGraph) {
+		table := services.Ledger().(*voteLedger).Table()
+		require.False(t, table.IsUpVoted(id))
+		require.True(t, table.IsVetoed(id))
+	})
+}
+
 func TestStoredAmendmentVoteNamesAndEligibility(t *testing.T) {
 	ctx := t.Context()
 	cfg := &config.Config{DatabasePath: t.TempDir()}

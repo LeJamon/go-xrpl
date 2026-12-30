@@ -331,7 +331,8 @@ type Service struct {
 
 	// Invoked after the validated tip advances and after mu is released.
 	onValidatedLedger  func(seq uint32, hash, parentHash [32]byte)
-	onAmendmentBlocked func(activation bool)
+	onAmendmentBlocked func()
+	isUNLBlocked       func() bool
 
 	networkLedgerState networkLedgerState
 
@@ -676,18 +677,15 @@ type amendmentAnchor struct {
 	haveQuorumState bool
 }
 
-type amendmentUpdate struct {
-	seq        uint32
-	hash       [32]byte
-	enabled    map[[32]byte]bool
-	majorities map[[32]byte]uint32
+func (s *Service) syncTable(l *ledger.Ledger, provisional, unlBlocked bool) {
+	update := s.readAmendments(context.Background(), l, false)
+	if update != nil {
+		update.Provisional = provisional
+	}
+	s.applyAmendments(l, update, unlBlocked)
 }
 
-func (s *Service) syncTable(l *ledger.Ledger) {
-	s.applyAmendments(s.readAmendments(context.Background(), l, false), false)
-}
-
-func (s *Service) readAmendments(ctx context.Context, l *ledger.Ledger, force bool) *amendmentUpdate {
+func (s *Service) readAmendments(ctx context.Context, l *ledger.Ledger, force bool) *amendment.LedgerUpdate {
 	if s.amendmentTable == nil || l == nil {
 		return nil
 	}
@@ -717,30 +715,31 @@ func (s *Service) readAmendments(ctx context.Context, l *ledger.Ledger, force bo
 			majorities[m.Amendment] = m.CloseTime
 		}
 	}
-	return &amendmentUpdate{seq: seq, hash: l.Hash(), enabled: enabled, majorities: majorities}
+	return &amendment.LedgerUpdate{Enabled: enabled, Majorities: majorities}
 }
 
-func (s *Service) applyAmendments(update *amendmentUpdate, provisional bool) {
-	if update == nil {
-		return
+func (s *Service) applyAmendments(l *ledger.Ledger, update *amendment.LedgerUpdate, unlBlocked bool) bool {
+	if s.amendmentTable == nil || l == nil {
+		return false
 	}
+	seq := l.Sequence()
 	anchor := s.amendmentAnchor
-	if (anchor == nil || anchor.haveQuorumState) && !s.amendmentTable.NeedValidatedLedger(update.seq) {
-		return
+	if (anchor == nil || anchor.haveQuorumState) && !s.amendmentTable.NeedValidatedLedger(seq) {
+		update = nil
+	} else if update == nil {
+		// A required read failed. Keep the prior window intact for retry.
+		return false
+	} else if update.Provisional {
+		s.amendmentAnchor = &amendmentAnchor{seq: seq, hash: l.Hash()}
+	} else if anchor != nil {
+		anchor.haveQuorumState = true
 	}
-	if provisional {
-		s.amendmentAnchor = &amendmentAnchor{seq: update.seq, hash: update.hash}
-		s.amendmentTable.SetProvisionalLedger(update.seq, update.enabled, update.majorities)
-	} else {
-		if anchor != nil {
-			anchor.haveQuorumState = true
-		}
-		s.amendmentTable.DoValidatedLedger(update.seq, update.enabled, update.majorities)
-	}
-	if s.amendmentTable.IsBlocked() {
+	blocked := s.amendmentTable.ApplyValidatedLedger(seq, update, unlBlocked)
+	if blocked {
 		s.logger.Error("amendment blocked: an unsupported amendment has activated; "+
-			"node can no longer validate new ledgers", "seq", update.seq)
+			"node can no longer validate new ledgers", "seq", seq)
 	}
+	return blocked
 }
 
 // Table returns the live amendment table shared with the consensus
@@ -804,6 +803,7 @@ func (s *Service) IsAmendmentBlocked() bool {
 
 // Start initializes the service with a genesis ledger.
 func (s *Service) Start() (err error) {
+	unlBlocked := s.amendmentUNLBlocked()
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
 	switch s.lifecycleState {
@@ -930,8 +930,7 @@ func (s *Service) Start() (err error) {
 		if err := s.installLoadedStartupLocked(selection.ledger, genesisLedger); err != nil {
 			return err
 		}
-		update := s.readAmendments(context.Background(), selection.ledger, false)
-		s.applyAmendments(update, selection.networkState == networkLedgerFastLoadProvisional)
+		s.syncTable(selection.ledger, selection.networkState == networkLedgerFastLoadProvisional, unlBlocked)
 	} else {
 		s.closedLedger = selection.ledger
 		s.putHistoryLocked(selection.ledger)
@@ -940,7 +939,7 @@ func (s *Service) Start() (err error) {
 			s.validatedSignTime = selection.ledger.CloseTime()
 			s.publishedLedgerSeq = selection.ledger.Sequence()
 			s.havePublished = true
-			s.syncTable(selection.ledger)
+			s.syncTable(selection.ledger, false, unlBlocked)
 		}
 	}
 	s.networkLedgerState = selection.networkState
