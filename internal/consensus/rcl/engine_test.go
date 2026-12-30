@@ -171,7 +171,8 @@ type mockAdaptor struct {
 	maxDisallowedSeq uint32
 
 	// Amendment vote stance for the R5.3 test. Empty means no vote.
-	amendmentVote [][32]byte
+	amendmentVote       [][32]byte
+	amendmentVoteLedger consensus.Ledger
 
 	// Load fee for R6b.5b — emitted as sfLoadFee. Zero by default.
 	loadFee uint32
@@ -614,9 +615,10 @@ func (a *mockAdaptor) GetFeeVote(consensus.Ledger) consensus.FeeVoteResult {
 	}
 }
 
-func (a *mockAdaptor) GetAmendmentVote() [][32]byte {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
+func (a *mockAdaptor) GetAmendmentVote(l consensus.Ledger) [][32]byte {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.amendmentVoteLedger = l
 	if len(a.amendmentVote) == 0 {
 		return nil
 	}
@@ -2497,11 +2499,13 @@ func TestSendValidation_FeeVoteOnlyOnFlagLedger(t *testing.T) {
 	adaptor.mu.Unlock()
 
 	engine.mu.Lock()
-	engine.sendValidation(&mockLedger{id: consensus.LedgerID{0x99}, seq: 255})
+	votingLedger := &mockLedger{id: consensus.LedgerID{0x99}, seq: 255}
+	engine.sendValidation(votingLedger)
 	engine.mu.Unlock()
 
 	adaptor.mu.RLock()
 	defer adaptor.mu.RUnlock()
+	require.Same(t, votingLedger, adaptor.amendmentVoteLedger)
 	if len(adaptor.validationsBroadcast) != 1 {
 		t.Fatalf("want one validation on seq=255, got %d", len(adaptor.validationsBroadcast))
 	}
@@ -2512,6 +2516,25 @@ func TestSendValidation_FeeVoteOnlyOnFlagLedger(t *testing.T) {
 	if len(flag.Amendments) != 1 {
 		t.Errorf("flag ledger must carry Amendments vote: got %d IDs", len(flag.Amendments))
 	}
+}
+
+func TestPartialValidationUsesVotingLedgerAmendments(t *testing.T) {
+	a := newMockAdaptor()
+	a.amendmentVote = [][32]byte{{7}}
+	cfg := DefaultConfig()
+	cfg.ManualTick = true
+	e := NewEngine(a, cfg)
+	require.NoError(t, e.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, e.Stop()) })
+	require.NoError(t, e.StartRound(consensus.RoundID{Seq: 511, ParentHash: a.lastLCL.ID()}, false))
+	voting := &mockLedger{id: consensus.LedgerID{2}, seq: 511}
+	e.mu.Lock()
+	e.sendValidation(voting)
+	e.mu.Unlock()
+	require.Same(t, voting, a.amendmentVoteLedger)
+	require.Len(t, a.validationsBroadcast, 1)
+	require.False(t, a.validationsBroadcast[0].Full)
+	require.Equal(t, a.amendmentVote, a.validationsBroadcast[0].Amendments)
 }
 
 // TestSendValidation_PreHardenedValidations_OmitsCookieAndServerVersion

@@ -9,6 +9,8 @@ import (
 	"maps"
 	"sort"
 	"sync"
+
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // majorityTimeSeconds is the duration an amendment must hold majority before it
@@ -20,6 +22,8 @@ const majorityTimeSeconds uint32 = 14 * 24 * 60 * 60
 // This is the central data structure for amendment management in the node.
 type Table struct {
 	mu sync.RWMutex
+
+	provisional *provisionalAmendments
 
 	// Accepted activations are visible to feature requests before validation.
 	accepted map[[32]byte]bool
@@ -36,14 +40,7 @@ type Table struct {
 	// Validated majority entries remain addressable after they lose majority.
 	entries map[[32]byte]string
 
-	// unsupportedEnabled is set once an amendment this build does not support
-	// becomes enabled. Cached counterpart of HasUnsupportedEnabled.
-	// Mirrors rippled's AmendmentTableImpl::unsupportedEnabled_.
-	unsupportedEnabled bool
-
-	// blocked is sticky: once an unsupported amendment activates the node can no
-	// longer validate new ledgers. Mirrors NetworkOPs::amendmentBlocked_.
-	blocked bool
+	ledgerStatus
 
 	// lastUpdateSeq is the sequence of the last validated ledger folded into the
 	// table by DoValidatedLedger. Mirrors AmendmentTableImpl::lastUpdateSeq_.
@@ -59,6 +56,39 @@ type Table struct {
 	// introspection (the `feature` command). nil until the first round.
 	// Mirrors AmendmentTableImpl::lastVote_.
 	lastVote *LastVote
+}
+
+type ledgerStatus struct {
+	unsupportedEnabled bool
+	blocked            bool
+	warned             bool
+}
+
+func (s *ledgerStatus) validate(seq uint32, projected bool) {
+	if s.blocked {
+		return
+	}
+	if s.unsupportedEnabled {
+		s.blocked = true
+	} else if !s.warned || protocol.IsFlagLedger(seq) {
+		s.warned = projected
+	}
+}
+
+// Fast load can be replaced at the same sequence before quorum. Only
+// ledger-derived changes are provisional, never operator preferences.
+type provisionalAmendments struct {
+	ledgerStatus
+	enabled  map[[32]byte]bool
+	entries  map[[32]byte]bool
+	replaced bool
+}
+
+// LedgerUpdate holds a complete amendment snapshot from a ledger.
+type LedgerUpdate struct {
+	Enabled     map[[32]byte]bool
+	Majorities  map[[32]byte]uint32
+	Provisional bool
 }
 
 // LastVote captures the per-amendment tallies from the most recent amendment
@@ -114,10 +144,27 @@ func (t *Table) IsSupported(featureID [32]byte) bool {
 func (t *Table) Enable(featureID [32]byte) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.enableLocked(featureID, true)
+}
+
+func (t *Table) enableLocked(featureID [32]byte, local bool) {
+	if p := t.provisional; p != nil {
+		delete(p.enabled, featureID)
+		delete(p.entries, featureID)
+	}
 	delete(t.accepted, featureID)
 	t.enabled[featureID] = true
 	if !isSupported(featureID) {
-		t.unsupportedEnabled = true
+		t.recordUnsupportedLocked(local)
+	}
+}
+
+func (t *Table) recordUnsupportedLocked(local bool) {
+	t.unsupportedEnabled = true
+	t.blocked = t.blocked || local
+	if p := t.provisional; p != nil {
+		p.unsupportedEnabled = true
+		p.blocked = p.blocked || local
 	}
 }
 
@@ -190,6 +237,9 @@ func (t *Table) AddEntry(featureID [32]byte, name string) {
 	if existing, ok := t.entries[featureID]; ok && name == "" {
 		name = existing
 	}
+	if t.provisional != nil {
+		delete(t.provisional.entries, featureID)
+	}
 	t.entries[featureID] = name
 }
 
@@ -212,6 +262,10 @@ func (t *Table) RecordFeatureActivations(ids [][32]byte) {
 	for _, id := range ids {
 		t.accepted[id] = true
 		if !isSupported(id) {
+			t.recordUnsupportedLocked(true)
+			if p := t.provisional; p != nil {
+				delete(p.entries, id)
+			}
 			if _, named := t.entries[id]; !named {
 				t.entries[id] = ""
 			}
@@ -304,11 +358,8 @@ func (t *Table) Desired() [][32]byte {
 	return result
 }
 
-// HasUnsupportedEnabled returns the sticky unsupportedEnabled flag: true once an
-// amendment this build does not support has been enabled. It reads the cached
-// flag (the same value DoValidatedLedger uses to engage blocking) rather than
-// re-scanning the enabled set, so the two never disagree. Mirrors rippled's
-// AmendmentTableImpl::unsupportedEnabled_.
+// HasUnsupportedEnabled reports activation even when a UNL block defers
+// the operational amendment block.
 func (t *Table) HasUnsupportedEnabled() bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -338,6 +389,21 @@ func (t *Table) IsBlocked() bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return t.blocked
+}
+
+// UnsupportedMajorityWarning reports the admin warning and its optional date.
+// A lost majority clears the date before the next flag ledger clears the warning.
+func (t *Table) UnsupportedMajorityWarning() (expected *uint32, warned bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.blocked || !t.warned {
+		return nil, false
+	}
+	if t.firstUnsupportedExpected == nil {
+		return nil, true
+	}
+	at := *t.firstUnsupportedExpected
+	return &at, true
 }
 
 // FirstUnsupportedExpected returns the projected activation time (XRPL epoch
@@ -388,9 +454,8 @@ func (t *Table) LastVote() *LastVote {
 }
 
 // NeedValidatedLedger reports whether DoValidatedLedger should run for the
-// ledger at seq. Amendment state can only change at flag ledgers (every 256),
-// so it returns true only when seq and the last folded-in ledger fall in
-// different 256-ledger windows. Mirrors AmendmentTableImpl::needValidatedLedger.
+// ledger at seq. A rejected startup ledger also needs a fresh projection
+// when the replacement falls in the same 256-ledger window.
 //
 // The (seq-1) underflow at the initial lastUpdateSeq==0 is intentional and
 // matches rippled bit-for-bit: (0-1)/256 wraps to a sentinel window so the first
@@ -398,35 +463,112 @@ func (t *Table) LastVote() *LastVote {
 func (t *Table) NeedValidatedLedger(seq uint32) bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return ((seq - 1) / 256) != ((t.lastUpdateSeq - 1) / 256)
+	if t.provisional != nil && t.provisional.replaced {
+		return true
+	}
+	return ((seq - 1) / protocol.FlagLedgerInterval) != ((t.lastUpdateSeq - 1) / protocol.FlagLedgerInterval)
 }
 
-// DoValidatedLedger re-syncs the in-memory table from a validated flag ledger:
-// it enables every amendment in `enabled` and recomputes
-// firstUnsupportedExpected from `majorities` (amendment hash → majority close
-// time in XRPL epoch seconds). Blocking is engaged once an unsupported
-// amendment is enabled. Mirrors AmendmentTableImpl::doValidatedLedger.
-func (t *Table) DoValidatedLedger(seq uint32, enabled map[[32]byte]bool, majorities map[[32]byte]uint32) {
-	// enable() locks internally; run it before taking the lock, as rippled does.
-	for id := range enabled {
-		t.Enable(id)
-	}
+// SetProvisionalLedger installs the startup ledger pending network confirmation.
+func (t *Table) SetProvisionalLedger(seq uint32, enabled map[[32]byte]bool, majorities map[[32]byte]uint32) {
+	t.ApplyValidatedLedger(seq, &LedgerUpdate{Enabled: enabled, Majorities: majorities, Provisional: true}, false)
+}
 
+func (t *Table) provisionalSnapshotLocked(update *LedgerUpdate) *provisionalAmendments {
+	p := &provisionalAmendments{
+		enabled:      make(map[[32]byte]bool),
+		entries:      make(map[[32]byte]bool),
+		ledgerStatus: t.ledgerStatus,
+	}
+	for id := range update.Enabled {
+		if !t.enabled[id] {
+			p.enabled[id] = true
+		}
+	}
+	for id := range update.Majorities {
+		if _, known := t.entries[id]; !known && !isSupported(id) {
+			p.entries[id] = true
+		}
+	}
+	return p
+}
+
+// ResolveProvisionalLedger keeps a rejected startup projection in place until
+// the replacement can be read, even when both ledgers share a voting window.
+func (t *Table) ResolveProvisionalLedger(replaced bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.provisional == nil || t.provisional.replaced {
+		return
+	}
+	if replaced {
+		t.provisional.replaced = true
+	} else {
+		t.provisional = nil
+	}
+}
+
+// DoValidatedLedger applies a full validated snapshot with no UNL block.
+func (t *Table) DoValidatedLedger(seq uint32, enabled map[[32]byte]bool, majorities map[[32]byte]uint32) {
+	t.ApplyValidatedLedger(seq, &LedgerUpdate{Enabled: enabled, Majorities: majorities}, false)
+}
+
+// ApplyValidatedLedger reports whether this validation newly blocked the node.
+// A nil update reuses the current voting window's amendment state.
+func (t *Table) ApplyValidatedLedger(seq uint32, update *LedgerUpdate, unlBlocked bool) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	wasBlocked := t.blocked
+	var startup *provisionalAmendments
+	if update != nil {
+		if update.Provisional {
+			startup = t.provisionalSnapshotLocked(update)
+		}
+		t.validatedLedgerLocked(seq, update)
+	}
+	if !unlBlocked {
+		projected := t.firstUnsupportedExpected != nil
+		t.ledgerStatus.validate(seq, projected)
+		if p := t.provisional; p != nil {
+			p.ledgerStatus.validate(seq, projected)
+		}
+	}
+	if startup != nil {
+		t.provisional = startup
+	}
+	return !wasBlocked && t.blocked
+}
+
+func (t *Table) validatedLedgerLocked(seq uint32, update *LedgerUpdate) {
+	if p := t.provisional; p != nil && p.replaced {
+		for id := range p.enabled {
+			delete(t.enabled, id)
+		}
+		for id := range p.entries {
+			delete(t.entries, id)
+		}
+		t.ledgerStatus = p.ledgerStatus
+		t.provisional = nil
+	}
+	for id := range update.Enabled {
+		t.enableLocked(id, false)
+	}
 	t.lastUpdateSeq = seq
 
 	var earliest uint32
 	haveEarliest := false
-	for hash, closeTime := range majorities {
+	for hash, closeTime := range update.Majorities {
 		if isSupported(hash) {
 			continue
+		}
+		if p := t.provisional; p != nil {
+			delete(p.entries, hash)
 		}
 		if _, known := t.entries[hash]; !known {
 			t.entries[hash] = ""
 		}
-		if t.enabled[hash] {
+		if t.enabled[hash] || t.accepted[hash] {
 			continue
 		}
 		if !haveEarliest || closeTime < earliest {
@@ -439,10 +581,6 @@ func (t *Table) DoValidatedLedger(seq uint32, enabled map[[32]byte]bool, majorit
 		t.firstUnsupportedExpected = &projected
 	} else {
 		t.firstUnsupportedExpected = nil
-	}
-
-	if t.unsupportedEnabled {
-		t.blocked = true
 	}
 }
 
@@ -471,9 +609,16 @@ func (t *Table) Clone() *Table {
 	for id, name := range t.entries {
 		clone.entries[id] = name
 	}
+	if p := t.provisional; p != nil {
+		clone.provisional = &provisionalAmendments{
+			enabled:      maps.Clone(p.enabled),
+			entries:      maps.Clone(p.entries),
+			ledgerStatus: p.ledgerStatus,
+			replaced:     p.replaced,
+		}
+	}
 	clone.accepted = maps.Clone(t.accepted)
-	clone.unsupportedEnabled = t.unsupportedEnabled
-	clone.blocked = t.blocked
+	clone.ledgerStatus = t.ledgerStatus
 	clone.lastUpdateSeq = t.lastUpdateSeq
 	if t.firstUnsupportedExpected != nil {
 		v := *t.firstUnsupportedExpected

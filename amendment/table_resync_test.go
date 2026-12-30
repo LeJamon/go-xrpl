@@ -9,16 +9,225 @@ import "testing"
 // unknownAmendment is a hash not present in the registry.
 var unknownAmendment = [32]byte{0xDE, 0xAD, 0xBE, 0xEF}
 
+func TestProvisionalAmendmentReplacement(t *testing.T) {
+	table := NewTable()
+	named, anonymous := [32]byte{1}, [32]byte{2}
+	table.Enable(FeatureDID)
+	table.SetProvisionalLedger(257,
+		map[[32]byte]bool{FeatureDID: true, unknownAmendment: true},
+		map[[32]byte]uint32{anonymous: 123, named: 456},
+	)
+	if !table.IsBlocked() || table.NeedValidatedLedger(257) {
+		t.Fatal("the provisional ledger was not installed")
+	}
+	table.AddEntry(named, "operator")
+	table.UpVote(named)
+	confirmed := table.Clone()
+	confirmed.ResolveProvisionalLedger(false)
+	if !confirmed.IsBlocked() || confirmed.NeedValidatedLedger(257) {
+		t.Fatal("confirming the same ledger lost its amendment state")
+	}
+
+	table.ResolveProvisionalLedger(true)
+	if !table.IsBlocked() || !table.HasUnsupportedEnabled() || !table.NeedValidatedLedger(257) {
+		t.Fatal("the startup block must remain until the replacement is available")
+	}
+	table.DoValidatedLedger(257, map[[32]byte]bool{FeatureAMM: true}, nil)
+	if table.IsBlocked() || table.HasUnsupportedEnabled() || table.NeedValidatedLedger(257) || !table.IsEnabled(FeatureAMM) {
+		t.Fatal("the rejected ledger still blocks validation or the replacement was not installed")
+	}
+	if _, ok := table.FirstUnsupportedExpected(); ok {
+		t.Fatal("retained the rejected ledger's majority projection")
+	}
+	if _, ok := table.EntryName(anonymous); ok {
+		t.Fatal("retained the rejected ledger's anonymous entry")
+	}
+	if name, ok := table.EntryName(named); !ok || name != "operator" || !table.IsUpVoted(named) {
+		t.Fatal("replacement dropped the operator entry")
+	}
+	if !table.IsEnabled(FeatureDID) || table.IsEnabled(unknownAmendment) {
+		t.Fatal("replacement must remove only provisional activations")
+	}
+}
+
+func TestProvisionalParentAfterUnsupportedActivation(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		table := NewTable()
+		table.SetProvisionalLedger(512, nil, nil)
+		table.RecordFeatureActivations([][32]byte{unknownAmendment})
+		if !table.IsBlocked() || !table.HasUnsupportedEnabled() {
+			t.Fatal("activation must block immediately")
+		}
+		table.ResolveProvisionalLedger(replace)
+		if replace {
+			table.DoValidatedLedger(512, nil, nil)
+		}
+		if !table.IsBlocked() || !table.HasUnsupportedEnabled() || !table.FeatureSnapshot().IsEnabled(unknownAmendment) {
+			t.Fatalf("lost activation when resolving provisional parent, replaced %t", replace)
+		}
+	}
+}
+
+func TestProvisionalMajorityWarning(t *testing.T) {
+	table := NewTable()
+	table.SetProvisionalLedger(257, nil, map[[32]byte]uint32{unknownAmendment: 123})
+	confirmed := table.Clone()
+	confirmed.ResolveProvisionalLedger(false)
+	date, warned := confirmed.UnsupportedMajorityWarning()
+	if !warned || date == nil || *date != 123+majorityTimeSeconds {
+		t.Fatal("confirmation lost the startup warning")
+	}
+	*date = 0
+	if at, ok := confirmed.FirstUnsupportedExpected(); !ok || at != 123+majorityTimeSeconds {
+		t.Fatal("the warning exposed the table's projected date")
+	}
+	table.ResolveProvisionalLedger(true)
+	table.DoValidatedLedger(257, nil, nil)
+	if _, warned := table.UnsupportedMajorityWarning(); warned {
+		t.Fatal("retained a rejected startup warning")
+	}
+	confirmed.DoValidatedLedger(513, nil, nil)
+	confirmed.ApplyValidatedLedger(768, nil, true)
+	if date, warned := confirmed.UnsupportedMajorityWarning(); !warned || date != nil {
+		t.Fatal("a UNL block must defer the flag ledger warning check")
+	}
+	confirmed.ApplyValidatedLedger(769, &LedgerUpdate{}, false)
+	if _, warned := confirmed.UnsupportedMajorityWarning(); !warned {
+		t.Fatal("a non-flag ledger cleared the warning")
+	}
+	confirmed.ApplyValidatedLedger(1024, nil, false)
+	if _, warned := confirmed.UnsupportedMajorityWarning(); warned {
+		t.Fatal("retained the warning after the unblocked flag ledger")
+	}
+}
+
+func TestAmendmentWarningDuringDeferredBlock(t *testing.T) {
+	table := NewTable()
+	table.DoValidatedLedger(257, nil, map[[32]byte]uint32{unknownAmendment: 123})
+	table.ApplyValidatedLedger(513, &LedgerUpdate{Enabled: map[[32]byte]bool{unknownAmendment: true}}, true)
+	if date, warned := table.UnsupportedMajorityWarning(); !warned || date != nil {
+		t.Fatal("the existing warning must survive a UNL block without a stale date")
+	}
+	clone := table.Clone()
+	if !clone.ApplyValidatedLedger(514, nil, false) || !clone.IsBlocked() {
+		t.Fatal("lost the pending block on clone")
+	}
+	if _, warned := clone.UnsupportedMajorityWarning(); warned {
+		t.Fatal("amendment block must suppress the warning")
+	}
+	if table.IsBlocked() || !table.HasUnsupportedEnabled() {
+		t.Fatal("the clone altered the original deferred block")
+	}
+}
+
+func TestProvisionalRollbackKeepsIndependentUpdates(t *testing.T) {
+	table := NewTable()
+	shared, startupOnly, accepted := [32]byte{1}, [32]byte{2}, [32]byte{3}
+	table.SetProvisionalLedger(257,
+		map[[32]byte]bool{unknownAmendment: true, FeatureDID: true},
+		map[[32]byte]uint32{shared: 123, startupOnly: 234, accepted: 345},
+	)
+	table.DoValidatedLedger(514,
+		map[[32]byte]bool{unknownAmendment: true, FeatureAMM: true},
+		map[[32]byte]uint32{shared: 123},
+	)
+	if !table.IsEnabled(FeatureDID) {
+		t.Fatal("rolled back the startup ledger without ancestry proof")
+	}
+	withActivation := table.Clone()
+	withActivation.RecordFeatureActivations([][32]byte{accepted})
+	for _, current := range []*Table{table, withActivation} {
+		current.ResolveProvisionalLedger(true)
+		current.DoValidatedLedger(515, nil, nil)
+		if current.IsEnabled(FeatureDID) || !current.IsEnabled(FeatureAMM) || !current.IsEnabled(unknownAmendment) {
+			t.Fatal("rollback must retain independently validated activations")
+		}
+		if !current.HasUnsupportedEnabled() || !current.IsBlocked() {
+			t.Fatal("rollback cleared the independently confirmed block")
+		}
+		if _, ok := current.EntryName(shared); !ok {
+			t.Fatal("lost the independently validated majority entry")
+		}
+		if _, ok := current.EntryName(startupOnly); ok {
+			t.Fatal("retained a rejected majority entry")
+		}
+	}
+	if _, ok := withActivation.EntryName(accepted); !ok || !withActivation.FeatureSnapshot().IsEnabled(accepted) {
+		t.Fatal("lost an activation published while ancestry was unresolved")
+	}
+}
+
+func TestProvisionalReplacementKeepsPublishedActivations(t *testing.T) {
+	table := NewTable()
+	activated := [32]byte{0xac}
+	table.SetProvisionalLedger(257,
+		map[[32]byte]bool{unknownAmendment: true},
+		map[[32]byte]uint32{activated: 123},
+	)
+	table.RecordFeatureActivations([][32]byte{unknownAmendment, activated})
+	table.ResolveProvisionalLedger(true)
+	table.DoValidatedLedger(257, nil, nil)
+	if !table.HasUnsupportedEnabled() || !table.IsBlocked() {
+		t.Fatal("the replacement cleared a published unsupported activation before child quorum")
+	}
+	for _, id := range [][32]byte{unknownAmendment, activated} {
+		if table.IsEnabled(id) || !table.FeatureSnapshot().IsEnabled(id) {
+			t.Fatalf("lost published activation %x with the provisional ledger", id)
+		}
+		if _, ok := table.EntryName(id); !ok {
+			t.Fatalf("lost published entry %x with the provisional ledger", id)
+		}
+	}
+	table.DoValidatedLedger(258, map[[32]byte]bool{activated: true}, nil)
+	if !table.IsEnabled(activated) || !table.HasUnsupportedEnabled() || !table.IsBlocked() {
+		t.Fatal("confirmation did not block on the unsupported amendment")
+	}
+}
+
+func TestUnsupportedActivationRemainsBlockedAcrossValidation(t *testing.T) {
+	table := NewTable()
+	table.DoValidatedLedger(256, nil, nil)
+	table.Enable(unknownAmendment)
+	if !table.IsBlocked() {
+		t.Fatal("enabling an unsupported amendment did not block")
+	}
+	table.DoValidatedLedger(512, nil, map[[32]byte]uint32{unknownAmendment: 123})
+	if !table.IsBlocked() {
+		t.Fatal("late validation cleared an established block")
+	}
+	if !table.IsEnabled(unknownAmendment) || table.FindEntry("") != unknownAmendment {
+		t.Fatal("lost the live amendment entry")
+	}
+	if _, ok := table.FirstUnsupportedExpected(); ok {
+		t.Fatal("projected a future activation for a live amendment")
+	}
+	table.DoValidatedLedger(513, map[[32]byte]bool{unknownAmendment: true}, nil)
+	if !table.IsBlocked() {
+		t.Fatal("validated unsupported amendment did not block")
+	}
+	table.DoValidatedLedger(769, nil, nil)
+	if !table.IsBlocked() {
+		t.Fatal("lost an established amendment block")
+	}
+}
+
 func TestFeatureSnapshotKeepsActivationAheadOfValidation(t *testing.T) {
 	table := NewTable()
 	table.DoValidatedLedger(256, nil, nil)
 	table.RecordFeatureActivations([][32]byte{unknownAmendment})
-	table.DoValidatedLedger(512, nil, map[[32]byte]uint32{unknownAmendment: 123})
+	if !table.IsBlocked() || !table.HasUnsupportedEnabled() {
+		t.Fatal("published activation did not block before quorum")
+	}
+	future := [32]byte{0xf3}
+	table.DoValidatedLedger(512, nil, map[[32]byte]uint32{unknownAmendment: 123, future: 456})
+	if !table.IsBlocked() || !table.HasUnsupportedEnabled() {
+		t.Fatal("late parent cleared the published activation block")
+	}
 	if !table.FeatureSnapshot().IsEnabled(unknownAmendment) || table.FindEntry("") != unknownAmendment {
 		t.Fatal("late parent hid a live feature")
 	}
-	if at, ok := table.FirstUnsupportedExpected(); !ok || at != 123+majorityTimeSeconds {
-		t.Fatal("a feature query lost the validated majority warning")
+	if at, ok := table.FirstUnsupportedExpected(); !ok || at != 456+majorityTimeSeconds {
+		t.Fatal("only the unactivated majority should contribute a future warning")
 	}
 	table.DoValidatedLedger(513, map[[32]byte]bool{unknownAmendment: true}, nil)
 	if !table.IsBlocked() || !table.FeatureSnapshot().IsEnabled(unknownAmendment) {

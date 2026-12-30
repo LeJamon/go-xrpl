@@ -1,6 +1,9 @@
 package config
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // AmendmentsConfig represents the [amendments] section: the operator's
 // amendment voting preferences. Entries are amendment names as defined in the
@@ -16,16 +19,13 @@ type AmendmentsConfig struct {
 	Veto []string `toml:"veto" mapstructure:"veto"`
 }
 
-// Validate rejects an amendment listed in both upvote and veto, which is
-// contradictory.
+// Validate checks the names before the vote store determines which lists apply.
 func (a *AmendmentsConfig) Validate() error {
-	up := make(map[string]struct{}, len(a.Upvote))
-	for _, n := range a.Upvote {
-		up[n] = struct{}{}
-	}
-	for _, n := range a.Veto {
-		if _, ok := up[n]; ok {
-			return fmt.Errorf("amendment %q is listed in both upvote and veto", n)
+	for _, names := range [][]string{a.Upvote, a.Veto} {
+		for _, name := range names {
+			if name == "" || strings.ContainsAny(name, " \t\r\n\v\f") {
+				return fmt.Errorf("invalid amendment name %q", name)
+			}
 		}
 	}
 	return nil

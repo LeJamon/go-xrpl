@@ -1315,7 +1315,7 @@ func (p *Peer) GetFeeVote(consensus.Ledger) consensus.FeeVoteResult {
 	return consensus.FeeVoteResult{}
 }
 
-func (p *Peer) GetAmendmentVote() [][32]byte {
+func (p *Peer) GetAmendmentVote(consensus.Ledger) [][32]byte {
 	return nil
 }
 

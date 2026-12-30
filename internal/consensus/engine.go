@@ -551,8 +551,8 @@ type trustOracle interface {
 
 	GetFeeVote(Ledger) FeeVoteResult
 
-	// GetAmendmentVote returns the amendment IDs to vote for on the next flag ledger.
-	GetAmendmentVote() [][32]byte
+	// GetAmendmentVote excludes amendments already enabled on the ledger being signed.
+	GetAmendmentVote(ledger Ledger) [][32]byte
 
 	// PeerReportedLedgers returns last-closed ledger hashes peers advertised
 	// via statusChange messages.

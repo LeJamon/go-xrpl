@@ -173,6 +173,25 @@ func TestServerInfoAmendmentWarnings(t *testing.T) {
 	})
 }
 
+func TestServerInfoWarningAfterLostMajority(t *testing.T) {
+	table := amendment.NewTable()
+	mock := &mockServerInfoWarnings{mockLedgerServiceServerInfo: newMockLedgerServiceServerInfo(), table: table}
+	table.DoValidatedLedger(257, nil, map[[32]byte]uint32{unsupportedAmendmentID: 800_000_000})
+	warning := warningByID(serverInfoWarnings(t, mock, true), types.WarningUnsupportedAmendmentsMajority)
+	require.Contains(t, warning, "details")
+	delete(warning, "details")
+	table.DoValidatedLedger(513, nil, nil)
+	_, projected := table.FirstUnsupportedExpected()
+	require.False(t, projected)
+	for _, seq := range []uint32{513, 767} {
+		table.ApplyValidatedLedger(seq, nil, false)
+		require.Equal(t, []map[string]any{warning}, serverInfoWarnings(t, mock, true))
+		require.Empty(t, serverInfoWarnings(t, mock, false))
+	}
+	table.ApplyValidatedLedger(768, nil, false)
+	require.Empty(t, serverInfoWarnings(t, mock, true))
+}
+
 // mockFeatureLedger serves an Amendments SLE so the feature handler can surface
 // the per-amendment `majority` field end-to-end.
 type mockFeatureLedger struct {

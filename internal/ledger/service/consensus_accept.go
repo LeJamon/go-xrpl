@@ -64,6 +64,7 @@ func (s *Service) acceptConsensusResult(
 	s.consensusWG.Add(1)
 	s.lifecycleMu.Unlock()
 	var notification validatedLedgerNotification
+	var onBlock func()
 	var successor *PreparedPreferredLedger
 	defer func() {
 		s.consensusWG.Done()
@@ -76,6 +77,9 @@ func (s *Service) acceptConsensusResult(
 			successor.Finish()
 			timings.relay = time.Since(relayStarted)
 			successor.Release()
+		}
+		if onBlock != nil {
+			onBlock()
 		}
 		notification.notify()
 		timings.callback = time.Since(callbackStarted)
@@ -287,7 +291,7 @@ func (s *Service) acceptConsensusResult(
 			s.closedLedger = closed
 			s.putHistoryLocked(closed)
 		}
-		s.recordFeatureActivations(stagedResults)
+		onBlock = s.recordFeatureActivations(stagedResults)
 		// The closed-frontier assignment linearizes publication. Release before
 		// persistence; s.mu still hides the remaining successor transition.
 		if releasePublication != nil {

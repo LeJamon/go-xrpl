@@ -590,10 +590,12 @@ omit one to use rippled's `TxQ::Setup` default, or set it explicitly
   write overload the archive counts drops and rate-limits warnings rather than
   blocking consensus. Independent maintenance drains expired rows in bounded
   batches even while archive writes are idle.
-- **`[amendments]`** — operator amendment-vote preferences. `upvote` votes *for*
-  an amendment (rippled's `[amendments]` stanza); `veto` refuses to vote for it
-  (rippled's `[veto_amendments]`). Names match the amendment registry; an amendment
-  must not appear in both lists.
+- **`[amendments]`** — `upvote` and `veto` set initial votes by amendment name.
+  An upvote takes precedence over a veto in these lists. With SQLite or PostgreSQL, the
+  node imports these preferences when it creates the vote table. Once that
+  table exists, even if empty, use the admin `feature` RPC to change votes.
+  The CLI requires `database_path`. Only programmatic callers that omit the
+  relational database read these lists on every startup.
 
 Before deploying to a public network, manually compare that network's amendment
 state with this build's registry:

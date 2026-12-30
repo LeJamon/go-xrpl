@@ -614,15 +614,16 @@ func featureEnabled(rules *amendment.Rules, name string, unknownDefault bool) bo
 // on the next flag ledger, filtered against already-enabled amendments and
 // canonically sorted (so equal stances yield byte-identical validations). nil
 // when there's nothing to vote for.
-func (a *Adaptor) GetAmendmentVote() [][32]byte {
+func (a *Adaptor) GetAmendmentVote(l consensus.Ledger) [][32]byte {
 	stances := a.currentAmendmentStances()
 	if len(stances) == 0 {
 		return nil
 	}
 
-	// Filter out amendments already enabled on the validated ledger. No
-	// ledger/rules → nothing filtered (an un-synced node isn't validating).
-	rules := a.validatedRules()
+	var rules *amendment.Rules
+	if w, ok := l.(*LedgerWrapper); ok && w != nil && w.Unwrap() != nil {
+		rules = w.Unwrap().Rules()
+	}
 
 	out := make([][32]byte, 0, len(stances))
 	for id, stance := range stances {

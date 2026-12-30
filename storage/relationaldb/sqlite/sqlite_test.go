@@ -621,12 +621,78 @@ func TestFutureSchemaVersionRejected(t *testing.T) {
 	}
 }
 
+func TestUnversionedAmendmentVoteTable(t *testing.T) {
+	for _, populated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("populated-%t", populated), func(t *testing.T) {
+			dir := t.TempDir()
+			ctx := t.Context()
+			db, err := sql.Open("sqlite", filepath.Join(dir, "ledger.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.ExecContext(ctx, `CREATE TABLE feature_votes (
+				amendment TEXT PRIMARY KEY, name TEXT NOT NULL, vetoed INTEGER NOT NULL
+			)`); err != nil {
+				t.Fatal(err)
+			}
+			existing := relationaldb.AmendmentVoteRecord{Amendment: strings.Repeat("A", 64), Name: "Alpha", Vetoed: true}
+			if populated {
+				if _, err := db.ExecContext(ctx, "INSERT INTO feature_votes VALUES (?, ?, ?)", existing.Amendment, existing.Name, existing.Vetoed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			initial := []relationaldb.AmendmentVoteRecord{{Amendment: strings.Repeat("B", 64), Name: "Beta"}}
+			rm, err := NewRepositoryManagerWithVotes(ctx, dir, Settings{}, initial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rm.Close()
+			votes, err := rm.Amendment().LoadAmendmentVotes(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !populated && len(votes) != 0 {
+				t.Fatal("seeded an existing empty vote table")
+			}
+			if populated && (len(votes) != 1 || *votes[0] != existing) {
+				t.Fatal("changed the votes in an unversioned table")
+			}
+		})
+	}
+}
+
+func TestInitialAmendmentVotesRollback(t *testing.T) {
+	dir := t.TempDir()
+	initial := relationaldb.AmendmentVoteRecord{Amendment: strings.Repeat("A", 64), Name: "Alpha"}
+	invalid := relationaldb.AmendmentVoteRecord{Amendment: "invalid"}
+	_, err := NewRepositoryManagerWithVotes(t.Context(), dir, Settings{}, []relationaldb.AmendmentVoteRecord{initial, invalid})
+	if !errors.Is(err, relationaldb.ErrInvalidData) {
+		t.Fatalf("invalid initial vote error = %v, want ErrInvalidData", err)
+	}
+
+	retry := relationaldb.AmendmentVoteRecord{Amendment: strings.Repeat("B", 64), Name: "Beta", Vetoed: true}
+	rm, err := NewRepositoryManagerWithVotes(t.Context(), dir, Settings{}, []relationaldb.AmendmentVoteRecord{retry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rm.Close()
+	votes, err := rm.Amendment().LoadAmendmentVotes(t.Context())
+	if err != nil || len(votes) != 1 || *votes[0] != retry {
+		t.Fatalf("votes after retry = %v, err=%v", votes, err)
+	}
+}
+
 func TestEveryRecordedSchemaVersionUpgrades(t *testing.T) {
 	for version := 0; version <= len(ledgerMigrations); version++ {
 		t.Run(fmt.Sprintf("version-%d", version), func(t *testing.T) {
 			dir := t.TempDir()
 			createHistoricalSQLiteDatabases(t, dir, version)
-			upgraded, err := NewRepositoryManager(context.Background(), dir, Settings{})
+			initial := relationaldb.AmendmentVoteRecord{Amendment: strings.Repeat("B", 64), Name: "Beta"}
+			upgraded, err := NewRepositoryManagerWithVotes(t.Context(), dir, Settings{}, []relationaldb.AmendmentVoteRecord{initial})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -640,10 +706,15 @@ func TestEveryRecordedSchemaVersionUpgrades(t *testing.T) {
 					t.Fatalf("schema version = %d, want %d", got, len(ledgerMigrations))
 				}
 			}
-			if version == 0 {
-				return
+			if version > 0 {
+				assertHistoricalSQLiteData(t, upgraded, version)
 			}
-			assertHistoricalSQLiteData(t, upgraded, version)
+			if version < 3 {
+				votes, err := upgraded.Amendment().LoadAmendmentVotes(t.Context())
+				if err != nil || len(votes) != 1 || *votes[0] != initial {
+					t.Fatalf("amendment vote not initialized: votes=%v err=%v", votes, err)
+				}
+			}
 		})
 	}
 }

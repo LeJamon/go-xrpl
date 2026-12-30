@@ -305,25 +305,29 @@ func buildServerWarnings(services *types.ServiceGraph, isAdmin bool) []types.War
 		})
 	}
 
-	if isAdmin && !blocked {
-		if p, ok := services.Ledger().(interface {
-			Table() *amendment.Table
-		}); ok {
-			if tbl := p.Table(); tbl != nil {
-				if exp, has := tbl.FirstUnsupportedExpected(); has {
-					warnings = append(warnings, types.WarningObject{
-						ID:      types.WarningUnsupportedAmendmentsMajority,
-						Message: "One or more unsupported amendments have reached majority. Upgrade to the latest version before they are activated to avoid being amendment blocked.",
-						Details: map[string]any{
-							"expected_date":     exp,
-							"expected_date_UTC": time.Unix(int64(exp)+protocol.RippleEpochUnix, 0).UTC().Format("2006-Jan-02 15:04:05 UTC"),
-						},
-					})
-				}
-			}
+	source, ok := services.Ledger().(interface{ Table() *amendment.Table })
+	if !isAdmin || blocked || !ok {
+		return warnings
+	}
+	table := source.Table()
+	if table == nil {
+		return warnings
+	}
+	expected, warned := table.UnsupportedMajorityWarning()
+	if !warned {
+		return warnings
+	}
+	warning := types.WarningObject{
+		ID:      types.WarningUnsupportedAmendmentsMajority,
+		Message: "One or more unsupported amendments have reached majority. Upgrade to the latest version before they are activated to avoid being amendment blocked.",
+	}
+	if expected != nil {
+		warning.Details = map[string]any{
+			"expected_date":     *expected,
+			"expected_date_UTC": time.Unix(int64(*expected)+protocol.RippleEpochUnix, 0).UTC().Format("2006-Jan-02 15:04:05 UTC"),
 		}
 	}
-	return warnings
+	return append(warnings, warning)
 }
 
 // buildServerInfo constructs the info/state object.
