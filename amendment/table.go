@@ -429,8 +429,10 @@ func (t *Table) LastVote() *LastVote {
 func (t *Table) NeedValidatedLedger(seq uint32) bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return (t.provisional != nil && t.provisional.replaced) ||
-		((seq - 1) / 256) != ((t.lastUpdateSeq - 1) / 256)
+	if t.provisional != nil && t.provisional.replaced {
+		return true
+	}
+	return ((seq - 1) / 256) != ((t.lastUpdateSeq - 1) / 256)
 }
 
 // SetProvisionalLedger installs the startup ledger pending network confirmation.
