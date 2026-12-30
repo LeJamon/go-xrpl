@@ -114,6 +114,7 @@ func TestFeatureVoteBeforeActivationQuorum(t *testing.T) {
 				_, err = svc.AcceptConsensusResultWithPublicationGuard(t.Context(), tip, blobs, nil, at, true, 0,
 					func(*ledger.Ledger) (func(), error) { return nil, service.ErrConsensusPublicationStale })
 				require.ErrorIs(t, err, service.ErrConsensusPublicationStale)
+				require.False(t, svc.IsAmendmentBlocked())
 				require.False(t, table.IsEnabled(id))
 				require.False(t, table.IsEnabled(unknown))
 				require.False(t, table.FeatureSnapshot().IsEnabled(id))
@@ -142,6 +143,8 @@ func TestFeatureVoteBeforeActivationQuorum(t *testing.T) {
 	require.EqualValues(t, 512, svc.GetValidatedLedgerIndex())
 	require.EqualValues(t, 513, tip.Sequence())
 	require.True(t, table.NeedValidatedLedger(513))
+	require.True(t, svc.IsAmendmentBlocked())
+	require.True(t, table.HasUnsupportedEnabled())
 	require.True(t, table.FeatureSnapshot().IsEnabled(id))
 	require.True(t, table.FeatureSnapshot().IsEnabled(unknown))
 	services := types.NewTestServiceGraph(types.NewServiceContainer(adapter.NewLedgerServiceAdapter(svc)))

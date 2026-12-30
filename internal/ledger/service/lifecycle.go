@@ -514,7 +514,7 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 			// A later quorum may confirm the startup chain without validating
 			// its tip separately. Only a proven mismatch permits rollback.
 			if provisional && previousValidated != nil {
-				hash, known, err := l.HashOfSeqContext(workCtx, previousValidated.Sequence())
+				hash, known, err := s.canonicalLedgerHashFromTip(workCtx, l, previousValidated.Sequence())
 				replaceAmendments = err == nil && known && hash != ([32]byte{}) && hash != previousValidated.Hash()
 			}
 			amendments = s.readAmendments(workCtx, l, replaceAmendments)

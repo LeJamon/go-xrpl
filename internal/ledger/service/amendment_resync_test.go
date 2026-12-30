@@ -132,6 +132,46 @@ func TestFastLoadAmendmentAncestry(t *testing.T) {
 	}
 }
 
+func TestFastLoadAmendmentAncestryThroughAnchor(t *testing.T) {
+	unsupported := [32]byte{0xab}
+	for _, tc := range []struct {
+		name      string
+		ancestor  byte
+		keepBlock bool
+	}{
+		{"same chain", 1, true},
+		{"different chain", 2, false},
+		{"missing anchor", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initial := amendmentState(t, &pseudo.AmendmentsSLE{Amendments: [][32]byte{unsupported}})
+			startup := replayAdmissionLedger(t, 257, [32]byte{1}, [32]byte{}, initial, shamap.New(shamap.TypeTransaction))
+			var candidates []*ledger.Ledger
+			anchorHash := [32]byte{3}
+			if tc.ancestor != 0 {
+				hashes := make([][32]byte, 256)
+				hashes[1] = [32]byte{tc.ancestor}
+				state := shamap.New(shamap.TypeState)
+				require.NoError(t, skiplist.Write(state, keylet.LedgerHashes().Key, nil, hashes, 511))
+				anchor := replayAdmissionLedger(t, 512, anchorHash, [32]byte{}, state, shamap.New(shamap.TypeTransaction))
+				candidates = append(candidates, anchor)
+			}
+			state := amendmentState(t, &pseudo.AmendmentsSLE{Amendments: [][32]byte{amendment.FeatureAMM}})
+			hashes := make([][32]byte, 256)
+			hashes[254], hashes[255] = anchorHash, [32]byte{4}
+			require.NoError(t, skiplist.Write(state, keylet.LedgerHashes().Key, nil, hashes, 513))
+			tip := replayAdmissionLedger(t, 514, [32]byte{5}, hashes[255], state, shamap.New(shamap.TypeTransaction))
+			svc := provisionalAmendmentService(t, startup, append(candidates, tip)...)
+			require.True(t, svc.IsAmendmentBlocked())
+			svc.SetValidatedLedger(tip.Sequence(), tip.Hash())
+			require.Same(t, tip, svc.GetValidatedLedger())
+			require.True(t, svc.Table().IsEnabled(amendment.FeatureAMM))
+			require.Equal(t, tc.keepBlock, svc.Table().IsEnabled(unsupported))
+			require.Equal(t, tc.keepBlock, svc.IsAmendmentBlocked())
+		})
+	}
+}
+
 func TestAmendmentResyncRetriesWithinWindow(t *testing.T) {
 	id := [32]byte{0xab}
 	state := amendmentState(t, &pseudo.AmendmentsSLE{

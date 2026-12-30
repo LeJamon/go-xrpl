@@ -239,6 +239,8 @@ func (t *Table) RecordFeatureActivations(ids [][32]byte) {
 	for _, id := range ids {
 		t.accepted[id] = true
 		if !isSupported(id) {
+			t.unsupportedEnabled = true
+			t.blocked = true
 			if p := t.provisional; p != nil {
 				delete(p.entries, id)
 				p.unsupported = true
@@ -506,7 +508,7 @@ func (t *Table) validatedLedgerLocked(seq uint32, enabled map[[32]byte]bool, maj
 			}
 			t.entries[hash] = ""
 		}
-		if t.enabled[hash] {
+		if t.enabled[hash] || t.accepted[hash] {
 			continue
 		}
 		if !haveEarliest || closeTime < earliest {

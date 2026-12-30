@@ -50,6 +50,24 @@ func TestProvisionalAmendmentReplacement(t *testing.T) {
 	}
 }
 
+func TestProvisionalParentAfterUnsupportedActivation(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		table := NewTable()
+		table.SetProvisionalLedger(512, nil, nil)
+		table.RecordFeatureActivations([][32]byte{unknownAmendment})
+		if !table.IsBlocked() || !table.HasUnsupportedEnabled() {
+			t.Fatal("activation must block immediately")
+		}
+		table.ResolveProvisionalLedger(replace)
+		if replace {
+			table.DoValidatedLedger(512, nil, nil)
+		}
+		if !table.IsBlocked() || !table.HasUnsupportedEnabled() || !table.FeatureSnapshot().IsEnabled(unknownAmendment) {
+			t.Fatalf("lost activation when resolving provisional parent, replaced %t", replace)
+		}
+	}
+}
+
 func TestProvisionalReplacementKeepsPublishedActivations(t *testing.T) {
 	table := NewTable()
 	activated := [32]byte{0xac}
@@ -108,12 +126,19 @@ func TestFeatureSnapshotKeepsActivationAheadOfValidation(t *testing.T) {
 	table := NewTable()
 	table.DoValidatedLedger(256, nil, nil)
 	table.RecordFeatureActivations([][32]byte{unknownAmendment})
-	table.DoValidatedLedger(512, nil, map[[32]byte]uint32{unknownAmendment: 123})
+	if !table.IsBlocked() || !table.HasUnsupportedEnabled() {
+		t.Fatal("published activation did not block before quorum")
+	}
+	future := [32]byte{0xf3}
+	table.DoValidatedLedger(512, nil, map[[32]byte]uint32{unknownAmendment: 123, future: 456})
+	if !table.IsBlocked() || !table.HasUnsupportedEnabled() {
+		t.Fatal("late parent cleared the published activation block")
+	}
 	if !table.FeatureSnapshot().IsEnabled(unknownAmendment) || table.FindEntry("") != unknownAmendment {
 		t.Fatal("late parent hid a live feature")
 	}
-	if at, ok := table.FirstUnsupportedExpected(); !ok || at != 123+majorityTimeSeconds {
-		t.Fatal("a feature query lost the validated majority warning")
+	if at, ok := table.FirstUnsupportedExpected(); !ok || at != 456+majorityTimeSeconds {
+		t.Fatal("only the unactivated majority should contribute a future warning")
 	}
 	table.DoValidatedLedger(513, map[[32]byte]bool{unknownAmendment: true}, nil)
 	if !table.IsBlocked() || !table.FeatureSnapshot().IsEnabled(unknownAmendment) {
