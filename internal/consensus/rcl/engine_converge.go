@@ -434,14 +434,6 @@ func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
 		return
 	}
 
-	// Gate out wrongLedger: rippled makes this structurally unreachable
-	// (result_ null), but go-xrpl's observer fallback in countAgreement would
-	// otherwise accept on peer-peer agreement, walk prev past validated, and
-	// re-enter wrongLedger every round — a permanent stall (iter27/iter28).
-	if e.mode == consensus.ModeWrongLedger {
-		return
-	}
-
 	roundTime := e.currentRoundTime
 	agree, disagree := e.countAgreement()
 	total := agree + disagree
@@ -493,6 +485,13 @@ func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
 
 	// A revised local position first counts on the next establish tick.
 	if !e.closeTime.haveConsensus {
+		return
+	}
+
+	// A missing preferred ledger leaves the active result on the held parent.
+	// Once the replacement is local, let its switch complete before building.
+	if e.mode == consensus.ModeWrongLedger && e.wrongLedgerID != e.prevLedger.ID() &&
+		e.resolveTargetLedger(e.wrongLedgerID) != nil {
 		return
 	}
 
