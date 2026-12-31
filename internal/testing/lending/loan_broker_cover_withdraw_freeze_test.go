@@ -81,6 +81,26 @@ func setIOUFreeze(t *testing.T, f *loanSetAssetFixture, account [20]byte, flags 
 	jtx.RequireTxSuccess(t, f.env.Submit(freeze))
 }
 
+func setHolderIOUFreeze(t *testing.T, f *loanSetAssetFixture, holder *jtx.Account, flags uint32) {
+	t.Helper()
+	freeze := trustset.NewTrustSet(holder.Address, f.amount(100_000))
+	freeze.SetFlags(flags)
+	jtx.RequireTxSuccess(t, f.env.Submit(freeze))
+
+	frozen, deepFrozen := state.LsfHighFreeze, state.LsfHighDeepFreeze
+	if keylet.IsLowAccount(holder.ID, f.issuer.ID) {
+		frozen, deepFrozen = state.LsfLowFreeze, state.LsfLowDeepFreeze
+	}
+	want := frozen
+	if flags&trustset.TrustSetFlagSetDeepFreeze != 0 {
+		want |= deepFrozen
+	}
+	const mask = state.LsfLowFreeze | state.LsfHighFreeze | state.LsfLowDeepFreeze | state.LsfHighDeepFreeze
+	if got := f.env.TrustLineFlags(holder, f.issuer, "USD") & mask; got != want {
+		t.Fatalf("trust line freeze flags = %#x, want %#x", got, want)
+	}
+}
+
 func assertCoverWithdrawFreezeFeeOnly(t *testing.T, f *loanSetAssetFixture, destination, expectedCode string) {
 	t.Helper()
 	var borrowerUnchanged func() bool

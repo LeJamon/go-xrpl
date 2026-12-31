@@ -74,6 +74,23 @@ func TestLoanBrokerCoverDepositIOUFreezeOutcomes(t *testing.T) {
 			legacyCode: jtx.TecFROZEN,
 		},
 		{
+			name: "source own freeze",
+			freeze: func(t *testing.T, f *loanSetAssetFixture) {
+				setHolderIOUFreeze(t, f, f.owner, trustset.TrustSetFlagSetFreeze)
+			},
+			fixCode:    jtx.TesSUCCESS,
+			legacyCode: jtx.TesSUCCESS,
+		},
+		{
+			name: "source own deep freeze",
+			freeze: func(t *testing.T, f *loanSetAssetFixture) {
+				setHolderIOUFreeze(t, f, f.owner,
+					trustset.TrustSetFlagSetFreeze|trustset.TrustSetFlagSetDeepFreeze)
+			},
+			fixCode:    jtx.TecINSUFFICIENT_FUNDS,
+			legacyCode: jtx.TecINSUFFICIENT_FUNDS,
+		},
+		{
 			name: "pseudo-account regular freeze",
 			freeze: func(t *testing.T, f *loanSetAssetFixture) {
 				setIOUFreeze(t, f, loanBrokerPseudoAccount(t, f), trustset.TrustSetFlagSetFreeze)

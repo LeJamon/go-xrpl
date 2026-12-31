@@ -169,7 +169,7 @@ func (v *VaultDeposit) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConf
 		AssetsDeployed: vd.AssetsDeployed, YieldUnrealized: vd.YieldUnrealized,
 		Scale: vd.Scale,
 	}
-	holds, herr := spendableAsset(view, config, accountID, asset)
+	holds, herr := spendableUnlessDeepFrozen(view, config, accountID, asset)
 	if herr != nil {
 		return ter.TefINTERNAL
 	}

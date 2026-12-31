@@ -480,7 +480,7 @@ func (l *LoanBrokerCoverDeposit) Preclaim(view tx.ReadOnlyLedgerView, config tx.
 	if cres != ter.TesSUCCESS {
 		return cres
 	}
-	holds, herr := vault.AccountHoldsFull(view, config, accountID, asset)
+	holds, herr := vault.AccountHoldsUnlessDeepFrozen(view, config, accountID, asset)
 	if herr != nil {
 		return ter.TefINTERNAL
 	}

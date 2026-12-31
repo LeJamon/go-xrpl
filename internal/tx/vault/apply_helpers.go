@@ -694,6 +694,15 @@ func spendableAsset(view tx.ReadOnlyLedgerView, config tx.EngineConfig, accountI
 	return bal.Add(limit), nil
 }
 
+// spendableUnlessDeepFrozen is spendableAsset, zero when the holding is deep
+// frozen. Callers reject a regular freeze before they ask.
+func spendableUnlessDeepFrozen(view tx.ReadOnlyLedgerView, config tx.EngineConfig, accountID [20]byte, asset tx.Asset) (state.XRPLNumber, error) {
+	if mptutil.CheckDeepFrozen(view, accountID, asset) != ter.TesSUCCESS {
+		return state.NewXRPLNumberScaled(0, 0, vaultNumberScale(config.Rules), state.RoundToNearest), nil
+	}
+	return spendableAsset(view, config, accountID, asset)
+}
+
 func actualAssetHolding(view tx.ReadOnlyLedgerView, accountID [20]byte, asset tx.Asset, rules *amendment.Rules) (state.XRPLNumber, error) {
 	scale := vaultNumberScale(rules)
 	zero := func() state.XRPLNumber {
