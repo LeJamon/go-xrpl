@@ -119,7 +119,7 @@ func (o *OfferCreate) takerCross(
 		if tickResult != ter.TesSUCCESS {
 			return crossOutcome{terminated: true, result: tickResult, applyMain: false}
 		}
-		if isAmountZeroOrNegative(saTakerPays) || isAmountZeroOrNegative(saTakerGets) {
+		if saTakerPays.IsZero() || saTakerGets.IsZero() {
 			// Offer rounded to zero
 			return crossOutcome{terminated: true, result: ter.TesSUCCESS, applyMain: true}
 		}
