@@ -8,6 +8,8 @@ package payment
 // Reference: rippled/src/xrpld/app/paths/AMMLiquidity.h and detail/AMMLiquidity.cpp
 
 import (
+	"math"
+
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
@@ -257,10 +259,8 @@ func (l *AMMLiquidity) maxOffer(poolIn, poolOut tx.Amount) *AMMOffer {
 	return NewAMMOfferWithBalanceQuality(l, maxIn, maxOut, poolIn, poolOut)
 }
 
-// ammAccountHoldsFromPayment reads the AMM account's balance for a given issue
-// from the PaymentSandbox. This mirrors rippled's ammAccountHolds().
-// Returns zero if the trust line is frozen (global or individual freeze).
-// Reference: rippled AMMUtils.cpp ammAccountHolds() lines 210-234
+// AMM prices use the current unfrozen reserves. Credits from earlier fills
+// already change the pool price even while the sandbox defers spending them.
 func ammAccountHoldsFromPayment(view *PaymentSandbox, ammAccountID [20]byte, issue Issue) tx.Amount {
 	if issue.IsXRP() {
 		// Read XRP balance from account root (stored as uint64 drops)
@@ -275,11 +275,11 @@ func ammAccountHoldsFromPayment(view *PaymentSandbox, ammAccountID [20]byte, iss
 		return state.NewXRPAmountFromInt(int64(acct.Balance))
 	}
 	if issue.IsMPT {
-		funds, result := mptutil.Funds(view, issue.MPTID, ammAccountID, true)
-		if result != ter.TesSUCCESS || funds <= 0 {
+		holding, _, result := mptutil.ReadHolding(view, issue.MPTID, ammAccountID)
+		if result != ter.TesSUCCESS || holding.MPTAmount > math.MaxInt64 || mptutil.IsFrozen(view, issue.MPTID, ammAccountID) {
 			return newMPTAmount(0, issue.MPTID)
 		}
-		return newMPTAmount(funds, issue.MPTID)
+		return newMPTAmount(int64(holding.MPTAmount), issue.MPTID)
 	}
 
 	zeroIOU := state.NewIssuedAmountFromValue(0, -100, issue.Currency, state.EncodeAccountIDSafe(issue.Issuer))
