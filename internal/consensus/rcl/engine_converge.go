@@ -283,18 +283,27 @@ func (e *Engine) canReplaceFastLoadProvisionalLocked(candidate consensus.Ledger)
 // time within 5 minutes of network time, and seq at most
 // validated+10+elapsed/2 ahead. Caller must hold e.mu.
 func (e *Engine) canBeCurrentLocked(candidate consensus.Ledger) bool {
-	if reporter, ok := candidate.(closeResolutionReporter); ok {
-		resolution := reporter.CloseTimeResolution()
-		seconds := uint32(resolution / time.Second)
-		if !protocol.ValidCloseTimeResolution(seconds) || time.Duration(seconds)*time.Second != resolution {
-			return false
-		}
-	}
 	now := e.adaptor.Now()
 	var validated consensus.Ledger
 	if vh := e.adaptor.GetValidatedLedgerHash(); vh != (consensus.LedgerID{}) {
 		if vl, err := e.adaptor.GetLedger(vh); err == nil {
 			validated = vl
+		}
+	}
+	return CanBeCurrent(candidate, validated, now)
+}
+
+// CanBeCurrent checks whether a ledger is close enough to the network tip
+// for a switch or an acceptance check.
+func CanBeCurrent(candidate, validated consensus.Ledger, now time.Time) bool {
+	if candidate == nil {
+		return false
+	}
+	if reporter, ok := candidate.(closeResolutionReporter); ok {
+		resolution := reporter.CloseTimeResolution()
+		seconds := uint32(resolution / time.Second)
+		if !protocol.ValidCloseTimeResolution(seconds) || time.Duration(seconds)*time.Second != resolution {
+			return false
 		}
 	}
 	if validated != nil && candidate.Seq() < validated.Seq() {

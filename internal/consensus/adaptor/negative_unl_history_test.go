@@ -32,6 +32,65 @@ func (a *voteHistoryAdaptor) OnLedgerFullyValidated(id consensus.LedgerID, seq u
 	a.validationHistorian.GetTrustedFullValidations(a.prev.ParentID(), seq-1)
 }
 
+func TestCompletedLedgerVoteExpiry(t *testing.T) {
+	svc := newTestService(t, nonStandaloneServiceConfig)
+	parent := svc.GetClosedLedger()
+	svc.SetValidatedLedgerAt(parent.Sequence(), parent.Hash(), parent.CloseTime())
+	require.NotNil(t, svc.GetValidatedLedger())
+	when := parent.CloseTime().Add(10 * time.Second)
+	next, err := ledger.NewOpen(parent, when)
+	require.NoError(t, err)
+	require.NoError(t, next.Close(when, 0))
+
+	for _, tc := range []struct {
+		name      string
+		candidate *ledger.Ledger
+		delay     time.Duration
+		completed bool
+		wantVotes int
+	}{
+		{"below quorum", next, 20 * time.Second, true, 1},
+		{"at time limit", next, 300*time.Second + 900*time.Millisecond, true, 1},
+		{"too old", next, 301 * time.Second, true, 0},
+		{"validated tip", parent, 20 * time.Second, true, 0},
+		{"historical recheck", next, 20 * time.Second, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes := []consensus.NodeID{{2}, {3}, {4}}
+			a := &voteHistoryAdaptor{
+				Adaptor: New(Config{LedgerService: svc, Validators: nodes}),
+				now:     parent.CloseTime(),
+				prev:    WrapLedger(parent),
+			}
+			cfg := rcl.DefaultConfig()
+			cfg.ManualTick, cfg.Clock = true, a.Now
+			engine := rcl.NewEngine(a, cfg)
+			require.NoError(t, engine.Start(t.Context()))
+			t.Cleanup(func() { require.NoError(t, engine.Stop()) })
+			a.SetOperatingMode(consensus.OpModeDisconnected)
+			tracker := a.validationHistorian.(*rcl.ValidationTracker)
+			candidate := WrapLedger(tc.candidate)
+			id, seq := candidate.ID(), candidate.Seq()
+			require.True(t, tracker.Add(&consensus.Validation{
+				NodeID: nodes[0], LedgerID: id, LedgerSeq: seq,
+				SignTime: a.now, SeenTime: a.now, Full: true,
+			}))
+			a.now = a.now.Add(tc.delay)
+			if tc.completed {
+				a.readCompletedVotes(candidate, a.now)
+			}
+			_, result := a.recheckFullyValidated(seq, id)
+			require.Equal(t, validationRecheckBelowQuorum, result)
+
+			a.now = parent.CloseTime().Add(10 * time.Minute)
+			engine.TimerEntry()
+			require.Len(t, tracker.GetTrustedFullValidations(id, seq), tc.wantVotes)
+			_, result = a.recheckFullyValidated(seq, id)
+			require.Equal(t, validationRecheckBelowQuorum, result)
+		})
+	}
+}
+
 func TestNegativeUNLVoteHistory(t *testing.T) {
 	zero := time.Unix(1_750_000_000, 0).UTC()
 	at := func(seq uint32) time.Time { return zero.Add(time.Duration(int(seq)-1023) * 5 * time.Second) }

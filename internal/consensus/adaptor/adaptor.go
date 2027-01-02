@@ -23,6 +23,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
 	"github.com/LeJamon/go-xrpl/internal/consensus/negativeunlvote"
+	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
@@ -614,6 +615,27 @@ const (
 	validationRecheckUnavailable
 )
 
+// Completed ledgers trigger a vote read before the quorum check. Historical
+// rechecks alone must not extend the lifetime of those votes.
+func (a *Adaptor) readCompletedVotes(candidate consensus.Ledger, now time.Time) {
+	a.mu.Lock()
+	historian := a.validationHistorian
+	a.mu.Unlock()
+	if historian == nil || candidate == nil {
+		return
+	}
+	var validated consensus.Ledger
+	if tip := a.validatedLedger(); tip != nil {
+		if candidate.Seq() <= tip.Sequence() {
+			return
+		}
+		validated = WrapLedger(tip)
+	}
+	if rcl.CanBeCurrent(candidate, validated, now.Truncate(time.Second)) {
+		historian.GetTrustedFullValidations(candidate.ID(), candidate.Seq())
+	}
+}
+
 func (a *Adaptor) recheckFullyValidated(seq uint32, hash [32]byte) (time.Time, validationRecheckResult) {
 	a.mu.Lock()
 	historian := a.validationHistorian
@@ -909,11 +931,15 @@ func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSe
 		return nil, err
 	}
 
+	candidate := WrapLedger(built)
+	if !a.IsStandalone() {
+		a.readCompletedVotes(candidate, a.Now())
+	}
 	seq, hash := built.Sequence(), built.Hash()
 	if signTime, result := a.recheckFullyValidated(seq, hash); result == validationRecheckAccepted {
 		a.ledgerService.SetValidatedLedgerAt(seq, hash, signTime)
 	}
-	return WrapLedger(built), nil
+	return candidate, nil
 }
 
 func (a *Adaptor) ValidateLedger(ledger consensus.Ledger) error {

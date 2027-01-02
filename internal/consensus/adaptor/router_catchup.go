@@ -1121,6 +1121,11 @@ func (c *catchupReplayCoordinator) completeStoredConsensusRecovery(seq uint32, h
 	c.acquisitionMu.Lock()
 	delete(c.registry.replayFallbackRequired, hash)
 	c.acquisitionMu.Unlock()
+	if svc := c.ledgers; svc != nil && seq > svc.GetValidatedLedgerIndex() {
+		if candidate, err := svc.GetLedgerByHash(hash); err == nil && candidate != nil {
+			c.adaptor.readCompletedVotes(WrapLedger(candidate), c.adaptor.Now())
+		}
+	}
 	_, result := c.adaptor.recheckFullyValidated(seq, hash)
 	c.recordCompletionRecheck(result)
 	obsolete := c.isObsoleteRecoveryCompletion(seq, hash)

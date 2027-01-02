@@ -90,9 +90,9 @@ func (e *Engine) timerEntry() {
 	networkNow := e.adaptor.Now()
 	tickStart := e.heartbeatNow()
 	e.mu.Lock()
-	if e.validationTracker != nil && !e.now().Before(e.nextSweep) {
-		e.validationTracker.expireVotes()
-		e.nextSweep = e.now().Add(e.sweepInterval)
+	if tracker := e.validationTracker; tracker != nil && !tracker.steadyNow().Before(e.nextSweep) {
+		tracker.expireVotes()
+		e.nextSweep = tracker.steadyNow().Add(e.sweepInterval)
 	}
 	// The accepted round stays immutable while its callback runs without e.mu.
 	if e.buildInProgress {
