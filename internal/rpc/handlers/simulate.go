@@ -240,7 +240,7 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 	if result.Metadata != nil {
 		if binaryOutput {
 			response["meta_blob"] = protocol.UpperHex(result.Metadata.Blob)
-		} else if metaMap := metadataToMap(result.Metadata.JSON); metaMap != nil {
+		} else if metaMap := simulateMetadataFields(result.Metadata); metaMap != nil {
 			enrichSimulateMeta(metaMap, canonicalMap, SyntheticMetadataContext{
 				LedgerSequence: result.CurrentLedger,
 				CloseTime:      result.CurrentLedgerCloseTime,
@@ -263,6 +263,17 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 	}
 
 	return response, nil
+}
+
+// The standard metadata JSON marshaler renames DeliveredAmount. Simulation
+// keeps the serialized fields and adds synthetic fields alongside them.
+func simulateMetadataFields(meta *types.SubmitMetadata) map[string]any {
+	if len(meta.Blob) != 0 {
+		if fields, err := binarycodec.DecodeLedgerFields(meta.Blob); err == nil {
+			return fields
+		}
+	}
+	return metadataToMap(meta.JSON)
 }
 
 func (m *SimulateMethod) RequiredCondition() types.Condition {
