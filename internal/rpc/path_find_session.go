@@ -40,6 +40,9 @@ type PathFindSession struct {
 	// Last response state (updated on each ledger close)
 	lastStatus *PathFindEvent
 
+	// Newest ledger searched, guarded by the refresh manager.
+	lastIndex uint32
+
 	// Request ID from the original create command
 	id any
 }

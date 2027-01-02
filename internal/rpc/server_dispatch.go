@@ -170,6 +170,10 @@ func dispatchResolvedMethod(
 		return nil, rpcErr
 	}
 
+	if resolution.rejection != nil {
+		chargeLoad(ctx, method, resource.FeeReferenceRPC(), log)
+		return nil, resolution.rejection
+	}
 	if !resolution.resolved {
 		rpcErr := rpcerrors.RpcErrorMethodNotFound()
 		chargeLoad(ctx, method, resource.FeeReferenceRPC(), log)

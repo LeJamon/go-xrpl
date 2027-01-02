@@ -188,6 +188,7 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	resolution.rejection = nestedMethodError(fields, method)
 	result, rpcErr := dispatchResolvedMethod(s.services, ctx, method, params, resolution, rpcLog())
 
 	s.writeXrplResponseWithOptions(w, requestObj, result, rpcErr, loadWarningOpts(ctx))
@@ -243,6 +244,24 @@ func httpMethodField(value any) (method string, errMsg string) {
 	}
 	return method, ""
 }
+
+// The json method wraps another request in its params.
+func nestedMethodError(fields map[string]any, method string) *rpcerrors.RpcError {
+	nested, present := fields["method"]
+	if !present || method == "json" {
+		return nil
+	}
+	switch nested := nested.(type) {
+	case string:
+		if nested == method {
+			return nil
+		}
+	case map[string]any, []any:
+		return rpcInternalError()
+	}
+	return rpcerrors.RpcErrorMethodNotFound()
+}
+
 func apiVersionFromValueObject(fields map[string]any) (int, bool) {
 	value, present := fields["api_version"]
 	if !present {

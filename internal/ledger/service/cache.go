@@ -499,8 +499,13 @@ func (s *Service) evictOldHistoryLocked(latestValidatedSeq uint32) {
 	// The transaction indexes are authoritative for the in-memory lookup
 	// window. Sweeping them by sequence avoids reopening an evicted ledger's
 	// transaction SHAMap, which may be backed by cold storage.
-	for seq := range s.txHashesBySeq {
+	for seq, hashes := range s.txHashesBySeq {
 		if seq <= cutoff {
+			for _, hash := range hashes {
+				if s.txIndex[hash] == seq {
+					s.processedTxs.markValidated(hash)
+				}
+			}
 			s.unindexLedgerTxsLocked(seq)
 		}
 	}

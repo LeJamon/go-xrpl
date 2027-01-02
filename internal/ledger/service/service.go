@@ -404,6 +404,8 @@ type Service struct {
 	relayTxCacheNext              uint64
 	relayTxCacheStructureReserved bool
 
+	processedTxs processedTransactions
+
 	// feeTrack is the local LoadFeeTrack mirror, always non-nil. Drivers:
 	//   - Raise/LowerLocalFee: once per load-manager tick.
 	//   - SetRemoteFee: after validated-ledger promotion, median of trusted LoadFees.
@@ -972,7 +974,7 @@ func (s *Service) Start() (err error) {
 		"needsInitialSync", s.networkLedgerState == networkLedgerNeeded,
 		"fastLoadProvisional", s.networkLedgerState == networkLedgerFastLoadProvisional,
 	)
-	s.startNodeStoreSweeper()
+	s.startSweeper()
 	s.persistenceWorker.start()
 	s.eventPublisher.start()
 	s.lifecycleState = serviceRunning

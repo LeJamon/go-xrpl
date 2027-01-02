@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"runtime/debug"
@@ -195,6 +196,10 @@ func (ws *WebSocketServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !transportAuthorized(r.Context()) && !authorizeTransport(w, r, portCtx) {
 		return
 	}
+	if !websocket.IsWebSocketUpgrade(r) {
+		servePlainRequest(w, r)
+		return
+	}
 
 	sendQueueLimit, err := resolveSendQueueLimit(portCtx)
 	if err != nil {
@@ -272,6 +277,22 @@ func (ws *WebSocketServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer ws.wg.Done()
 		ws.pingLoop(wsConn)
 	}()
+}
+
+const statusPage = "<!DOCTYPE html><html><head><title>Test page for go-xrpl</title></head>" +
+	"<body><h1>Test</h1><p>This page shows go-xrpl http(s) connectivity is working.</p></body></html>"
+
+// Unlike rippled, the page needs the credentials of the port.
+func servePlainRequest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet || r.RequestURI != "/" || r.ContentLength != 0 || !r.ProtoAtLeast(1, 1) {
+		rejectTransport(w, r, http.StatusForbidden, "Forbidden")
+		return
+	}
+	w.Header().Set("Connection", "close")
+	w.Header().Set("Content-Type", "text/html")
+	if _, err := io.WriteString(w, statusPage); err != nil {
+		wsLog().Debug("status page write failed", "err", err)
+	}
 }
 
 // SubscriptionManager returns the subscription manager for event publishing

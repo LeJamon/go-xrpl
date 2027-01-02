@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -103,12 +104,11 @@ func (m *TransactionEntryMethod) Handle(ctx *types.RpcContext, params json.RawMe
 		return nil, rpcInternalError("transaction_entry: transaction decoding failed", err)
 	}
 
-	ledgerHash := FormatLedgerHash(targetLedger.Hash())
 	hashString := strings.ToUpper(txHashString)
-
 	response := map[string]any{
 		"tx_json": txprojection.ProjectJSON(storedTx.TxJSON, hashString, ctx.ApiVersion),
 	}
+	maps.Copy(response, lookupExtra)
 
 	if storedTx.Meta != nil {
 		if ctx.ApiVersion > 1 {
@@ -120,22 +120,9 @@ func (m *TransactionEntryMethod) Handle(ctx *types.RpcContext, params json.RawMe
 
 	if ctx.ApiVersion > 1 {
 		response["hash"] = hashString
-		response["validated"] = validated
-
-		if ledgerHash != "" {
-			response["ledger_hash"] = ledgerHash
+		if closeTime := targetLedger.CloseTime(); validated && closeTime > 0 {
+			response["close_time_iso"] = protocol.FormatCloseTimeISO(protocol.FromRippleTime(uint32(closeTime)))
 		}
-		if validated {
-			response["ledger_index"] = txInfo.LedgerIndex
-			closeTimeSec := targetLedger.CloseTime()
-			if closeTimeSec > 0 {
-				response["close_time_iso"] = protocol.FormatCloseTimeISO(protocol.FromRippleTime(uint32(closeTimeSec)))
-			}
-		}
-	} else {
-		response["ledger_index"] = txInfo.LedgerIndex
-		response["ledger_hash"] = ledgerHash
-		response["validated"] = txInfo.Validated
 	}
 
 	return response, nil

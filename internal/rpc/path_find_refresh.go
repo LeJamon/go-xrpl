@@ -134,6 +134,24 @@ func (m *pathFindRefreshManager) enqueue(getView func() (types.LedgerStateView, 
 	m.signal(m.updateWake)
 }
 
+// enqueueUnserved leaves the generation alone: running searches still publish.
+func (m *pathFindRefreshManager) enqueueUnserved(view types.LedgerStateView, targets []pathFindUpdateTarget) {
+	m.start()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return
+	}
+	for _, target := range targets {
+		if m.running[target.connection].target == target || m.jobs[target.connection].target == target ||
+			target.session.lastIndex >= view.LedgerSeq() {
+			continue
+		}
+		m.queueJobLocked(pathFindRefreshJob{target: target, view: view, generation: m.generation})
+	}
+}
+
 func rotatePathFindTargets(targets []pathFindUpdateTarget, offset int) []pathFindUpdateTarget {
 	if len(targets) == 0 {
 		return targets
@@ -217,15 +235,18 @@ func (m *pathFindRefreshManager) takePending() *pathFindRefreshUpdate {
 
 func (m *pathFindRefreshManager) enqueueJob(job pathFindRefreshJob, generation uint64) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.closed || m.generation != generation || !job.target.current() {
-		m.mu.Unlock()
 		return
 	}
+	m.queueJobLocked(job)
+}
+
+func (m *pathFindRefreshManager) queueJobLocked(job pathFindRefreshJob) {
 	if _, exists := m.jobs[job.target.connection]; !exists {
 		m.ready = append(m.ready, job.target.connection)
 	}
 	m.jobs[job.target.connection] = job
-	m.mu.Unlock()
 	m.signal(m.workWake)
 }
 
@@ -309,6 +330,7 @@ func (m *pathFindRefreshManager) takeJob() (pathFindRefreshJob, bool) {
 			m.ready = append(m.ready[:i], m.ready[i+1:]...)
 			delete(m.jobs, connection)
 			m.running[connection] = job
+			job.target.session.lastIndex = max(job.target.session.lastIndex, job.view.LedgerSeq())
 			return job, true
 		}
 		break

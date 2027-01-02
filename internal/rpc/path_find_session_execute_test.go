@@ -76,7 +76,7 @@ func (m *pathFindSessionLedger) TxExists([32]byte) (bool, error) { return false,
 
 func (m *pathFindSessionLedger) Rules() *amendment.Rules { return nil }
 
-func (m *pathFindSessionLedger) LedgerSeq() uint32 { return 0 }
+func (m *pathFindSessionLedger) LedgerSeq() uint32 { return 1 }
 
 func pathFindSessionCompareKeys(a, b [32]byte) int {
 	for i := range a {

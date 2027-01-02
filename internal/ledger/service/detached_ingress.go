@@ -369,6 +369,9 @@ func (s *Service) submitDetachedIngressOwned(req detachedIngressRequest) (
 				err:  errors.New(req.localReason),
 			}
 		}
+		if req.signatureEligible {
+			s.processedTxs.add(req.pendingTx.Hash, req.pendingTx.Blob, time.Now())
+		}
 
 		releaseMemory, err := s.reserveDetachedIngressMemory(workCtx, snapshot, req.pendingTx)
 		if err != nil {

@@ -13,7 +13,6 @@ func syntheticCache(now time.Time, maxUntrusted int) *Cache {
 		untrustedStates:   make(map[[33]byte]untrustedState),
 		recentValidators:  make(map[[33]byte]time.Time),
 		signingToMaster:   make(map[[33]byte][33]byte),
-		subscribers:       make(map[uint64]func(*Manifest)),
 		maxUntrustedCount: maxUntrusted,
 		clock:             func() time.Time { return now },
 	}

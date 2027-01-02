@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"testing"
+	"time"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
@@ -196,10 +197,12 @@ func TestGetTransactionHeldPoolExpiresAfterRetention(t *testing.T) {
 			t.Fatalf("AcceptLedger: %v", err)
 		}
 		result, lookupErr := svc.GetTransaction(hash)
+		requireHeldTxOnly(t, result, lookupErr, blob)
 		if closedSeq <= anchor+5 {
-			requireHeldTxOnly(t, result, lookupErr, blob)
 			continue
 		}
+		svc.processedTxs.sweep(time.Now().Add(processedTxMaxAge))
+		result, lookupErr = svc.GetTransaction(hash)
 		if result != nil || !errors.Is(lookupErr, svcerr.ErrTxnNotFound) {
 			t.Fatalf("expired held transaction lookup = (%+v, %v), want txnNotFound", result, lookupErr)
 		}
