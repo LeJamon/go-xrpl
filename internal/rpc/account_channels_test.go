@@ -442,6 +442,16 @@ func TestAccountChannelsOptionalFields(t *testing.T) {
 					Balance:            "0",
 					SettleDelay:        100,
 					Expiration:         12345678,
+					HasExpiration:      true,
+				},
+				{
+					ChannelID:          "CHANNEL_WITH_ZERO_EXPIRATION",
+					Account:            aliceAccount,
+					DestinationAccount: bobAccount,
+					Amount:             "1000000000",
+					Balance:            "0",
+					SettleDelay:        100,
+					HasExpiration:      true,
 				},
 			},
 			LedgerIndex: 3,
@@ -463,10 +473,11 @@ func TestAccountChannelsOptionalFields(t *testing.T) {
 		require.NoError(t, err)
 
 		channels := resp["channels"].([]any)
-		require.Len(t, channels, 1)
+		require.Len(t, channels, 2)
 		channel := channels[0].(map[string]any)
 		assert.Contains(t, channel, "expiration")
 		assert.Equal(t, float64(12345678), channel["expiration"])
+		assert.Equal(t, float64(0), channels[1].(map[string]any)["expiration"])
 	})
 
 	t.Run("Channel with cancel_after shows cancel_after field", func(t *testing.T) {

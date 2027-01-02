@@ -98,8 +98,8 @@ func chanAmount(env *jtx.TestEnv, k keylet.Keylet) uint64 {
 	return channel.Amount
 }
 
-// chanExpiration returns the expiration of a payment channel and whether it is set.
-// A zero expiration means the channel has no expiration.
+// chanExpiration returns the expiration of a payment channel and whether the
+// field is present, which includes a present zero.
 func chanExpiration(env *jtx.TestEnv, k keylet.Keylet) (uint32, bool) {
 	data, err := env.LedgerEntry(k)
 	if err != nil {
@@ -109,7 +109,7 @@ func chanExpiration(env *jtx.TestEnv, k keylet.Keylet) (uint32, bool) {
 	if err != nil {
 		return 0, false
 	}
-	return channel.Expiration, channel.Expiration > 0
+	return channel.Expiration, channel.HasExpiration
 }
 
 // chanCancelAfter returns the CancelAfter of a payment channel and whether the

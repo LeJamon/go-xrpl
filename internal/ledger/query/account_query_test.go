@@ -690,12 +690,14 @@ func TestGetAccountChannels_FilterAndFields(t *testing.T) {
 		pc.Balance = 1_000_000
 		pc.SettleDelay = 120
 		pc.Expiration = 700000000
+		pc.HasExpiration = true
 		pc.SourceTag = 42
 		pc.HasSourceTag = true
 		pc.PublicKey = strings.ToLower("023693F15967AE357D0327974AD46FE3C127113B1110D6044FD41E723689F81CC6")
 	})
 	insertPayChannelEntry(t, l, srcAddr, dst2Addr, 2, func(pc *state.PayChannelData) {
 		pc.Amount = 9_000_000
+		pc.HasExpiration = true
 	})
 
 	t.Run("all channels", func(t *testing.T) {
@@ -706,6 +708,14 @@ func TestGetAccountChannels_FilterAndFields(t *testing.T) {
 		if len(res.Channels) != 2 {
 			t.Fatalf("expected 2 channels, got %d", len(res.Channels))
 		}
+	})
+
+	t.Run("present zero expiration", func(t *testing.T) {
+		res, err := AccountChannels(context.Background(), l, false, srcAddr, dst2Addr, 0, "")
+		require.NoError(t, err)
+		require.Len(t, res.Channels, 1)
+		require.True(t, res.Channels[0].HasExpiration)
+		require.Zero(t, res.Channels[0].Expiration)
 	})
 
 	t.Run("destination filter + field decode", func(t *testing.T) {
@@ -732,8 +742,8 @@ func TestGetAccountChannels_FilterAndFields(t *testing.T) {
 		if ch.PublicKeyHex != "023693F15967AE357D0327974AD46FE3C127113B1110D6044FD41E723689F81CC6" {
 			t.Errorf("public_key_hex = %s, want uppercase hex", ch.PublicKeyHex)
 		}
-		if ch.Expiration != 700000000 {
-			t.Errorf("expiration = %d, want 700000000", ch.Expiration)
+		if !ch.HasExpiration || ch.Expiration != 700000000 {
+			t.Errorf("expiration = %d (has=%v), want 700000000", ch.Expiration, ch.HasExpiration)
 		}
 		if !ch.HasSourceTag || ch.SourceTag != 42 {
 			t.Errorf("source_tag = %d (has=%v), want 42", ch.SourceTag, ch.HasSourceTag)

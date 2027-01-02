@@ -139,7 +139,7 @@ func (p *PaymentChannelFund) Apply(ctx *tx.ApplyContext) ter.Result {
 	rules := ctx.Rules()
 	closeTime := ctx.Config.ParentCloseTime
 	if isChannelExpired(rules, closeTime, channel.CancelAfter, channel.HasCancelAfter) ||
-		isChannelExpired(rules, closeTime, channel.Expiration, channel.Expiration != 0) {
+		isChannelExpired(rules, closeTime, channel.Expiration, channel.HasExpiration) {
 		return closeChannel(ctx, channelKey, channel)
 	}
 
@@ -157,7 +157,7 @@ func (p *PaymentChannelFund) Apply(ctx *tx.ApplyContext) ter.Result {
 		minExpiration := saturatingAdd(rules, closeTime, channel.SettleDelay)
 
 		// If channel already has expiration and it's less than minExpiration, use it
-		if channel.Expiration > 0 && channel.Expiration < minExpiration {
+		if channel.HasExpiration && channel.Expiration < minExpiration {
 			minExpiration = channel.Expiration
 		}
 
@@ -170,6 +170,7 @@ func (p *PaymentChannelFund) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 
 		channel.Expiration = *p.Expiration
+		channel.HasExpiration = true
 	}
 
 	// Reserve check

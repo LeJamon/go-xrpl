@@ -61,3 +61,59 @@ func TestMPTEscrowCleanupMaximumFee(t *testing.T) {
 		})
 	}
 }
+
+func TestMPTEscrowFinishChecksHoldingBeforeFee(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		selfFinish bool
+		reserve    bool
+		want       string
+	}{
+		{name: "third party", reserve: true, want: "tecNO_PERMISSION"},
+		{name: "destination without reserve", selfFinish: true, want: "tecINSUFFICIENT_RESERVE"},
+		{name: "destination with reserve", selfFinish: true, reserve: true, want: "tefEXCEPTION"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := jtx.NewTestEnv(t)
+			env.EnableFeature("TokenEscrow")
+			env.DisableFeature("MPTokensV2")
+			env.DisableFeature("fixCleanup3_4_0")
+			env.DisableFeature("fixCleanup3_5_0")
+			issuer, alice, bob, carol := jtx.NewAccount("issuer"), jtx.NewAccount("alice"), jtx.NewAccount("bob"), jtx.NewAccount("carol")
+			token := mpt.NewMPTTester(t, env, issuer, mpt.MPTInit{Holders: []*jtx.Account{alice, bob}})
+			env.Fund(carol)
+			token.Create(mpt.CreateOpts{Flags: mpt.TfMPTCanEscrow | mpt.TfMPTCanTransfer, TransferFee: mpt.PtrUint16(100)})
+			token.Authorize(mpt.AuthorizeOpts{Account: alice})
+			token.Pay(issuer, alice, math.MaxInt64)
+			env.Close()
+			escrowSequence := env.Seq(alice)
+			jtx.RequireTxSuccess(t, env.Submit(escrow.EscrowCreate(alice, bob, 0).
+				MPTAmount(token.MPTAmount(math.MaxInt64)).FinishTime(env.Now().Add(time.Second)).Build()))
+			env.Close()
+			if !tt.reserve {
+				setReserveAccountBalance(t, env, bob, env.ReserveBase()+env.ReserveIncrement()-1)
+			}
+			finisher := carol
+			if tt.selfFinish {
+				finisher = bob
+			}
+			balance, sequence := env.Balance(finisher), env.Seq(finisher)
+
+			result := env.Submit(escrow.EscrowFinish(finisher, alice, escrowSequence).Build())
+			if tt.want == "tefEXCEPTION" {
+				jtx.RequireTxFail(t, result, tt.want)
+			} else {
+				jtx.RequireTxClaimed(t, result, tt.want)
+				balance -= env.BaseFee()
+				sequence++
+			}
+			jtx.RequireBalance(t, env, finisher, balance)
+			jtx.RequireSequence(t, env, finisher, sequence)
+			jtx.RequireOwnerCount(t, env, bob, 0)
+			require.True(t, env.LedgerEntryExists(keylet.Escrow(alice.ID, escrowSequence)))
+			require.Equal(t, uint64(math.MaxInt64), token.HolderLockedAmount(alice))
+			require.Equal(t, uint64(math.MaxInt64), token.IssuanceLockedAmount())
+			require.Equal(t, uint64(math.MaxInt64), token.IssuanceOutstandingAmount())
+		})
+	}
+}

@@ -5,6 +5,7 @@ package paychan
 import (
 	"encoding/hex"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -19,6 +20,52 @@ import (
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPayChan_ZeroExpirationIsPresent(t *testing.T) {
+	const closeTime = uint32(631_154_000)
+	for _, fixOn := range []bool{false, true} {
+		for _, setBy := range []string{"claim", "fund"} {
+			for _, closedBy := range []string{"claim", "fund"} {
+				t.Run(fmt.Sprintf("fixOn=%v/setBy=%s/closedBy=%s", fixOn, setBy, closedBy), func(t *testing.T) {
+					env := jtx.NewTestEnv(t)
+					if !fixOn {
+						env.DisableFeature("fixCleanup3_2_0")
+					}
+					alice, bob := jtx.NewAccount("alice"), jtx.NewAccount("bob")
+					env.FundAmount(alice, uint64(jtx.XRP(10000)))
+					env.FundAmount(bob, uint64(jtx.XRP(10000)))
+					env.Close()
+					channel := chanKeylet(alice, bob, env.Seq(alice))
+					id := hex.EncodeToString(channel.Key[:])
+					jtx.RequireTxSuccess(t, env.Submit(
+						ChannelCreate(alice, bob, xrp(1000), math.MaxUint32-closeTime+1, alice.PublicKeyHex()).Build()))
+					env.Close()
+					env.CloseToParentCloseTime(closeTime)
+
+					wantExpiration := uint32(0)
+					if fixOn {
+						wantExpiration = math.MaxUint32
+					}
+					txs := map[string]tx.Transaction{
+						"claim": ChannelClaim(alice, id).Close().Build(),
+						"fund":  ChannelFund(alice, id, xrp(1)).ExpirationRipple(wantExpiration).Build(),
+					}
+					jtx.RequireTxSuccess(t, env.Submit(txs[setBy]))
+					expiration, present := chanExpiration(env, channel)
+					require.True(t, present)
+					require.Equal(t, wantExpiration, expiration)
+
+					txs = map[string]tx.Transaction{
+						"claim": ChannelClaim(bob, id).Build(),
+						"fund":  ChannelFund(alice, id, xrp(1)).Build(),
+					}
+					jtx.RequireTxSuccess(t, env.Submit(txs[closedBy]))
+					require.Equal(t, fixOn, chanExists(env, channel))
+				})
+			}
+		}
+	}
+}
 
 // TestPayChan_FixCleanup3_2_0 exercises the fixCleanup3_2_0-gated PaymentChannel
 // changes in both amendment states: apply-time signature/expiration failures

@@ -1062,8 +1062,9 @@ func AccountChannels(ctx context.Context, targetLedger *ledger.Ledger, validated
 			}
 		}
 
-		if payChan.Expiration > 0 {
+		if payChan.HasExpiration {
 			channel.Expiration = payChan.Expiration
+			channel.HasExpiration = true
 		}
 		if payChan.HasCancelAfter {
 			channel.CancelAfter = payChan.CancelAfter

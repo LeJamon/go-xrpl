@@ -16,6 +16,7 @@ type PayChannelData struct {
 	SettleDelay     uint32
 	PublicKey       string
 	Expiration      uint32
+	HasExpiration   bool
 	CancelAfter     uint32
 	HasCancelAfter  bool
 	SourceTag       uint32
@@ -87,7 +88,7 @@ func SerializePayChannelFromData(channel *PayChannelData) ([]byte, error) {
 	} else {
 		entry.ClearCancelAfter()
 	}
-	if channel.Expiration > 0 || (entry.HasExpiration() && channel.Expiration == entry.Expiration) {
+	if channel.HasExpiration {
 		entry.SetExpirationValue(channel.Expiration)
 	} else {
 		entry.ClearExpiration()
@@ -132,6 +133,7 @@ func ParsePayChannel(data []byte) (*PayChannelData, error) {
 		CancelAfter:       entry.CancelAfter,
 		Sequence:          entry.Sequence,
 		PreviousTxnLgrSeq: entry.PreviousTxnLgrSeq,
+		HasExpiration:     entry.HasExpiration(),
 		HasCancelAfter:    entry.HasCancelAfter(),
 		HasSourceTag:      entry.HasSourceTag(),
 		HasDestTag:        entry.HasDestinationTag(),

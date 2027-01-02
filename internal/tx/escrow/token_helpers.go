@@ -529,9 +529,19 @@ func escrowUnlockIOU(
 	// Compute final amount after transfer fee
 	finalAmt := amount
 	if !senderIsIssuer && !receiverIsIssuer && effectiveRate != parityRate {
-		// fee = amount - divideRound(amount, rate, issue, true)
-		// finalAmt = amount - fee = divideRound(amount, rate, issue, true)
-		finalAmt = divideAmountByRate(amount, effectiveRate, numberContext)
+		// amount - fee and the quotient differ next to the smallest IOU value.
+		fee, err := amount.SubWithNumberContext(
+			divideAmountByRate(amount, effectiveRate, numberContext),
+			numberContext,
+			state.RoundToNearest,
+		)
+		if err != nil {
+			return ter.TefINTERNAL
+		}
+		finalAmt, err = amount.SubWithNumberContext(fee, numberContext, state.RoundToNearest)
+		if err != nil {
+			return ter.TefINTERNAL
+		}
 	}
 
 	// Validate the line limit if the receiver is not creating a new trust line
@@ -553,24 +563,21 @@ func escrowUnlockIOU(
 	return rippleCreditEscrow(ctx, issuerID, receiverID, finalAmt)
 }
 
-// escrowUnlockMPT unlocks MPT tokens during EscrowFinish or EscrowCancel. The
-// caller handles MPToken creation and transfer-fee calculation, passing the net
-// amount delivered to the receiver (finalAmount) and the gross amount that was
-// originally locked (grossAmount).
+// escrowUnlockMPT unlocks MPT tokens during EscrowFinish or EscrowCancel.
 //
 // LockedAmount (on both the issuance and the sender's MPToken) is cleared by the
 // gross amount, the receiver is credited the net amount, and the fee portion
 // (gross - net) is burned from the issuance OutstandingAmount so that supply
 // accounting stays consistent.
 //
-// Without fixTokenEscrowV1 the caller passes grossAmount == finalAmount, so the
-// fee stays permanently locked and no supply is burned (legacy behaviour).
+// Without fixTokenEscrowV1 only the net amount is unlocked, so the fee stays
+// permanently locked and no supply is burned (legacy behaviour).
 func escrowUnlockMPT(
 	view tx.LedgerView,
 	ctx *tx.ApplyContext,
+	lockedRate uint32,
 	senderID, receiverID [20]byte,
-	finalAmount uint64,
-	grossAmount uint64,
+	amount uint64,
 	mptHexID string,
 	createAsset bool,
 	destBalance uint64,
@@ -578,6 +585,7 @@ func escrowUnlockMPT(
 	destID [20]byte,
 	bumpDestOwnerCount bool,
 	config tx.EngineConfig,
+	numberContext state.NumberContext,
 ) ter.Result {
 	issuanceKey, err := mptIssuanceKeyFromHex(mptHexID)
 	if err != nil {
@@ -643,6 +651,15 @@ func escrowUnlockMPT(
 		if !receiverExists {
 			return ter.TecNO_PERMISSION
 		}
+	}
+
+	_, finalAmount, result := computeMPTTransferFee(view, lockedRate, mptHexID, senderID, receiverID, amount, numberContext)
+	if result != ter.TesSUCCESS {
+		return result
+	}
+	grossAmount := finalAmount
+	if config.RequireRules().Enabled(amendment.FeatureFixTokenEscrowV1) {
+		grossAmount = amount
 	}
 
 	// --- rippleUnlockEscrowMPT logic below ---
@@ -1262,79 +1279,30 @@ func computeMPTTransferFee(
 	return originalAmount, originalAmount, ter.TesSUCCESS
 }
 
-// canAddIOUAmounts checks whether adding two IOU amounts would lose unacceptable
-// precision due to the mantissa/exponent representation of IOU values.
-// Reference: rippled STAmount.cpp canAdd() lines 527-588 (IOU case, lines 557-565)
-//
-// The check works by round-tripping through IOU add/sub (which can lose precision)
-// and then measuring the relative error:
-//
-//	lhs = ((a - b) + b) / a - 1
-//	rhs = ((b - a) + a) / b - 1
-//	return |lhs| + |rhs| <= 1e-4
+// canAddIOUAmounts reports whether adding a and b loses at most 1e-4 of them.
 func canAddIOUAmounts(a, b tx.Amount, numberContext state.NumberContext) bool {
-	// If either is zero, addition is always safe
 	if a.IsZero() || b.IsZero() {
 		return true
 	}
 
-	// Perform (a - b) + b using IOU precision (this is where precision loss occurs)
-	aMinusB, _ := a.SubWithNumberContext(b, numberContext, state.RoundToNearest)
-	roundTripA, _ := aMinusB.AddWithNumberContext(
-		b,
+	total, _ := roundTripLoss(a, b, numberContext).AddWithNumberContext(
+		roundTripLoss(b, a, numberContext),
 		numberContext,
 		state.RoundToNearest,
 	)
-
-	// Perform (b - a) + a using IOU precision
-	bMinusA, _ := b.SubWithNumberContext(a, numberContext, state.RoundToNearest)
-	roundTripB, _ := bMinusA.AddWithNumberContext(
-		a,
-		numberContext,
-		state.RoundToNearest,
-	)
-
-	// Convert to big.Rat for exact division and comparison
-	ratA := iouAmountToRat(a)
-	ratB := iouAmountToRat(b)
-	ratRTA := iouAmountToRat(roundTripA)
-	ratRTB := iouAmountToRat(roundTripB)
-
-	// one = 1
-	one := new(big.Rat).SetInt64(1)
-
-	// lhs = roundTripA / a - 1
-	lhs := new(big.Rat).Quo(ratRTA, ratA)
-	lhs.Sub(lhs, one)
-
-	// rhs = roundTripB / b - 1
-	rhs := new(big.Rat).Quo(ratRTB, ratB)
-	rhs.Sub(rhs, one)
-
-	// |lhs| + |rhs|
-	lhs.Abs(lhs)
-	rhs.Abs(rhs)
-	total := new(big.Rat).Add(lhs, rhs)
-
-	// maxLoss = 1e-4 (IOUAmount{1, -4})
-	maxLoss := new(big.Rat).SetFrac64(1, 10000)
-
-	return total.Cmp(maxLoss) <= 0
+	maxLoss := state.NewIssuedAmountFromValue(1, -4, "", "")
+	return total.Compare(maxLoss) <= 0
 }
 
-// iouAmountToRat converts an IOU Amount to a big.Rat for exact arithmetic.
-// Returns mantissa * 10^exponent as a rational number.
-func iouAmountToRat(a tx.Amount) *big.Rat {
-	mantissa := a.Mantissa()
-	exponent := a.Exponent()
-
-	r := new(big.Rat).SetInt64(mantissa)
-	if exponent > 0 {
-		scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(exponent)), nil)
-		r.Mul(r, new(big.Rat).SetInt(scale))
-	} else if exponent < 0 {
-		scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(-exponent)), nil)
-		r.Quo(r, new(big.Rat).SetInt(scale))
+// roundTripLoss returns |((a - b) + b) / a - 1|.
+func roundTripLoss(a, b tx.Amount, numberContext state.NumberContext) tx.Amount {
+	diff, _ := a.SubWithNumberContext(b, numberContext, state.RoundToNearest)
+	roundTrip, _ := diff.AddWithNumberContext(b, numberContext, state.RoundToNearest)
+	ratio := state.DivideNoIssueWithNumberContext(roundTrip, a, numberContext)
+	one := state.NewIssuedAmountFromValue(1, 0, "", "")
+	loss, _ := ratio.SubWithNumberContext(one, numberContext, state.RoundToNearest)
+	if loss.IsNegative() {
+		return loss.Negate()
 	}
-	return r
+	return loss
 }
