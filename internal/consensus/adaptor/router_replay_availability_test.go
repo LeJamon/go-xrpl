@@ -145,6 +145,7 @@ func TestRouter_ReplayDeltaAvailabilityFallsBackToTransactionReplayAfterBound(t 
 
 	target := [32]byte{0xA2}
 	seq := parent.Sequence() + 1
+	f.router.catchupReplay.recordValidationSeqHash(seq, target)
 	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(seq, target, 7, parent))
 	for _, peerID := range []uint64{7, 8, 9, 10} {
 		sendReplayAvailabilityResponse(t, f.router, peerID, target, message.ReplyErrorNoNode)

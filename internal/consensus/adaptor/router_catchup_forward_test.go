@@ -119,7 +119,11 @@ func TestRouter_ProvisionalWarmStartEventOrder(t *testing.T) {
 			} else {
 				assert.Empty(t, sender.replayCalls())
 				require.Len(t, sender.legacyCalls(), 1)
-				assert.Equal(t, seq, sender.legacyCalls()[0].seq)
+				if tc.validationFirst {
+					assert.Equal(t, seq, sender.legacyCalls()[0].seq)
+				} else {
+					assert.Zero(t, sender.legacyCalls()[0].seq)
+				}
 				assert.Equal(t, tip, sender.legacyCalls()[0].hash)
 			}
 			assert.True(t, svc.IsFastLoadProvisional())

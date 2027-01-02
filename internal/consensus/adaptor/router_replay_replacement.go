@@ -205,6 +205,7 @@ func (r *acquisitionRecovery) retryReplacement(now time.Time) {
 		r.acquisitionMu.Unlock()
 		return
 	}
+	var acquired *inbound.Ledger
 	var retired []*inbound.Ledger
 	if old := r.registry.Find(hash); old != nil && old.TransactionOnly() {
 		if r.registry.discardInboundAcquisitionLocked(old) {
@@ -217,9 +218,10 @@ func (r *acquisitionRecovery) retryReplacement(now time.Time) {
 	if r.admission.canAdmitCatchupLocked(hash, maxConcurrentCatchup) {
 		admission := r.admission.admitFullStateLocked(seq, hash, peerID, fullStateAdmissionReplacement)
 		if il := admission.acquisition; (admission.outcome == fullStateAdmissionStarted || admission.outcome == fullStateAdmissionJoined) &&
-			il != nil && !il.TransactionOnly() && il.Reason() == inbound.ReasonConsensus && il.Seq() == seq {
+			il != nil && !il.TransactionOnly() && il.Reason() == inbound.ReasonConsensus {
 			replacement.seq, replacement.hash = seq, hash
 			replacement.acquisition = il
+			acquired = il
 			replacement.peerID = peerID
 			if r.consensus.targetHash != ([32]byte{}) {
 				r.consensus.stepHash = hash
@@ -228,6 +230,9 @@ func (r *acquisitionRecovery) retryReplacement(now time.Time) {
 	}
 	r.unlockAcquisition()
 	r.host.retireLegacyAcquisitions(retired)
+	if acquired != nil {
+		r.replay.releaseMisplaced(acquired)
+	}
 }
 
 // Caller holds replayCommitMu and acquisitionMu.

@@ -204,6 +204,7 @@ func (r *acquisitionRecovery) beginFrozenPivotRecovery(seq uint32, hash [32]byte
 	}
 	r.replay.beginLocked(syncAcquiringPivot, pivotSeq, pivotHash)
 	r.replay.targetSeq, r.replay.targetHash = seq, hash
+	r.replay.placePivotLocked(il)
 	r.replay.baseRelease = baseRelease
 	if r.consensus.targetHash != ([32]byte{}) {
 		r.consensus.stepHash = pivotHash
@@ -224,16 +225,21 @@ func (r *acquisitionRecovery) beginFrozenPivotRecovery(seq uint32, hash [32]byte
 	return true
 }
 
-// promoteResolvedFrozenPivot turns an already-running hash-only consensus
-// acquisition into the fast-load frozen pivot as soon as its verified header
-// supplies the sequence. Startup can receive a consensus view before peer
-// status/validation bookkeeping has indexed hash -> sequence; without this
-// promotion the full-state fetch remains outside the replay pipeline and no P+1
-// transaction-only collector is armed.
+// promoteResolvedFrozenPivot applies the sequence that a hash-only consensus
+// acquisition got from its header and makes it the frozen pivot of a fast load.
 func (r *acquisitionRecovery) promoteResolvedFrozenPivot(il *inbound.Ledger, peerID uint64) bool {
-	if il == nil || !il.SequenceInitiallyUnknown() || il.Reason() != inbound.ReasonConsensus ||
-		il.TransactionOnly() || il.Seq() == 0 {
+	if il == nil || !il.SequenceInitiallyUnknown() || il.Reason() != inbound.ReasonConsensus || il.Seq() == 0 {
 		return false
+	}
+	r.view.RecordHeaderSeq(il.Seq(), il.Hash(), r.localSeqHashAnchor())
+	if r.replay.releaseMisplaced(il) || il.TransactionOnly() {
+		return false
+	}
+	r.acquisitionMu.Lock()
+	pivot := r.replay.placePivotLocked(il)
+	r.acquisitionMu.Unlock()
+	if pivot {
+		return r.continueFrozenPivotRecovery(il.Seq(), il.Hash(), peerID)
 	}
 	svc := r.ledgers
 	if svc == nil || !svc.IsFastLoadProvisional() || il.Seq() <= svc.GetClosedLedgerIndex() ||
@@ -274,6 +280,9 @@ func (r *acquisitionRecovery) continueFrozenPivotRecovery(seq uint32, hash [32]b
 	if !r.replay.phase.isActive() {
 		r.acquisitionMu.Unlock()
 		return false
+	}
+	if hash == r.replay.pivotHash {
+		seq = r.replay.pivotSeq
 	}
 
 	conflict := (seq == r.replay.pivotSeq && hash != r.replay.pivotHash) ||
@@ -523,6 +532,7 @@ func (r *acquisitionRecovery) rearmFrozenPivotAcquisition(
 		acquisition = nil
 	}
 	if acquisition != nil {
+		r.replay.placePivotLocked(acquisition)
 		r.replay.pivotStartedAt = now
 		r.replay.backpressured = false
 		if r.consensus.targetHash != ([32]byte{}) {

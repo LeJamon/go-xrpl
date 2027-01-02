@@ -377,6 +377,7 @@ func TestRouter_NoParent_FallsBackToLegacy(t *testing.T) {
 
 	// Ask for a ledger far in the future — we have no parent at seq-1.
 	target := [32]byte{0xAB}
+	f.router.catchupReplay.recordValidationSeqHash(99999, target)
 	f.router.catchupReplay.startLedgerAcquisition(99999, target, 7)
 
 	assert.Empty(t, f.net.calls("RequestReplayDelta"), "no parent → no replay-delta request")

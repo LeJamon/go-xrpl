@@ -146,7 +146,7 @@ func TestRouter_CatchupRevalidatesPeerHint(t *testing.T) {
 	trackCatchupPeer(r, 2, targetSeq, targetHash)
 	r.catchupReplay.ensureCatchupAcquisition(targetSeq, targetHash, 1)
 
-	require.Equal(t, []netCall{{method: "RequestLedgerBaseFromPeer", peer: 2, hash: targetHash, seq: targetSeq}}, f.net.calls("RequestLedgerBaseFromPeer"))
+	require.Equal(t, []netCall{{method: "RequestLedgerBaseFromPeer", peer: 2, hash: targetHash}}, f.net.calls("RequestLedgerBaseFromPeer"))
 	il := r.catchupReplay.registry.Find(targetHash)
 	require.NotNil(t, il)
 	assert.Equal(t, []uint64{2}, il.Peers())
@@ -233,8 +233,8 @@ func TestRouter_AdmissionDisconnectRunsOutsideAcquisitionLock(t *testing.T) {
 
 			assert.Equal(t, []peermanagement.PeerID{1}, disconnected)
 			assert.Equal(t, []netCall{
-				{method: "RequestLedgerBaseFromPeer", peer: 1, hash: hash, seq: seq},
-				{method: "RequestLedgerBaseFromPeer", peer: 2, hash: hash, seq: seq},
+				{method: "RequestLedgerBaseFromPeer", peer: 1, hash: hash},
+				{method: "RequestLedgerBaseFromPeer", peer: 2, hash: hash},
 			}, f.net.calls("RequestLedgerBaseFromPeer"))
 			_, stale := c.view.peer(1)
 			assert.False(t, stale)
@@ -249,6 +249,8 @@ func TestRouter_ReplayAdmissionSkipsPeersAwaitingDisconnect(t *testing.T) {
 	firstHash, secondHash := [32]byte{0xD4}, [32]byte{0xD5}
 	trackCatchupPeer(f.router, 1, seq+1)
 	trackCatchupPeer(f.router, 2, seq+1)
+	c.recordValidationSeqHash(seq, firstHash)
+	c.recordValidationSeqHash(seq+1, secondHash)
 	failBaseRequests(f.net, map[uint64]error{1: peermanagement.ErrConnectionClosed})
 	var disconnected []peermanagement.PeerID
 	c.onPeerDisconnect = func(peerID peermanagement.PeerID) {

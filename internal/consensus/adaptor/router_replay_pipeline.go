@@ -705,6 +705,9 @@ func (p *replayPipeline) tryArm(
 		anchorHash = anchor.Hash()
 	}
 	links, linkState := p.links(anchorSeq, anchorHash, targetSeq, targetHash)
+	if identity.phase == syncAcquiringPivot && identity.collectSeq == identity.pivotSeq && !p.pivotPlaced(identity) {
+		linkState = standardReplayLinkUnknown
+	}
 	if linkState == standardReplayLinkConflict {
 		p.cancelIfCurrent(identity, "link_conflict")
 		return false
@@ -811,7 +814,9 @@ func (p *replayPipeline) tryArm(
 		// to the tx-only collector forever. Once the pivot is verified, replay
 		// owns these proven successors; replace the redundant state walk.
 		if p.phase.isPivotReady() && link.seq > p.anchorSeq {
+			known, _ := p.view.SeqFor(link.hash)
 			if existing := p.registry.Find(link.hash); existing != nil && !existing.TransactionOnly() &&
+				(existing.Seq() == link.seq || known == link.seq) &&
 				p.registry.discardInboundAcquisitionLocked(existing) {
 				superseded = append(superseded, existing)
 				p.logger.Info("replacing full-state acquisition with verified-chain transaction replay",
@@ -919,7 +924,78 @@ func (p *replayPipeline) matchesLocked(identity standardReplayIdentity) bool {
 
 func (p *replayPipeline) ownsFrozenPivotAcquisitionLocked(il *inbound.Ledger) bool {
 	return il != nil && !il.TransactionOnly() && p.phase == syncAcquiringPivot && p.pivotHandoff == nil &&
-		p.pivotHash == il.Hash() && p.pivotSeq == il.Seq()
+		p.pivotHash == il.Hash()
+}
+
+func (p *replayPipeline) pivotPlaced(identity standardReplayIdentity) bool {
+	if pivot := p.registry.Find(identity.pivotHash); pivot != nil && pivot.Seq() == identity.pivotSeq {
+		return true
+	}
+	seq, _ := p.view.SeqFor(identity.pivotHash)
+	return seq == identity.pivotSeq
+}
+
+func (p *replayPipeline) placePivotLocked(il *inbound.Ledger) bool {
+	if !p.ownsFrozenPivotAcquisitionLocked(il) {
+		return false
+	}
+	if seq := il.Seq(); seq != 0 && seq != p.pivotSeq {
+		p.pivotSeq, p.anchorSeq, p.collectSeq, p.sampleAnchorSeq = seq, seq, seq, seq
+		if p.targetHash == p.pivotHash || p.targetSeq <= seq {
+			p.targetSeq, p.targetHash = seq, p.pivotHash
+		}
+	}
+	return true
+}
+
+// releaseMisplaced cancels the replay that gave il another sequence and keeps il registered.
+func (p *replayPipeline) releaseMisplaced(il *inbound.Ledger) bool {
+	p.acquisitionMu.Lock()
+	entry, replacement := p.misplacedLocked(il)
+	p.acquisitionMu.Unlock()
+	if entry == nil && replacement == nil {
+		return false
+	}
+
+	var retired standardReplayRetirement
+	p.lockCommit()
+	entry, replacement = p.misplacedLocked(il)
+	if entry != nil {
+		entry.acquisition = nil
+	}
+	if replacement != nil {
+		replacement.acquisition = nil
+	}
+	if entry != nil || replacement != nil {
+		retired = p.cancelLocked("link_conflict")
+	}
+	p.unlockCommit()
+	p.retire(retired)
+	return true
+}
+
+func (p *replayPipeline) misplacedLocked(il *inbound.Ledger) (*standardReplayEntry, *standardReplayReplacement) {
+	seq := il.Seq()
+	if seq == 0 {
+		return nil, nil
+	}
+	entry, replacement := p.entryAcquiringLocked(il), p.replacement
+	if entry != nil && entry.seq == seq {
+		entry = nil
+	}
+	if replacement != nil && (replacement.acquisition != il || replacement.seq == seq) {
+		replacement = nil
+	}
+	return entry, replacement
+}
+
+func (p *replayPipeline) entryAcquiringLocked(il *inbound.Ledger) *standardReplayEntry {
+	for _, entry := range p.entries {
+		if entry.acquisition == il {
+			return entry
+		}
+	}
+	return nil
 }
 
 func (p *replayPipeline) claimHandoffLocked(il *inbound.Ledger) (standardReplayPivotHandoff, bool) {
@@ -1304,8 +1380,8 @@ func (p *replayPipeline) failEntryAt(
 		return false
 	}
 	p.acquisitionMu.Lock()
-	entry := p.entries[il.Seq()]
-	if !p.phase.isActive() || entry == nil || entry.seq != il.Seq() || entry.hash != il.Hash() || entry.acquisition != il {
+	entry := p.entryAcquiringLocked(il)
+	if !p.phase.isActive() || entry == nil {
 		p.acquisitionMu.Unlock()
 		return false
 	}

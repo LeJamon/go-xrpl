@@ -30,7 +30,7 @@ func TestRouter_MaintenanceTickReArmsCatchupTarget(t *testing.T) {
 	calls := f.net.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, calls, 1)
 	assert.Equal(t, targetHash, calls[0].hash)
-	assert.Equal(t, targetSeq, calls[0].seq)
+	assert.Zero(t, calls[0].seq)
 
 	// A second tick with the acquisition now in flight must not stack another.
 	r.maintenanceTick()
