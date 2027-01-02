@@ -791,27 +791,30 @@ func (c *Components) ReloadStaticValidators(validators []consensus.NodeID, maste
 	c.trustMergeMu.Lock()
 	c.staticValidators = append([]consensus.NodeID(nil), validators...)
 	c.staticMasterKeys = append([][33]byte(nil), masterKeys...)
-	c.applyMergedTrustLocked()
+	settled := c.applyMergedTrustLocked()
 	c.trustMergeMu.Unlock()
 
 	if c.ValidatorList != nil {
 		c.ValidatorList.SetStaticValidatorCount(len(effectiveMasterKeys))
 	}
+	if settled != nil {
+		settled()
+	}
 }
 
-func (c *Components) updatePublisherTrust(validators []consensus.NodeID, masterKeys, listed [][33]byte) {
+func (c *Components) updatePublisherTrust(validators []consensus.NodeID, masterKeys, listed [][33]byte) func() {
 	c.trustMergeMu.Lock()
 	defer c.trustMergeMu.Unlock()
 
 	c.publisherValidators = append([]consensus.NodeID(nil), validators...)
 	c.publisherMasterKeys = append([][33]byte(nil), masterKeys...)
 	c.publisherListings = append([][33]byte(nil), listed...)
-	c.applyMergedTrustLocked()
+	return c.applyMergedTrustLocked()
 }
 
-func (c *Components) applyMergedTrustLocked() {
+func (c *Components) applyMergedTrustLocked() func() {
 	if c.Adaptor == nil {
-		return
+		return nil
 	}
 	effectiveValidators, effectiveMasterKeys := includeLocalValidator(
 		c.staticValidators,
@@ -824,7 +827,7 @@ func (c *Components) applyMergedTrustLocked() {
 		c.publisherValidators,
 		c.publisherMasterKeys,
 	)
-	c.Adaptor.setTrustedValidators(merged, mergedMasters, c.publisherListings)
+	return c.Adaptor.setTrustedValidators(merged, mergedMasters, c.publisherListings)
 }
 
 func (c *Components) ValidateValidatorReload(publisherKeys [][33]byte, publisherSites []string, publisherThreshold, staticValidatorCount int) error {

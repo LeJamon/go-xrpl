@@ -289,7 +289,7 @@ type Aggregator struct {
 	// Events are delivered after the mutation unlocks, so callbacks may
 	// re-enter the aggregator and slow callbacks do not hold a.mu.
 	onChange     func(validators []consensus.NodeID, masterKeys [][33]byte)
-	onMembership func(validators []consensus.NodeID, masterKeys, listed [][33]byte)
+	onMembership func(validators []consensus.NodeID, masterKeys, listed [][33]byte) func()
 	lastListings map[[33]byte]struct{}
 
 	// lastEmitted is the most recently published trusted set (master
@@ -528,7 +528,8 @@ func (a *Aggregator) OnChange(cb func(validators []consensus.NodeID, masterKeys 
 
 // OnMembershipChange replaces OnChange and includes listings below the
 // trust threshold. The next recomputation delivers an initial snapshot.
-func (a *Aggregator) OnMembershipChange(cb func([]consensus.NodeID, [][33]byte, [][33]byte)) {
+// The func returned by cb runs once the queue is drained.
+func (a *Aggregator) OnMembershipChange(cb func([]consensus.NodeID, [][33]byte, [][33]byte) func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.onChange = nil
@@ -1002,7 +1003,9 @@ func (a *Aggregator) recomputeAndEmitLocked() {
 	if membership := a.onMembership; membership != nil {
 		a.lastListings = listings
 		callback = func(nodes []consensus.NodeID, masters [][33]byte) {
-			membership(nodes, masters, slices.Collect(maps.Keys(listings)))
+			if settled := membership(nodes, masters, slices.Collect(maps.Keys(listings))); settled != nil {
+				a.changes.afterDrain(settled)
+			}
 		}
 	}
 	if callback == nil {
