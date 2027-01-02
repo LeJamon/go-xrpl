@@ -35,6 +35,8 @@ func (e *Engine) phaseEstablish(networkNow time.Time, stages *[]slowHeartbeatSta
 	// not have its tally diluted forever by a silent peer's stale vote.
 	e.recordHeartbeatStageLocked(stages, "proposal-pruning", func() {
 		e.pruneUntrustedProposalsLocked()
+		// The last-close report counts participants before stale votes are withdrawn.
+		e.state.Proposers = e.proposalTracker.count()
 		e.pruneStaleProposalsLocked()
 	})
 

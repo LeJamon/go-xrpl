@@ -28,6 +28,7 @@ type roundState struct {
 	StartTime      time.Time
 	PhaseStart     time.Time
 	HaveCorrectLCL bool
+	Proposers      int
 }
 
 // Engine implements the RCL consensus algorithm.
@@ -61,8 +62,7 @@ type Engine struct {
 	// (server_info → IsProposing) and to break an ABBA deadlock between
 	// OnValidation and GetServerInfo. Written in setMode under e.mu.
 	modeAtomic atomic.Int32
-	// lastCloseAtomic mirrors (prevProposers, prevRoundTime) for lock-free
-	// GetLastCloseInfo reads (same RPC-hot-path rationale as modeAtomic).
+	// lastCloseAtomic publishes statistics for the last accepted round for lock-free reads.
 	// Written from acceptLedger under e.mu via storeLastCloseLocked.
 	lastCloseAtomic atomic.Pointer[lastCloseInfo]
 	// bowedOut is the per-round voluntary bow-out: the configured validator
@@ -1446,7 +1446,7 @@ func (e *Engine) recentTrustedProposerCount() int {
 // mirror. Caller must hold e.mu.
 func (e *Engine) storeLastCloseLocked() {
 	e.lastCloseAtomic.Store(&lastCloseInfo{
-		Proposers: e.prevProposers,
+		Proposers: e.state.Proposers,
 		RoundTime: e.prevRoundTime,
 	})
 }

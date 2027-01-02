@@ -78,6 +78,8 @@ func TestEnginePeerProposalFreshness(t *testing.T) {
 				require.NotContains(t, d.Votes, consensus.NodeID{2})
 				require.Equal(t, consensus.PhaseOpen, e.Phase())
 				require.Equal(t, 2, e.prevProposers)
+				reported, _ := e.GetLastCloseInfo()
+				require.Equal(t, 3, reported)
 				require.Equal(t, round.Seq, e.prevLedger.Seq())
 				require.Equal(t, xy.ID(), e.prevLedger.TxSetID())
 				require.Equal(t, [][]byte{x[:], y[:]}, e.prevLedger.(*mockLedger).txs)
