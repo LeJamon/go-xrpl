@@ -9,22 +9,22 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 )
 
-// Validate runs the rules-free structural preflight checks of OfferCreate, in
-// rippled's preflight order. The flags mask (amendment-conditional, GetFlagsMask)
-// and the sfDomainID amendment gate (CheckExtraFeatures) are enforced by the
-// engine before this body, so no rules-dependent check remains here.
+// Validate runs the offer checks that do not depend on ledger rules.
 func (o *OfferCreate) Validate() error {
+	return o.PreflightWithRules(nil)
+}
+
+func (o *OfferCreate) PreflightWithRules(rules *amendment.Rules) error {
 	if err := o.BaseTx.Validate(); err != nil {
 		return err
 	}
 
-	// The invalid-flags mask (GetFlagsMask) is enforced by the engine at the
-	// preflight0 position, before this body — mirroring rippled preflight0.
 	flags := o.GetFlags()
-
-	// tfHybrid requires DomainID (rules-independent; rippled's first body check).
-	if (flags&tfHybrid != 0) && o.DomainID == nil {
+	if flags&tfHybrid != 0 && o.DomainID == nil {
 		return ter.Errorf(ter.TemINVALID_FLAG, "tfHybrid requires DomainID")
+	}
+	if o.DomainID != nil && rules != nil && rules.FixCleanup3_2_0Enabled() && *o.DomainID == ([32]byte{}) {
+		return ter.Errorf(ter.TemMALFORMED, "DomainID cannot be zero")
 	}
 
 	// IoC and FoK are mutually exclusive.
@@ -142,17 +142,6 @@ func (o *OfferCreate) CheckExtraFeatures(rules *amendment.Rules) error {
 	// MPT-denominated offers require MPTokensV2 (rippled checkExtraFeatures).
 	if !rules.MPTokensV2Enabled() && (o.TakerPays.IsMPT() || o.TakerGets.IsMPT()) {
 		return ter.Errorf(ter.TemDISABLED, "MPT amounts require MPTokensV2 amendment")
-	}
-	return nil
-}
-
-// PreflightRules carries the amendment-gated tem* checks rippled evaluates in
-// OfferCreate::preflight after the flags mask.
-func (o *OfferCreate) PreflightRules(rules *amendment.Rules) error {
-	// A zero DomainID is invalid: keylet::permissionedDomain uses the DomainID
-	// as the ledger key, so a zero DomainID can never name a domain entry.
-	if o.DomainID != nil && rules.FixCleanup3_2_0Enabled() && *o.DomainID == ([32]byte{}) {
-		return ter.Errorf(ter.TemMALFORMED, "DomainID cannot be zero")
 	}
 	return nil
 }
