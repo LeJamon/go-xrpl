@@ -86,6 +86,8 @@ func (e *Engine) run() {
 // timerEntry is the single heartbeat dispatch; runs each
 // ledgerGRANULARITY and dispatches on current phase.
 func (e *Engine) timerEntry() {
+	// Lock contention and ledger checks must not advance this tick's proposal cutoff.
+	networkNow := e.adaptor.Now()
 	tickStart := e.heartbeatNow()
 	e.mu.Lock()
 	// The accepted round stays immutable while its callback runs without e.mu.
@@ -164,7 +166,7 @@ func (e *Engine) timerEntry() {
 	}
 	if e.mode == consensus.ModeProposing &&
 		e.adaptor.GetOperatingMode() != consensus.OpModeFull {
-		e.leaveConsensusLocked()
+		e.leaveConsensusAtLocked(networkNow)
 	}
 	slowStages = e.finishHeartbeatStage(slowStages, stage)
 
@@ -201,11 +203,11 @@ func (e *Engine) timerEntry() {
 	switch e.phase {
 	case consensus.PhaseOpen:
 		stage = e.startHeartbeatStageLocked("phase-open")
-		e.phaseOpen()
+		e.phaseOpen(networkNow)
 		slowStages = e.finishHeartbeatStage(slowStages, stage)
 	case consensus.PhaseEstablish:
 		stage = e.startHeartbeatStageLocked("phase-establish")
-		e.phaseEstablish(&slowStages)
+		e.phaseEstablish(networkNow, &slowStages)
 		slowStages = e.finishHeartbeatStage(slowStages, stage)
 	case consensus.PhaseAccepted:
 		stage = e.startHeartbeatStageLocked("round-start")
@@ -214,7 +216,7 @@ func (e *Engine) timerEntry() {
 		// Evaluate the new phase in the same tick after starting a round.
 		if e.phase == consensus.PhaseOpen {
 			stage = e.startHeartbeatStageLocked("phase-open")
-			e.phaseOpen()
+			e.phaseOpen(networkNow)
 			slowStages = e.finishHeartbeatStage(slowStages, stage)
 		}
 	}

@@ -56,6 +56,9 @@ func TestEffectiveCloseTime(t *testing.T) {
 		{16, 30, 31},
 		{16, 60, 61},
 		{31, 0, 30},
+		{0, 60, 0},
+		{16, ^uint32(0), 30},
+		{^uint32(0), 60, 61},
 	} {
 		got := EffectiveCloseTime(protocol.FromRippleTime(tc.closeTime), 30*time.Second, protocol.FromRippleTime(tc.prior))
 		if !got.Equal(protocol.FromRippleTime(tc.want)) {

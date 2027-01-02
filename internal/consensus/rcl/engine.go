@@ -1303,9 +1303,7 @@ func (e *Engine) GetJSON(full bool) map[string]any {
 		if e.state.OurPosition != nil {
 			ret["our_position"] = proposalJSON(e.state.OurPosition)
 		} else if e.ourTxSet != nil && e.prevLedger != nil {
-			// Non-proposing nodes still have a position (tx set + close time)
-			// without a broadcast Proposal; render it from tracked components.
-			// Position 0 = observer that never advanced.
+			// A partial round snapshot can have a set but no position yet.
 			ret["our_position"] = proposalJSON(&consensus.Proposal{
 				PreviousLedger: e.prevLedger.ID(),
 				TxSet:          e.ourTxSet.ID(),
@@ -1704,19 +1702,25 @@ func (e *Engine) closeOnTimers(openTime, timeSincePrevClose time.Duration) bool 
 }
 
 // phaseOpen closes the ledger if shouldCloseLedger. Caller must hold e.mu.
-func (e *Engine) phaseOpen() {
+func (e *Engine) phaseOpen(networkNow time.Time) {
 	if e.shouldCloseLedger() {
 		e.eventBus.Publish(&consensus.TimerFiredEvent{
 			Timer:     consensus.TimerLedgerClose,
 			Round:     e.state.Round,
 			Timestamp: e.adaptor.Now(),
 		})
-		e.closeLedger()
+		e.closeLedgerAt(networkNow)
 	}
 }
 
-// closeLedger transitions from open to establish phase.
+// Replayed proposals can close the ledger outside a heartbeat.
 func (e *Engine) closeLedger() {
+	e.closeLedgerAt(e.adaptor.Now())
+}
+
+// closeLedgerAt takes the initial close time from the heartbeat. The proposal's
+// freshness clock starts separately, when the transaction set is ready.
+func (e *Engine) closeLedgerAt(closeTime time.Time) {
 	if holder, ok := e.adaptor.(interface{ RetryHeldTransactions() }); ok {
 		holder.RetryHeldTransactions()
 	}
@@ -1806,46 +1810,33 @@ func (e *Engine) closeLedger() {
 	}
 
 	// Raw now; rounding happens later via effCloseTime at acceptance.
-	closeTime := e.adaptor.Now()
 	e.state.CloseTimes.Self = closeTime
-	e.closeTime.setPosition(closeTime, closeTime, txSet.ID())
 
 	// Reset the round-time clock at open→establish so phaseEstablish's
 	// roundTime consumers measure only the establish phase. (e.now() per the
 	// duration-metric rationale above.)
 	e.roundStartTime = e.now()
 
-	// If proposing, create and broadcast our proposal
-	if e.mode == consensus.ModeProposing {
-		nodeID, err := e.adaptor.GetValidatorKey()
-		if err == nil {
-			proposal := &consensus.Proposal{
-				Round:          e.state.Round,
-				NodeID:         nodeID,
-				Position:       0,
-				TxSet:          txSet.ID(),
-				CloseTime:      closeTime,
-				PreviousLedger: e.prevLedger.ID(),
-				Timestamp:      e.adaptor.Now(),
-			}
-
-			if err := e.adaptor.SignProposal(proposal); err == nil {
-				e.state.OurPosition = proposal
-				e.enqueueProposalBroadcastLocked(proposal)
-				txSetID := txSet.ID()
-				prevID := e.prevLedger.ID()
-				slog.Info("our initial position",
-					"t", "consensus-build",
-					"event", "our-position",
-					"round_seq", e.state.Round.Seq,
-					"prev", fmt.Sprintf("%x", prevID[:8]),
-					"tx_set", fmt.Sprintf("%x", txSetID[:8]),
-					"tx_count", len(txs),
-					"close_time", closeTime.UTC().Format(time.RFC3339Nano),
-					"mode", e.mode.String(),
-				)
-			}
-		}
+	// Observers track the same local position, without publishing it.
+	proposal := &consensus.Proposal{
+		Round:          e.state.Round,
+		TxSet:          txSet.ID(),
+		CloseTime:      closeTime,
+		PreviousLedger: e.prevLedger.ID(),
+		Timestamp:      e.adaptor.Now(),
+	}
+	e.state.OurPosition = proposal
+	if e.signAndBroadcastProposalLocked(proposal) {
+		slog.Info("our initial position",
+			"t", "consensus-build",
+			"event", "our-position",
+			"round_seq", e.state.Round.Seq,
+			"prev", fmt.Sprintf("%x", proposal.PreviousLedger[:8]),
+			"tx_set", fmt.Sprintf("%x", proposal.TxSet[:8]),
+			"tx_count", len(txs),
+			"close_time", closeTime.UTC().Format(time.RFC3339Nano),
+			"mode", e.mode.String(),
+		)
 	}
 
 	// Load all cached sets before seeding votes so the first dispute also

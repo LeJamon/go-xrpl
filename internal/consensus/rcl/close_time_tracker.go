@@ -28,8 +28,6 @@ type closeTimeTracker struct {
 
 	consensusCloseTime    time.Time
 	consensusCloseTimeSet bool
-	positionTime          time.Time
-	positionTxSet         consensus.TxSetID
 
 	// threshold level, escalated by neededWeight as converge percent rises
 	avalancheState avalancheState
@@ -39,19 +37,10 @@ func newCloseTimeTracker() *closeTimeTracker {
 	return &closeTimeTracker{}
 }
 
-func (c *closeTimeTracker) setPosition(closeTime, now time.Time, txSet consensus.TxSetID) {
-	c.consensusCloseTime = closeTime
-	c.consensusCloseTimeSet = true
-	c.positionTime = now
-	c.positionTxSet = txSet
-}
-
 func (c *closeTimeTracker) reset() {
 	c.haveConsensus = false
 	c.consensusCloseTime = time.Time{}
 	c.consensusCloseTimeSet = false
-	c.positionTime = time.Time{}
-	c.positionTxSet = consensus.TxSetID{}
 	c.avalancheState = avalancheInit
 }
 
@@ -122,18 +111,18 @@ func participantsNeeded(participants, percent int) int {
 	return result
 }
 
-// A zero close time is a vote for disagreement, so it can win a tie.
-func mostVotedCloseTime(votes map[time.Time]int, minCount int) (time.Time, int, bool) {
+// Prefer the earliest time on a tie, including zero (disagreement).
+// A zero count means no bin reached the voting threshold.
+func mostVotedCloseTime(votes map[time.Time]int, minCount int) (time.Time, int) {
 	var best time.Time
 	var bestCount int
-	found := false
 	for candidate, count := range votes {
 		if count < minCount {
 			continue
 		}
-		if !found || count > bestCount || (count == bestCount && candidate.Before(best)) {
-			best, bestCount, found = candidate, count, true
+		if count > bestCount || (count == bestCount && candidate.Before(best)) {
+			best, bestCount = candidate, count
 		}
 	}
-	return best, bestCount, found
+	return best, bestCount
 }

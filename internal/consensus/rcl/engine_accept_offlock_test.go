@@ -410,7 +410,7 @@ func TestEngine_AcceptLedger_PrevRoundTimeExcludesBuild(t *testing.T) {
 	clk.advance(establishDur) // the establish phase elapses before accept
 
 	engine.mu.Lock()
-	engine.phaseEstablish(nil)
+	engine.phaseEstablish(engine.adaptor.Now(), nil)
 	clk.advance(time.Millisecond)
 	engine.acceptLedger(consensus.ResultSuccess)
 	engine.mu.Unlock()

@@ -11,7 +11,7 @@ import (
 
 // phaseEstablish re-evaluates convergence each heartbeat. Caller must hold e.mu.
 // A nil stage sink disables nested timer diagnostics.
-func (e *Engine) phaseEstablish(stages *[]slowHeartbeatStage) {
+func (e *Engine) phaseEstablish(networkNow time.Time, stages *[]slowHeartbeatStage) {
 	// All votes and acceptance gates use the same whole-millisecond sample.
 	roundTime := e.now().Sub(e.roundStartTime).Truncate(time.Millisecond)
 	e.currentRoundTime = roundTime
@@ -43,6 +43,7 @@ func (e *Engine) phaseEstablish(stages *[]slowHeartbeatStage) {
 	})
 	e.recordHeartbeatStageLocked(stages, "close-time-consensus", func() {
 		e.updateCloseTimePosition()
+		e.publishPositionLocked(networkNow)
 	})
 
 	// Keep positions fresh while a quorum-blocking share of validators
@@ -56,7 +57,7 @@ func (e *Engine) phaseEstablish(stages *[]slowHeartbeatStage) {
 	}
 
 	e.recordHeartbeatStageLocked(stages, "convergence", func() {
-		e.checkConvergence(stages)
+		e.checkConvergence(networkNow, stages)
 	})
 }
 
@@ -429,7 +430,7 @@ const (
 // close-time gate, exactly as in rippled where haveConsensus returns true
 // for all three and phaseEstablish then returns on !haveCloseTimeConsensus_
 // (Consensus.h:1406-1411). No→retry next heartbeat.
-func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
+func (e *Engine) checkConvergence(networkNow time.Time, stages *[]slowHeartbeatStage) {
 	if e.phase != consensus.PhaseEstablish {
 		return
 	}
@@ -488,7 +489,7 @@ func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
 				Timestamp: e.adaptor.Now(),
 			})
 		}
-		e.leaveConsensusLocked()
+		e.leaveConsensusAtLocked(networkNow)
 	}
 
 	// A revised local position first counts on the next establish tick.
@@ -526,6 +527,10 @@ func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
 // next round doesn't count us, without touching phase or prevLedger.
 // Idempotent. Caller holds e.mu.
 func (e *Engine) leaveConsensusLocked() {
+	e.leaveConsensusAtLocked(e.adaptor.Now())
+}
+
+func (e *Engine) leaveConsensusAtLocked(now time.Time) {
 	if e.mode != consensus.ModeProposing {
 		return
 	}
@@ -533,48 +538,75 @@ func (e *Engine) leaveConsensusLocked() {
 	// our position instead of counting it for up to ProposeFreshness after
 	// we've left (rippled leaveConsensus → position.bowOut + propose,
 	// Consensus.h:1807-1810). An accepted round has no position to withdraw.
-	if e.phase != consensus.PhaseAccepted &&
-		e.state != nil && e.state.OurPosition != nil && e.prevLedger != nil {
-		nodeID, err := e.adaptor.GetValidatorKey()
-		if err == nil {
-			bow := &consensus.Proposal{
-				Round:          e.state.Round,
-				NodeID:         nodeID,
-				Position:       0xFFFFFFFF, // seqLeave
-				TxSet:          e.state.OurPosition.TxSet,
-				CloseTime:      e.state.OurPosition.CloseTime,
-				PreviousLedger: e.state.OurPosition.PreviousLedger,
-				Timestamp:      e.adaptor.Now(),
-			}
-			if err := e.adaptor.SignProposal(bow); err == nil {
-				e.state.OurPosition = bow
-				e.enqueueProposalBroadcastLocked(bow)
-			}
+	if e.phase != consensus.PhaseAccepted && e.prevLedger != nil &&
+		e.state != nil && e.state.OurPosition != nil && e.state.OurPosition.Position != 0xFFFFFFFF {
+		bow := &consensus.Proposal{
+			Round:          e.state.Round,
+			Position:       0xFFFFFFFF, // seqLeave
+			TxSet:          e.state.OurPosition.TxSet,
+			CloseTime:      e.state.OurPosition.CloseTime,
+			PreviousLedger: e.state.OurPosition.PreviousLedger,
+			Timestamp:      now,
 		}
+		e.state.OurPosition = bow
+		e.signAndBroadcastProposalLocked(bow)
 	}
 	e.setMode(consensus.ModeObserving)
 }
 
-// A refresh publishes the current vote, including its rounded close time.
-func (e *Engine) reproposeCurrentLocked() {
-	cur := e.state.OurPosition
-	nodeID, err := e.adaptor.GetValidatorKey()
-	if err != nil {
+// One position carries every change from this establish tick. Only a
+// proposer broadcasts it, and a bow-out stays final for the round.
+func (e *Engine) publishPositionLocked(now time.Time) {
+	if !e.needsProposalLocked(now) {
 		return
+	}
+	cur := e.state.OurPosition
+	txSet := cur.TxSet
+	if e.ourTxSet != nil {
+		txSet = e.ourTxSet.ID()
 	}
 	proposal := &consensus.Proposal{
 		Round:          e.state.Round,
-		NodeID:         nodeID,
-		Position:       cur.Position + 1,
-		TxSet:          cur.TxSet,
-		CloseTime:      closeTimeVote(cur.CloseTime, e.currentCloseTimeResolution()),
-		PreviousLedger: e.prevLedger.ID(),
-		Timestamp:      e.adaptor.Now(),
+		Position:       cur.Position,
+		TxSet:          txSet,
+		CloseTime:      e.closeTime.consensusCloseTime,
+		PreviousLedger: cur.PreviousLedger,
+		Timestamp:      now,
 	}
-	if err := e.adaptor.SignProposal(proposal); err == nil {
-		e.state.OurPosition = proposal
-		e.enqueueProposalBroadcastLocked(proposal)
+	if proposal.Position != 0xFFFFFFFF {
+		proposal.Position++
 	}
+	e.state.OurPosition = proposal
+	if proposal.Position == 0xFFFFFFFF || !e.signAndBroadcastProposalLocked(proposal) {
+		return
+	}
+	if !proposal.CloseTime.Equal(cur.CloseTime) {
+		slog.Info("our close-time bumped",
+			"t", "consensus",
+			"event", "ct-bump",
+			"seq", e.state.Round.Seq,
+			"old_ct_xrpl", protocol.RippleSeconds(cur.CloseTime),
+			"new_ct_xrpl", protocol.RippleSeconds(proposal.CloseTime),
+			"new_pos_seq", proposal.Position,
+		)
+	}
+}
+
+// A position change is local even when we cannot send it to peers.
+func (e *Engine) signAndBroadcastProposalLocked(proposal *consensus.Proposal) bool {
+	if e.mode != consensus.ModeProposing {
+		return false
+	}
+	nodeID, err := e.adaptor.GetValidatorKey()
+	if err != nil {
+		return false
+	}
+	proposal.NodeID = nodeID
+	if err := e.adaptor.SignProposal(proposal); err != nil {
+		return false
+	}
+	e.enqueueProposalBroadcastLocked(proposal)
+	return true
 }
 
 // checkConsensusState mirrors rippled's checkConsensus, returning
@@ -711,9 +743,8 @@ func (e *Engine) countAgreement() (agree, disagree int) {
 	return agree, disagree
 }
 
-// updatePosition runs the per-tx dispute re-vote and, if any vote flipped,
-// rebuilds ourTxSet from the inclusion decisions and rebroadcasts our
-// position. Caller must hold e.mu.
+// updatePosition rebuilds our transaction set when a dispute vote flips.
+// Caller must hold e.mu.
 func (e *Engine) updatePosition() {
 	e.purgePendingTrustLocked()
 	if e.state == nil {
@@ -750,16 +781,7 @@ func (e *Engine) updatePosition() {
 		)
 	}
 
-	// Freshness re-proposal (rippled Consensus.h:1636-1642): when nothing
-	// flipped but our position has gone stale (older than ProposeInterval),
-	// re-emit it with a bumped seq and fresh timestamp so peers don't prune
-	// it at ProposeFreshness during a long round — losing it would drop our
-	// vote from every peer's tally exactly when convergence is hardest.
 	if len(changed) == 0 {
-		if proposing && e.state.OurPosition != nil && e.prevLedger != nil &&
-			e.adaptor.Now().Sub(e.state.OurPosition.Timestamp) >= e.timing.ProposeInterval {
-			e.reproposeCurrentLocked()
-		}
 		return
 	}
 
@@ -826,25 +848,6 @@ func (e *Engine) updatePosition() {
 
 	e.ourTxSet = newTxSet
 	e.acquiredTxSets[newTxSet.ID()] = newTxSet
-	// Emitting needs both OurPosition (for the seq bump) and prevLedger; a
-	// test harness without Start() has prevLedger nil — still update ourTxSet,
-	// just don't emit.
-	if proposing && e.state.OurPosition != nil && e.prevLedger != nil {
-		nodeID, _ := e.adaptor.GetValidatorKey()
-		proposal := &consensus.Proposal{
-			Round:          e.state.Round,
-			NodeID:         nodeID,
-			Position:       e.state.OurPosition.Position + 1,
-			TxSet:          newTxSet.ID(),
-			CloseTime:      closeTimeVote(e.state.OurPosition.CloseTime, e.currentCloseTimeResolution()),
-			PreviousLedger: e.prevLedger.ID(),
-			Timestamp:      e.adaptor.Now(),
-		}
-		if err := e.adaptor.SignProposal(proposal); err == nil {
-			e.state.OurPosition = proposal
-			e.enqueueProposalBroadcastLocked(proposal)
-		}
-	}
 
 	// Refresh per-peer votes for peers whose position matches the new set.
 	trusted := e.trustedPredicate()

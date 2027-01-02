@@ -52,11 +52,11 @@ func RoundCloseTime(closeTime time.Time, resolution time.Duration) time.Time {
 
 // EffectiveCloseTime rounds to resolution, then floors at priorCloseTime + 1s.
 func EffectiveCloseTime(closeTime time.Time, resolution time.Duration, priorCloseTime time.Time) time.Time {
-	if closeTime.IsZero() {
+	if protocol.ToRippleTime(closeTime) == 0 {
 		return closeTime
 	}
 	rounded := RoundCloseTime(closeTime, resolution)
-	minTime := priorCloseTime.Add(time.Second)
+	minTime := protocol.FromRippleTime(protocol.ToRippleTime(priorCloseTime) + 1)
 	if rounded.Before(minTime) {
 		return minTime
 	}
