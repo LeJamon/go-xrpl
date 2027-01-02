@@ -112,6 +112,14 @@ func (o *Overlay) connectReservedContext(connectCtx context.Context, addr string
 		}()
 	}
 
+	o.addConnectedIP(endpoint.Host)
+	added := false
+	defer func() {
+		if !added {
+			o.releaseConnectedIP(endpoint.Host)
+		}
+	}()
+
 	peerID := PeerID(o.nextID.Add(1))
 	peer := newPeer(peerID, endpoint, false, o.identity, o.peerIntake())
 	peer.handshakeCfg = o.handshakeConfigFor()
@@ -177,9 +185,11 @@ func (o *Overlay) connectReservedContext(connectCtx context.Context, addr string
 
 	if err := o.addPeerWithUsage(peer, outboundUsage); err != nil {
 		peer.Close()
+		o.onPeerFailed(Event{Endpoint: endpoint})
 		return err
 	}
 	outboundUsage = nil
+	added = true
 	if bootstrapLease != nil {
 		o.trackPeerBootstrap(peerID, bootstrapLease)
 	}
@@ -590,9 +600,8 @@ func (o *Overlay) removePeer(peerID PeerID) {
 	o.peersMu.Unlock()
 
 	if exists {
-		if peer.inbound {
-			o.releaseInboundIP(peer.Endpoint().Host)
-		} else {
+		o.releaseConnectedIP(peer.Endpoint().Host)
+		if !peer.inbound {
 			o.discovery.MarkDisconnected(peerID)
 		}
 		peer.releaseUsage()
@@ -656,33 +665,29 @@ func (o *Overlay) releasePeerKey(peer *Peer) {
 }
 
 func (o *Overlay) reserveInboundIP(host string) bool {
-	if !isPublicPeerIP(host) {
-		return true
-	}
 	o.peersMu.Lock()
 	defer o.peersMu.Unlock()
-	if o.inboundIPs[host] >= o.cfg.IPLimit {
+	if isPublicPeerIP(host) && o.connectedIPs[host] >= o.cfg.IPLimit {
 		return false
 	}
-	o.inboundIPs[host]++
+	o.connectedIPs[host]++
 	return true
 }
 
-func (o *Overlay) releaseInboundIP(host string) {
+func (o *Overlay) addConnectedIP(host string) {
 	o.peersMu.Lock()
-	o.releaseInboundIPLocked(host)
+	o.connectedIPs[host]++
 	o.peersMu.Unlock()
 }
 
-func (o *Overlay) releaseInboundIPLocked(host string) {
-	if !isPublicPeerIP(host) {
+func (o *Overlay) releaseConnectedIP(host string) {
+	o.peersMu.Lock()
+	defer o.peersMu.Unlock()
+	if o.connectedIPs[host] <= 1 {
+		delete(o.connectedIPs, host)
 		return
 	}
-	if o.inboundIPs[host] <= 1 {
-		delete(o.inboundIPs, host)
-		return
-	}
-	o.inboundIPs[host]--
+	o.connectedIPs[host]--
 }
 
 var nonPublicPeerPrefixes = []netip.Prefix{

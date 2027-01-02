@@ -76,7 +76,7 @@ type Overlay struct {
 	peers                          map[PeerID]*Peer
 	peerKeys                       map[string]PeerID
 	peerEndpoints                  map[string]PeerID
-	inboundIPs                     map[string]int
+	connectedIPs                   map[string]int
 	pendingInbound                 map[PeerID]struct{}
 	peersMu                        sync.RWMutex
 	nextID                         atomic.Uint64
@@ -725,7 +725,7 @@ func New(opts ...Option) (*Overlay, error) {
 		peers:                    make(map[PeerID]*Peer),
 		peerKeys:                 make(map[string]PeerID),
 		peerEndpoints:            make(map[string]PeerID),
-		inboundIPs:               make(map[string]int),
+		connectedIPs:             make(map[string]int),
 		pendingInbound:           make(map[PeerID]struct{}),
 		events:                   events,
 		consensusEvents:          make(chan Event, eventBufferSize(cfg.EventBufferSize)),

@@ -1,10 +1,13 @@
 package peermanagement
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -23,6 +26,7 @@ type CachedEndpoint struct {
 // BootCache persists known peer addresses across restarts.
 type BootCache struct {
 	mu        sync.RWMutex
+	saveMu    sync.Mutex // serializes Save, taken before mu
 	cache     map[string]*CachedEndpoint
 	filePath  string
 	dirty     bool
@@ -64,61 +68,74 @@ func (bc *BootCache) Load() error {
 	}
 
 	loaded := make(map[string]*CachedEndpoint, len(entries))
-	now := time.Now()
 	for i, entry := range entries {
 		if err := validateCachedEndpoint(entry); err != nil {
 			return fmt.Errorf("boot cache entry %d: %w", i, err)
 		}
-		if now.Sub(entry.LastSeen) <= CacheEntryTTL {
-			if _, exists := loaded[entry.Address]; exists {
-				return fmt.Errorf("boot cache entry %d: duplicate address %q", i, entry.Address)
-			}
-			loaded[entry.Address] = cloneCachedEndpoint(entry)
+		if _, exists := loaded[entry.Address]; exists {
+			return fmt.Errorf("boot cache entry %d: duplicate address %q", i, entry.Address)
 		}
+		loaded[entry.Address] = cloneCachedEndpoint(entry)
 	}
 	bc.cache = loaded
+	bc.pruneLocked()
 	bc.dirty = false
 	return nil
 }
 
-// Save writes the cache to disk. The complete snapshot and durable rename are
-// serialized with mutations so a concurrent save cannot overwrite newer
-// state. Once rename succeeds the in-memory snapshot matches the file even if
-// the subsequent directory sync reports an uncertain durability error.
+// Save writes a snapshot of the cache to disk. Once rename succeeds the file is
+// current even if the directory sync reports an error.
 func (bc *BootCache) Save() error {
 	if bc == nil || bc.filePath == "" {
 		return nil
 	}
-	bc.mu.Lock()
-	defer bc.mu.Unlock()
+	bc.saveMu.Lock()
+	defer bc.saveMu.Unlock()
 
-	if !bc.dirty {
+	bc.mu.Lock()
+	changed := bc.dirty
+	bc.dirty = false
+	bc.mu.Unlock()
+	if !changed {
 		return nil
 	}
 
-	entries := make([]*CachedEndpoint, 0, len(bc.cache))
-	for _, entry := range bc.cache {
+	committed, err := bc.write(bc.Endpoints(0))
+	if !committed {
+		bc.mu.Lock()
+		bc.dirty = true
+		bc.mu.Unlock()
+	}
+	return err
+}
+
+func (bc *BootCache) changed() bool {
+	if bc == nil {
+		return false
+	}
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
+	return bc.dirty
+}
+
+func (bc *BootCache) write(entries []*CachedEndpoint) (committed bool, err error) {
+	for _, entry := range entries {
 		if err := validateCachedEndpoint(entry); err != nil {
-			return err
+			return false, err
 		}
-		entries = append(entries, cloneCachedEndpoint(entry))
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Address < entries[j].Address })
 
 	data, err := json.MarshalIndent(entries, "", "  ")
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	writer := bc.writeFile
 	if writer == nil {
 		writer = writeAtomicFile
 	}
-	committed, err := writer(bc.filePath, data, 0o600)
-	if committed {
-		bc.dirty = false
-	}
-	return err
+	return writer(bc.filePath, data, 0o600)
 }
 
 func (bc *BootCache) Insert(address string, port uint16) {
@@ -128,45 +145,76 @@ func (bc *BootCache) Insert(address string, port uint16) {
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
 
-	if entry, exists := bc.cache[address]; exists {
-		entry.LastSeen = time.Now()
-		entry.Valence++
-	} else {
-		bc.cache[address] = &CachedEndpoint{
-			Address:  address,
-			Port:     port,
-			LastSeen: time.Now(),
-			Valence:  1,
-		}
+	if _, exists := bc.cache[address]; exists {
+		return
 	}
+	bc.addLocked(address, port)
+	bc.pruneLocked()
 	bc.dirty = true
+}
+
+func (bc *BootCache) addLocked(address string, port uint16) *CachedEndpoint {
+	entry := &CachedEndpoint{Address: address, Port: port, LastSeen: time.Now()}
+	bc.cache[address] = entry
+	return entry
+}
+
+func (bc *BootCache) entryLocked(address string) *CachedEndpoint {
+	if entry, exists := bc.cache[address]; exists {
+		return entry
+	}
+	endpoint, err := ParseEndpoint(address)
+	if err != nil || endpoint.Port == 0 {
+		return nil
+	}
+	return bc.addLocked(address, endpoint.Port)
 }
 
 func (bc *BootCache) MarkFailed(address string) {
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
 
-	if entry, exists := bc.cache[address]; exists {
-		entry.FailCount++
-		entry.LastFailed = time.Now()
-		entry.Valence--
-		if entry.Valence < 0 {
-			entry.Valence = 0
-		}
-		bc.dirty = true
+	entry := bc.entryLocked(address)
+	if entry == nil {
+		return
 	}
+	entry.FailCount++
+	entry.LastFailed = time.Now()
+	entry.Valence = min(entry.Valence, 0) - 1
+	bc.pruneLocked()
+	bc.dirty = true
 }
 
 func (bc *BootCache) MarkSuccess(address string) {
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
 
-	if entry, exists := bc.cache[address]; exists {
-		entry.LastSeen = time.Now()
-		entry.Valence++
-		entry.FailCount = 0
-		bc.dirty = true
+	entry := bc.entryLocked(address)
+	if entry == nil {
+		return
 	}
+	entry.LastSeen = time.Now()
+	entry.Valence = max(entry.Valence, 0) + 1
+	entry.FailCount = 0
+	bc.pruneLocked()
+	bc.dirty = true
+}
+
+func (bc *BootCache) pruneLocked() {
+	if len(bc.cache) <= MaxCachedEndpoints {
+		return
+	}
+	ranked := bc.rankedLocked()
+	excess := len(ranked) * bootCachePrunePercent / 100
+	for _, entry := range ranked[len(ranked)-excess:] {
+		delete(bc.cache, entry.Address)
+	}
+}
+
+func (bc *BootCache) rankedLocked() []*CachedEndpoint {
+	return slices.SortedFunc(maps.Values(bc.cache), func(a, b *CachedEndpoint) int {
+		return cmp.Or(cmp.Compare(b.Valence, a.Valence), a.LastSeen.Compare(b.LastSeen))
+	})
 }
 
 // Endpoints returns endpoints sorted by valence.
@@ -177,17 +225,12 @@ func (bc *BootCache) Endpoints(limit int) []*CachedEndpoint {
 	bc.mu.RLock()
 	defer bc.mu.RUnlock()
 
-	entries := make([]*CachedEndpoint, 0, len(bc.cache))
-	for _, entry := range bc.cache {
-		entries = append(entries, cloneCachedEndpoint(entry))
-	}
-
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].Valence > entries[j].Valence
-	})
-
+	entries := bc.rankedLocked()
 	if limit > 0 && limit < len(entries) {
 		entries = entries[:limit]
+	}
+	for i, entry := range entries {
+		entries[i] = cloneCachedEndpoint(entry)
 	}
 	return entries
 }
@@ -220,8 +263,8 @@ func validateCachedEndpoint(entry *CachedEndpoint) error {
 	if entry.LastSeen.IsZero() {
 		return fmt.Errorf("missing last_seen")
 	}
-	if entry.Valence < 0 || entry.FailCount < 0 {
-		return fmt.Errorf("negative counters")
+	if entry.FailCount < 0 {
+		return fmt.Errorf("negative fail count")
 	}
 	return nil
 }

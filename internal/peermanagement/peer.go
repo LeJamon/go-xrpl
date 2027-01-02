@@ -222,9 +222,8 @@ type Peer struct {
 	// txQueue holds transaction hashes deferred by reduce-relay. It mirrors
 	// rippled PeerImp::txQueue_: hashes remain queued until a HaveTransactions
 	// frame is successfully admitted to this peer's outbound queue.
-	txQueueMu  sync.Mutex
-	txQueue    [][32]byte
-	txQueueSet map[[32]byte]struct{}
+	txQueueMu sync.Mutex
+	txQueue   map[[32]byte]struct{}
 
 	// protocolVersion: negotiated peer-protocol token (e.g. "XRPL/2.2").
 	// Mirrors rippled PeerImp::protocol_, surfaced via `protocol` in the
@@ -314,7 +313,6 @@ func newPeer(id PeerID, endpoint Endpoint, inbound bool, identity *Identity, int
 		traffic:               NewTrafficCounter(),
 		metrics:               newPeerMetrics(nil),
 		squelchMap:            make(map[string]time.Time),
-		txQueueSet:            make(map[[32]byte]struct{}),
 		pingsInFlight:         make(map[uint32]pingInFlight),
 		relayedLedgerRequests: make(map[relayedLedgerRequest]relayedLedgerRequestState),
 		readPolicy: peerReadPolicy{

@@ -94,7 +94,7 @@ func TestTransactionJobChargesTooManyHashesBeforeBusyCheck(t *testing.T) {
 	o.serveDoTransactionsContext(t.Context(), peer.ID(), &message.GetObjectByHash{
 		ObjType: message.ObjectTypeTransactions,
 		Query:   true,
-		Objects: make([]message.IndexedObject, peerTxQueueMax+1),
+		Objects: make([]message.IndexedObject, MaxTxQueueSize+1),
 	})
 	require.Contains(t, charges.String(), "get-objects-txn-too-big")
 }

@@ -38,11 +38,6 @@ const clusterLocalLoadMaxValidatedAge = 4 * time.Minute
 // (OverlayImpl.cpp:104-108).
 const txQueueBroadcastInterval = 1 * time.Second
 
-// txQueueMaxEntriesPerFrame caps a single outbound TMHaveTransactions
-// frame. Matches rippled reduce_relay::kMaxTxQueueSize (64). A peer's
-// deferred queue retains the remainder for the next timer tick.
-const txQueueMaxEntriesPerFrame = 64
-
 func buildFrame(msg message.Message, opName string, logAttrs ...any) []byte {
 	frame, err := message.EncodeFrame(msg)
 	if err != nil {

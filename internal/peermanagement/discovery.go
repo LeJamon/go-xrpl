@@ -18,9 +18,10 @@ import (
 
 // Discovery constants.
 const (
-	DefaultBootCacheFile = "peerfinder.cache"
-	MaxCachedEndpoints   = 1000
-	CacheEntryTTL        = 7 * 24 * time.Hour
+	DefaultBootCacheFile  = "peerfinder.cache"
+	MaxCachedEndpoints    = 1000
+	bootCachePrunePercent = 10
+	bootCacheSaveCooldown = time.Minute
 	// MaxHops is the existing local discovery horizon. Stored gossip
 	// distances include this node, so the corresponding selectable bound is
 	// one greater.
@@ -330,12 +331,14 @@ func (d *Discovery) Stop() {
 		}
 		d.wg.Wait()
 
-		if d.bootCache != nil {
-			if err := d.bootCache.Save(); err != nil {
-				slog.Warn("Peer boot cache could not be saved", "t", "Discovery", "path", d.bootCache.filePath, "err", err)
-			}
-		}
+		d.saveBootCache()
 	})
+}
+
+func (d *Discovery) saveBootCache() {
+	if err := d.bootCache.Save(); err != nil {
+		slog.Warn("Peer boot cache could not be saved", "t", "Discovery", "path", d.bootCache.filePath, "err", err)
+	}
 }
 
 // AddPeer adds a discovered peer.
@@ -371,6 +374,9 @@ func (d *Discovery) AddPeer(address string, hops uint32, source PeerID) {
 func (d *Discovery) addAnnounced(address string, hops uint32, source PeerID) {
 	if hops <= maxGossipHops {
 		d.live.insert(address, hops, d.now())
+	}
+	if endpoint, err := ParseEndpoint(address); err == nil {
+		d.bootCache.Insert(endpointKey(endpoint), endpoint.Port)
 	}
 	d.AddPeer(address, hops, source)
 }
@@ -412,6 +418,7 @@ func (d *Discovery) AddRedirectCandidate(address string, source PeerID) {
 		return
 	}
 
+	address = endpointKey(ep)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -453,10 +460,7 @@ func (d *Discovery) MarkConnected(address string, peerID PeerID) {
 	// connectable addresses. Lock order d.mu -> bc.mu matches
 	// SelectPeersToConnect.
 	if d.bootCache != nil {
-		if ep, err := ParseEndpoint(address); err == nil {
-			d.bootCache.Insert(address, ep.Port)
-			d.bootCache.MarkSuccess(address)
-		}
+		d.bootCache.MarkSuccess(address)
 	}
 }
 
@@ -652,35 +656,14 @@ func (d *Discovery) selectPeersToConnect(count int, bootstrap bool) []string {
 			fixedCandidates = append(fixedCandidates, address)
 		}
 	}
-	if !d.cfg.PrivateMode {
-		seen := make(map[string]struct{})
-		for _, peer := range d.peers {
-			seen[peer.Address] = struct{}{}
-			if d.fixedPeers[peer.Address] {
-				continue
+	if !d.cfg.PrivateMode && count > 0 {
+		for _, address := range d.dialOrderLocked(now) {
+			if !bootstrap && len(candidates) >= count {
+				break
 			}
-			if !peer.Connected && peer.Hops <= maxSelectableHops && eligible(peer.Address) {
-				candidates = append(candidates, peer.Address)
+			if eligible(address) {
+				candidates = append(candidates, address)
 			}
-		}
-
-		if d.bootCache != nil {
-			for _, entry := range d.bootCache.Endpoints(50) {
-				if _, exists := seen[entry.Address]; !exists && eligible(entry.Address) {
-					candidates = append(candidates, entry.Address)
-					seen[entry.Address] = struct{}{}
-				}
-			}
-		}
-
-		// #nosec G404 -- Randomize eligible peer order; connection validation does not rely on secrecy.
-		rand.Shuffle(len(candidates), func(i, j int) {
-			candidates[i], candidates[j] = candidates[j], candidates[i]
-		})
-		if !bootstrap && count > 0 && count < len(candidates) {
-			candidates = candidates[:count]
-		} else if count <= 0 {
-			candidates = nil
 		}
 	}
 	candidates = append(fixedCandidates, candidates...)
@@ -717,11 +700,34 @@ func (d *Discovery) selectPeersToConnect(count int, bootstrap bool) []string {
 	return candidates
 }
 
+func (d *Discovery) dialOrderLocked(now time.Time) []string {
+	var recent, older []string
+	for address, peer := range d.peers {
+		if peer.Connected || d.fixedPeers[address] || peer.Hops > maxSelectableHops {
+			continue
+		}
+		if d.persistentPeers[address] || now.Sub(peer.LastSeen) < livecacheTTL {
+			recent = append(recent, address)
+		} else {
+			older = append(older, address)
+		}
+	}
+	for _, addresses := range [][]string{recent, older} {
+		// #nosec G404 -- Randomize eligible peer order; connection validation does not rely on secrecy.
+		rand.Shuffle(len(addresses), func(i, j int) {
+			addresses[i], addresses[j] = addresses[j], addresses[i]
+		})
+	}
+	order := recent
+	if d.bootCache != nil {
+		for _, entry := range d.bootCache.Endpoints(0) {
+			order = append(order, entry.Address)
+		}
+	}
+	return append(order, older...)
+}
+
 func (d *Discovery) rankCompressionCandidatesLocked(candidates []string) {
-	// #nosec G404 -- Randomize eligible peer order; connection validation does not rely on secrecy.
-	rand.Shuffle(len(candidates), func(i, j int) {
-		candidates[i], candidates[j] = candidates[j], candidates[i]
-	})
 	compressionRank := func(address string) int {
 		peer := d.peers[address]
 		if peer != nil && peer.compressionKnown && peer.supportsCompression {
@@ -797,18 +803,14 @@ func (d *Discovery) bootstrapSourceSummary() bootstrapSourceStatus {
 		}
 	}
 	if !d.cfg.PrivateMode {
-		seen := make(map[string]struct{})
 		for _, peer := range d.peers {
-			seen[peer.Address] = struct{}{}
 			if !d.fixedPeers[peer.Address] && peer.Hops <= maxSelectableHops {
 				hosts[connectAttemptHost(peer.Address)] = struct{}{}
 			}
 		}
 		if d.bootCache != nil {
-			for _, entry := range d.bootCache.Endpoints(50) {
-				if _, exists := seen[entry.Address]; !exists {
-					hosts[connectAttemptHost(entry.Address)] = struct{}{}
-				}
+			for _, entry := range d.bootCache.Endpoints(0) {
+				hosts[connectAttemptHost(entry.Address)] = struct{}{}
 			}
 		}
 	}
@@ -921,6 +923,9 @@ func (d *Discovery) maintenanceLoop(ctx context.Context) {
 
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
+	saveTicker := time.NewTicker(time.Second)
+	defer saveTicker.Stop()
+	var saveAfter time.Time
 
 	for {
 		select {
@@ -928,6 +933,11 @@ func (d *Discovery) maintenanceLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			d.prune()
+		case <-saveTicker.C:
+			if now := d.now(); now.After(saveAfter) && d.bootCache.changed() {
+				d.saveBootCache()
+				saveAfter = now.Add(bootCacheSaveCooldown)
+			}
 		}
 	}
 }

@@ -741,7 +741,7 @@ func (o *Overlay) serveDoTransactionsContext(ctx context.Context, peerID PeerID,
 	if err := ctx.Err(); err != nil {
 		return
 	}
-	const maxQueueSize = peerTxQueueMax
+	const maxQueueSize = MaxTxQueueSize
 	if len(req.Objects) == 0 {
 		return
 	}
@@ -1018,6 +1018,16 @@ func (o *Overlay) serveGetObjectsContext(ctx context.Context, peerID PeerID, req
 	peer.Charge(GetObjectByHashFee(len(req.Objects), len(reply.Objects)), "processed get object by hash request")
 
 	sendChargedReply(peer, reply, "TMGetObjectByHash reply")
+}
+
+func (o *Overlay) handleTransactionMessage(evt Event) {
+	peer, exists := o.getPeer(evt.PeerID)
+	if !exists || !peer.hasTxQueue() {
+		return
+	}
+	if hash, ok := transactionHash(evt.Payload); ok {
+		peer.removeTxQueue(hash)
+	}
 }
 
 // handleTransactionsBatchMessage processes mtTRANSACTIONS (a batched

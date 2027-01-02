@@ -105,6 +105,7 @@ func init() {
 		message.TypeTransaction: {
 			lane:     laneGeneral,
 			route:    routeTransaction,
+			handle:   (*Overlay).handleTransactionMessage,
 			outbound: OutboundClassOrdinary,
 			traffic:  CategoryTransaction,
 		},
