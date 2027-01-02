@@ -175,6 +175,8 @@ type Engine struct {
 	roundGeneration uint64
 
 	firstRound bool
+	// onHold is set while timerEntry stops the round behind the network.
+	onHold bool
 
 	// lastConvergePercent is the progress used for all votes on this tick.
 	lastConvergePercent int
@@ -284,8 +286,8 @@ type validationConfigProvider interface {
 	GetValidationConfig() ([]consensus.NodeID, int, []consensus.NodeID)
 }
 
-type validationConfigChangeNotifier interface {
-	OnValidationConfigChanged(func())
+type negativeUNLSetter interface {
+	SetNegativeUNL(prev consensus.Ledger) bool
 }
 
 func validationConfig(adaptor consensus.Adaptor) ([]consensus.NodeID, int, []consensus.NodeID) {
@@ -294,6 +296,11 @@ func validationConfig(adaptor consensus.Adaptor) ([]consensus.NodeID, int, []con
 	}
 	trusted, quorum := adaptor.GetTrustedValidatorsAndQuorum()
 	return trusted, quorum, adaptor.GetNegativeUNL()
+}
+
+func (e *Engine) setNegativeUNL(prev consensus.Ledger) bool {
+	setter, ok := e.adaptor.(negativeUNLSetter)
+	return ok && setter.SetNegativeUNL(prev)
 }
 
 func (e *Engine) setValidationConfig(trusted []consensus.NodeID, quorum int, negativeUNL []consensus.NodeID) {
@@ -747,6 +754,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	e.done = make(chan error, 1)
 	e.prevLedger = ledger
 
+	e.setNegativeUNL(ledger)
 	trusted, quorum, negativeUNL := validationConfig(e.adaptor)
 	e.validationTracker = NewValidationTracker(quorum)
 	e.setValidationConfig(trusted, quorum, negativeUNL)
@@ -776,11 +784,6 @@ func (e *Engine) Start(ctx context.Context) error {
 			settled.OnTrustSettled(tracker.recheckFinality)
 		}
 	}
-	_, validationConfigNotified := e.adaptor.(validationConfigChangeNotifier)
-	if notifier, ok := e.adaptor.(validationConfigChangeNotifier); ok {
-		notifier.OnValidationConfigChanged(func() { e.refreshValidationConfig() })
-		e.refreshValidationConfig()
-	}
 	if e.ledgerAncestry != nil {
 		e.validationTracker.setLedgerAncestryProvider(e.ledgerAncestry)
 	}
@@ -795,9 +798,6 @@ func (e *Engine) Start(ctx context.Context) error {
 		// e.archive / e.inMemoryLedgers are read via atomics to stay
 		// race-free against SetArchive.
 		e.adaptor.OnLedgerFullyValidated(ledgerID, seq)
-		if !validationConfigNotified {
-			e.refreshValidationConfig()
-		}
 
 		arc := e.loadArchive()
 		inMem := e.inMemoryLedgers.Load()
@@ -989,6 +989,13 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	if e.firstRound {
 		e.prevRoundTime = e.timing.LedgerIdleInterval.Truncate(time.Millisecond)
 		e.firstRound = false
+	}
+
+	e.onHold = e.onHold && recovering
+	// A switch in the middle of a running round keeps its negative UNL; a round on hold never ends.
+	midRound := recovering && e.phase != consensus.PhaseAccepted && !e.onHold
+	if !midRound && e.setNegativeUNL(e.prevLedger) {
+		e.refreshValidationConfigDeferredLocked()
 	}
 
 	// NegativeUNL deltas and proposal replay must use this round's trusted set.

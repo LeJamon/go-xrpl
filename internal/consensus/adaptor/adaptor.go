@@ -180,8 +180,8 @@ type Adaptor struct {
 	// onTrustSettled runs after the trust-change callback returns and the
 	// transition gate reopens. nil-safe.
 	onTrustSettled func()
-	// onValidationConfigChanged runs after the validated ledger advances.
-	onValidationConfigChanged func()
+	// negativeUNLMasters is set by SetNegativeUNL and guarded by mu.
+	negativeUNLMasters [][33]byte
 
 	// lastIssuedValidationSeq is the highest ledger seq this node has
 	// broadcast a validation for — rippled's localSeqEnforcer_.largest(),
@@ -582,12 +582,6 @@ func (a *Adaptor) StopLedgerAccept() error {
 }
 
 func (a *Adaptor) onValidatedLedger(seq uint32, hash, parentHash [32]byte) {
-	a.mu.Lock()
-	onValidationConfigChanged := a.onValidationConfigChanged
-	a.mu.Unlock()
-	if onValidationConfigChanged != nil {
-		onValidationConfigChanged()
-	}
 	a.refreshRemoteFee(seq, consensus.LedgerID(hash), consensus.LedgerID(parentHash))
 	a.logger.Info("Ledger fully validated",
 		"seq", seq,
@@ -989,10 +983,11 @@ func (a *Adaptor) GenerateFlagLedgerPseudoTxs(prevLedger consensus.Ledger, paren
 		parentSeq = prev.Sequence() - 1
 	}
 	filtered := filterFullValidations(parentValidations, parentID, parentSeq, a.IsTrusted)
-	filtered = a.filterNegativeUNL(filtered)
+	_, quorum, negUNL := a.GetValidationConfig()
+	filtered = excludeNegativeUNL(filtered, negUNL)
 
 	// Quorum gate. Standalone reports quorum 0.
-	if len(filtered) < a.GetQuorum() {
+	if len(filtered) < quorum {
 		return nil
 	}
 
@@ -1031,14 +1026,7 @@ func filterFullValidations(
 	return out
 }
 
-// filterNegativeUNL returns vals minus any validations signed by
-// validators currently on the negative UNL.
-func (a *Adaptor) filterNegativeUNL(vals []*consensus.Validation) []*consensus.Validation {
-	return excludeNegativeUNL(vals, a.GetNegativeUNL())
-}
-
-// excludeNegativeUNL is the pure core of the negUNL filter. Empty negUNL
-// returns vals unchanged.
+// excludeNegativeUNL returns vals without those signed by validators in negUNL.
 func excludeNegativeUNL(vals []*consensus.Validation, negUNL []consensus.NodeID) []*consensus.Validation {
 	if len(vals) == 0 || len(negUNL) == 0 {
 		return vals

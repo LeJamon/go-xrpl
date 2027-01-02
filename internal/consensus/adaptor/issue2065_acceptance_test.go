@@ -27,6 +27,10 @@ type issue2065EmptyPoolAdaptor struct {
 	signed        chan *consensus.Validation
 }
 
+func (a *issue2065EmptyPoolAdaptor) SetNegativeUNL(consensus.Ledger) bool {
+	return false
+}
+
 func (a *issue2065EmptyPoolAdaptor) GetPendingTxs() [][]byte {
 	return [][]byte{{0x01}}
 }

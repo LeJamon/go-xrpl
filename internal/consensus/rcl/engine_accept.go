@@ -398,6 +398,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 		e.adaptor.AdjustCloseTime(e.state.CloseTimes)
 	}
 
+	e.setNegativeUNL(newLedger)
 	// Refresh the tracker's trusted set, quorum, and negative UNL each accept,
 	// and advance the minSeq floor so far-stale validations are rejected at Add().
 	if e.validationTracker != nil {
