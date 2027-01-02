@@ -501,8 +501,6 @@ func (s *Server) GetLedgerData(ctx context.Context, req *rpcv1.GetLedgerDataRequ
 
 	const pageLimit = 2048
 	resp := &rpcv1.GetLedgerDataResponse{
-		LedgerIndex:   l.Sequence(),
-		LedgerHash:    cloneHash(l.Hash()),
 		LedgerObjects: &rpcv1.RawLedgerObjects{},
 	}
 

@@ -654,11 +654,73 @@ func TestGRPC_GetLedgerData_PaginatesAndStopsAtEndMarker(t *testing.T) {
 	if len(resp.LedgerObjects.Objects) != 10 {
 		t.Errorf("expected 10 objects, got %d", len(resp.LedgerObjects.Objects))
 	}
-	if resp.LedgerIndex != 1 {
-		t.Errorf("ledger_index=%d, want 1", resp.LedgerIndex)
+	if resp.LedgerIndex != 0 || len(resp.LedgerHash) != 0 {
+		t.Errorf("unexpected ledger identity %d/%x", resp.LedgerIndex, resp.LedgerHash)
 	}
-	if len(resp.LedgerHash) != 32 {
-		t.Errorf("ledger_hash len=%d, want 32", len(resp.LedgerHash))
+}
+
+func TestGRPC_GetLedgerData_WireDefaults(t *testing.T) {
+	const total = 2049
+	state := make(map[[32]byte][]byte, total)
+	for i := uint64(1); i <= total; i++ {
+		k := keyFromUint(i)
+		state[k] = k[:]
+	}
+	l := newTestLedger(t, 5, state, nil)
+	srv := NewServer(&fakeLookup{
+		bySeq:     map[uint32]*ledger.Ledger{5: l},
+		validated: l, closed: l, openLedger: l,
+	})
+	hash := l.Hash()
+	for name, spec := range map[string]*rpcv1.LedgerSpecifier{
+		"omitted":  nil,
+		"sequence": ledgerSequenceSpec(5),
+		"hash":     ledgerHashSpec(hash[:]),
+		"closed":   ledgerShortcutSpec(rpcv1.LedgerSpecifier_SHORTCUT_CLOSED),
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := func(start, end []byte, first uint64, count int) []byte {
+				t.Helper()
+				resp, err := srv.GetLedgerData(t.Context(), &rpcv1.GetLedgerDataRequest{
+					Ledger: spec, Marker: start, EndMarker: end,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err := proto.Marshal(resp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var decoded rpcv1.GetLedgerDataResponse
+				if err := proto.Unmarshal(raw, &decoded); err != nil {
+					t.Fatal(err)
+				}
+				if decoded.LedgerIndex != 0 || len(decoded.LedgerHash) != 0 {
+					t.Errorf("unexpected ledger identity %d/%x", decoded.LedgerIndex, decoded.LedgerHash)
+				}
+				objects := decoded.GetLedgerObjects().GetObjects()
+				if len(objects) != count {
+					t.Fatalf("got %d objects, want %d", len(objects), count)
+				}
+				for i, obj := range objects {
+					k := keyFromUint(first + uint64(i))
+					if !bytes.Equal(obj.Key, k[:]) || !bytes.Equal(obj.Data, state[k]) {
+						t.Fatalf("unexpected object at key %x", k)
+					}
+				}
+				return decoded.Marker
+			}
+			marker := page(nil, nil, 1, 2048)
+			expected := keyFromUint(2048)
+			if !bytes.Equal(marker, expected[:]) {
+				t.Fatalf("marker = %x, want %x", marker, expected)
+			}
+			last := keyFromUint(total)
+			start, end := keyFromUint(1), keyFromUint(3)
+			if len(page(marker, nil, total, 1)) != 0 || len(page(start[:], end[:], 2, 2)) != 0 || len(page(last[:], nil, 0, 0)) != 0 {
+				t.Fatal("unexpected continuation marker")
+			}
+		})
 	}
 }
 

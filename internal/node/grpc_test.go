@@ -123,8 +123,8 @@ func TestGRPCServer_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetLedgerData RPC: %v", err)
 	}
-	if dataResp.LedgerIndex != 123 {
-		t.Errorf("ledger_index=%d, want 123", dataResp.LedgerIndex)
+	if dataResp.LedgerIndex != 0 || len(dataResp.LedgerHash) != 0 {
+		t.Errorf("unexpected ledger identity %d/%x", dataResp.LedgerIndex, dataResp.LedgerHash)
 	}
 	if got := len(dataResp.LedgerObjects.Objects); got != 1 {
 		t.Errorf("expected 1 ledger object, got %d", got)
