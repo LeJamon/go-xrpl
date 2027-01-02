@@ -62,8 +62,7 @@ type Engine struct {
 	// (server_info → IsProposing) and to break an ABBA deadlock between
 	// OnValidation and GetServerInfo. Written in setMode under e.mu.
 	modeAtomic atomic.Int32
-	// lastCloseAtomic publishes statistics for the last accepted round for lock-free reads.
-	// Written from acceptLedger under e.mu via storeLastCloseLocked.
+	// Published by the acceptance worker before ledger construction starts.
 	lastCloseAtomic atomic.Pointer[lastCloseInfo]
 	// bowedOut is the per-round voluntary bow-out: the configured validator
 	// list expired, so this round neither proposes nor validates. Snapshotted
@@ -962,22 +961,7 @@ func (e *Engine) RestartRound(proposing bool) error {
 // path preserves the synchronous switched-ledger callback and its error
 // ordering for generic adaptors.
 func (e *Engine) startRoundLocked(round consensus.RoundID, proposing, recovering bool) error {
-	return e.startRoundLockedWithPreferredNotification(round, proposing, recovering, false, nil)
-}
-
-// startRoundPreparedLocked is used only after a detached preferred-ledger
-// publication has committed. Its switched-ledger notification is queued for
-// after e.mu, because the service fence must be released before callbacks or
-// relay work run.
-func (e *Engine) startRoundPreparedLocked(
-	round consensus.RoundID,
-	proposing, recovering bool,
-	preparation consensus.PreferredLedgerPreparation,
-) {
-	// The prepared branch only queues the notify-only callback, so the shared
-	// body has no fallible operation after publication. Keep the error-bearing
-	// return for the synchronous compatibility path above.
-	_ = e.startRoundLockedWithPreferredNotification(round, proposing, recovering, true, preparation)
+	return e.startRoundLockedWithPreferredNotification(round, proposing, recovering, false, nil, e.adaptor.Now())
 }
 
 // A synchronous switch can still fail. Keep the old position until it succeeds.
@@ -985,6 +969,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	round consensus.RoundID,
 	proposing, recovering, prepared bool,
 	preparation consensus.PreferredLedgerPreparation,
+	networkNow time.Time,
 ) error {
 	if recovering && e.prevLedger != nil {
 		if !prepared {
@@ -992,7 +977,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 				return fmt.Errorf("switch ledger: %w", err)
 			}
 		}
-		e.leaveConsensusLocked()
+		e.leaveConsensusAtLocked(networkNow)
 		if prepared {
 			e.enqueuePreferredLedgerSwitchedLocked(e.prevLedger, preparation)
 		}
@@ -1096,7 +1081,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		Round:          round,
 		CloseTimes:     consensus.CloseTimes{Peers: make(map[time.Time]int)},
 		StartTime:      e.now(),
-		PhaseStart:     e.adaptor.Now(),
+		PhaseStart:     networkNow,
 		HaveCorrectLCL: true,
 	}
 
@@ -1123,7 +1108,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	e.eventBus.Publish(&consensus.RoundStartedEvent{
 		Round:     round,
 		Mode:      e.mode,
-		Timestamp: e.adaptor.Now(),
+		Timestamp: networkNow,
 	})
 
 	// Replay buffered proposals for this round's prevLedger.
@@ -1158,8 +1143,8 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		// Peer pressure: if a majority of prior proposers already closed,
 		// consider closing now — still gated by shouldCloseLedger timing.
 		if replayed > e.prevProposers/2 {
-			if e.shouldCloseLedger() {
-				e.closeLedger()
+			if e.shouldCloseLedger(networkNow) {
+				e.closeLedgerAt(networkNow)
 				// No checkConvergence here: accepting on only replayed close
 				// times causes hash mismatches; the establish timer
 				// evaluates after fresh proposals arrive.
@@ -1303,9 +1288,7 @@ func (e *Engine) GetJSON(full bool) map[string]any {
 		if e.state.OurPosition != nil {
 			ret["our_position"] = proposalJSON(e.state.OurPosition)
 		} else if e.ourTxSet != nil && e.prevLedger != nil {
-			// Non-proposing nodes still have a position (tx set + close time)
-			// without a broadcast Proposal; render it from tracked components.
-			// Position 0 = observer that never advanced.
+			// A partial round snapshot can have a set but no position yet.
 			ret["our_position"] = proposalJSON(&consensus.Proposal{
 				PreviousLedger: e.prevLedger.ID(),
 				TxSet:          e.ourTxSet.ID(),
@@ -1423,13 +1406,9 @@ type lastCloseInfo struct {
 // proposers so a cold start doesn't report 0 while peers propose.
 func (e *Engine) GetLastCloseInfo() (proposers int, convergeTime time.Duration) {
 	if info := e.lastCloseAtomic.Load(); info != nil {
-		proposers = info.Proposers
-		convergeTime = info.RoundTime
+		return info.Proposers, info.RoundTime
 	}
-	if proposers > 0 {
-		return proposers, convergeTime
-	}
-	return e.recentTrustedProposerCount(), convergeTime
+	return e.recentTrustedProposerCount(), 0
 }
 
 // recentTrustedProposerCount counts trusted nodes with a buffered
@@ -1440,15 +1419,6 @@ func (e *Engine) recentTrustedProposerCount() int {
 	defer e.mu.RUnlock()
 	fresh := e.proposalTracker.latestFresh(e.trustedPredicate(), e.adaptor.Now(), e.timing.ProposeFreshness)
 	return len(fresh)
-}
-
-// storeLastCloseLocked publishes round-completion stats to the atomic
-// mirror. Caller must hold e.mu.
-func (e *Engine) storeLastCloseLocked() {
-	e.lastCloseAtomic.Store(&lastCloseInfo{
-		Proposers: e.state.Proposers,
-		RoundTime: e.prevRoundTime,
-	})
 }
 
 func (e *Engine) Subscribe(sub consensus.EventSubscriber) {
@@ -1521,12 +1491,12 @@ func (e *Engine) setPhase(newPhase consensus.Phase) {
 // shouldCloseLedger decides whether to close now, in gate order: no prev
 // ledger → never; out-of-bounds close times → recover; peer pressure →
 // stay in step; else the elapsed-time timers.
-func (e *Engine) shouldCloseLedger() bool {
+func (e *Engine) shouldCloseLedger(networkNow time.Time) bool {
 	if e.prevLedger == nil {
 		return false
 	}
 	openTime := e.now().Sub(e.state.StartTime)
-	now := protocol.RippleSeconds(e.adaptor.Now())
+	now := protocol.RippleSeconds(networkNow)
 	previous := protocol.RippleSeconds(e.lastCloseBaseline())
 	timeSincePrevClose := time.Duration(now-previous) * time.Second
 
@@ -1704,19 +1674,24 @@ func (e *Engine) closeOnTimers(openTime, timeSincePrevClose time.Duration) bool 
 }
 
 // phaseOpen closes the ledger if shouldCloseLedger. Caller must hold e.mu.
-func (e *Engine) phaseOpen() {
-	if e.shouldCloseLedger() {
+func (e *Engine) phaseOpen(networkNow time.Time) {
+	if e.shouldCloseLedger(networkNow) {
 		e.eventBus.Publish(&consensus.TimerFiredEvent{
 			Timer:     consensus.TimerLedgerClose,
 			Round:     e.state.Round,
-			Timestamp: e.adaptor.Now(),
+			Timestamp: networkNow,
 		})
-		e.closeLedger()
+		e.closeLedgerAt(networkNow)
 	}
 }
 
-// closeLedger transitions from open to establish phase.
 func (e *Engine) closeLedger() {
+	e.closeLedgerAt(e.adaptor.Now())
+}
+
+// closeLedgerAt takes the initial close time from the heartbeat. The proposal's
+// freshness clock starts separately, when the transaction set is ready.
+func (e *Engine) closeLedgerAt(closeTime time.Time) {
 	if holder, ok := e.adaptor.(interface{ RetryHeldTransactions() }); ok {
 		holder.RetryHeldTransactions()
 	}
@@ -1806,7 +1781,6 @@ func (e *Engine) closeLedger() {
 	}
 
 	// Raw now; rounding happens later via effCloseTime at acceptance.
-	closeTime := e.adaptor.Now()
 	e.state.CloseTimes.Self = closeTime
 
 	// Reset the round-time clock at open→establish so phaseEstablish's
@@ -1814,37 +1788,26 @@ func (e *Engine) closeLedger() {
 	// duration-metric rationale above.)
 	e.roundStartTime = e.now()
 
-	// If proposing, create and broadcast our proposal
-	if e.mode == consensus.ModeProposing {
-		nodeID, err := e.adaptor.GetValidatorKey()
-		if err == nil {
-			proposal := &consensus.Proposal{
-				Round:          e.state.Round,
-				NodeID:         nodeID,
-				Position:       0,
-				TxSet:          txSet.ID(),
-				CloseTime:      closeTime,
-				PreviousLedger: e.prevLedger.ID(),
-				Timestamp:      e.adaptor.Now(),
-			}
-
-			if err := e.adaptor.SignProposal(proposal); err == nil {
-				e.state.OurPosition = proposal
-				e.enqueueProposalBroadcastLocked(proposal)
-				txSetID := txSet.ID()
-				prevID := e.prevLedger.ID()
-				slog.Info("our initial position",
-					"t", "consensus-build",
-					"event", "our-position",
-					"round_seq", e.state.Round.Seq,
-					"prev", fmt.Sprintf("%x", prevID[:8]),
-					"tx_set", fmt.Sprintf("%x", txSetID[:8]),
-					"tx_count", len(txs),
-					"close_time", closeTime.UTC().Format(time.RFC3339Nano),
-					"mode", e.mode.String(),
-				)
-			}
-		}
+	// Observers track the same local position, without publishing it.
+	proposal := &consensus.Proposal{
+		Round:          e.state.Round,
+		TxSet:          txSet.ID(),
+		CloseTime:      closeTime,
+		PreviousLedger: e.prevLedger.ID(),
+		Timestamp:      e.adaptor.Now(),
+	}
+	e.state.OurPosition = proposal
+	if e.signAndBroadcastProposalLocked(proposal) {
+		slog.Info("our initial position",
+			"t", "consensus-build",
+			"event", "our-position",
+			"round_seq", e.state.Round.Seq,
+			"prev", fmt.Sprintf("%x", proposal.PreviousLedger[:8]),
+			"tx_set", fmt.Sprintf("%x", proposal.TxSet[:8]),
+			"tx_count", len(txs),
+			"close_time", closeTime.UTC().Format(time.RFC3339Nano),
+			"mode", e.mode.String(),
+		)
 	}
 
 	// Load all cached sets before seeding votes so the first dispute also

@@ -687,6 +687,7 @@ func TestReplayPreservesInitialCloseTimesForClockAdjustment(t *testing.T) {
 	// The replayed revision is the current position and wins acceptance;
 	// CloseTimes.Peers remains the append-only initial-vote history.
 	e.updateCloseTimePosition()
+	e.publishPositionLocked(a.Now())
 	if got := e.state.CloseTimes.Peers[initial]; got != 1 {
 		t.Fatalf("initial replay close-time count = %d, want 1", got)
 	}
