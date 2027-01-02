@@ -2363,7 +2363,8 @@ func {{ lowerFirst .Type }}SliceFromAny(value any, field string) ([]{{ .Type }},
 		if !ok { return nil, fmt.Errorf("ledgerfields: %s[%d]: expected wrapped object, got %T", field, i, item) }
 		if len(object) != 1 { return nil, fmt.Errorf("ledgerfields: %s[%d]: expected one wrapper", field, i) }
 		raw, ok := object["{{ .Name }}"]
-		if !ok { return nil, fmt.Errorf("ledgerfields: %s[%d]: expected {{ .Name }} wrapper", field, i) }
+{{ if eq .Name "Permission" }}		if !ok { raw, ok = legacyPermissionObject(object) }
+{{ end }}		if !ok { return nil, fmt.Errorf("ledgerfields: %s[%d]: expected {{ .Name }} wrapper", field, i) }
 		decoded, err := {{ lowerFirst .Type }}FromAny(raw, fmt.Sprintf("%s[%d].{{ .Name }}", field, i))
 		if err != nil { return nil, err }
 		result = append(result, decoded)

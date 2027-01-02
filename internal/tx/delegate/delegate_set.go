@@ -116,7 +116,7 @@ func (d *DelegateSet) Flatten() (map[string]any, error) {
 	}
 
 	if d.Permissions != nil {
-		permsArray := make([]map[string]any, len(d.Permissions))
+		permsArray := make([]any, len(d.Permissions))
 		for i, p := range d.Permissions {
 			// Convert the string permission name to its numeric value
 			pv := state.LookupPermissionValue(p.Permission.PermissionValue)
@@ -175,7 +175,7 @@ func (d *DelegateSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 	if authorize.IsPseudoAccount() {
 		return ter.TecPSEUDO_ACCOUNT
 	}
-	if len(d.permissionValues()) == 0 {
+	if len(d.Permissions) == 0 {
 		data, delegateErr := view.Read(keylet.Delegate(accountID, authorizeID))
 		if delegateErr != nil {
 			return ter.TefINTERNAL
@@ -200,7 +200,15 @@ func (d *DelegateSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		return ter.TecNO_TARGET
 	}
 
-	permValues := d.permissionValues()
+	// Historical grants retain each permission's signed object name.
+	fields, err := tx.CurrentTransactionFields(d)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	permissions, ok := fields["Permissions"].([]any)
+	if !ok {
+		return ter.TefINTERNAL
+	}
 	delegateKey := keylet.Delegate(ctx.AccountID, authorizeID)
 
 	existingData, readErr := ctx.View.Read(delegateKey)
@@ -211,7 +219,7 @@ func (d *DelegateSet) Apply(ctx *tx.ApplyContext) ter.Result {
 
 	if delegateExists {
 		// Empty permissions -- delete the delegate entry.
-		if len(permValues) == 0 {
+		if len(permissions) == 0 {
 			return DeleteDelegate(ctx, delegateKey, existingData)
 		}
 
@@ -226,7 +234,7 @@ func (d *DelegateSet) Apply(ctx *tx.ApplyContext) ter.Result {
 			dn := existingEntry.DestinationNode
 			destNode = &dn
 		}
-		newData, serErr := state.SerializeDelegate(ctx.AccountID, authorizeID, permValues, existingEntry.OwnerNode, destNode, existingEntry.Sponsor, existingEntry.PreviousTxnID, existingEntry.PreviousTxnLgrSeq)
+		newData, serErr := state.SerializeDelegateWithPermissions(ctx.AccountID, authorizeID, permissions, existingEntry.OwnerNode, destNode, existingEntry.Sponsor, existingEntry.PreviousTxnID, existingEntry.PreviousTxnLgrSeq)
 		if serErr != nil {
 			return ter.TefINTERNAL
 		}
@@ -236,7 +244,7 @@ func (d *DelegateSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		return ter.TesSUCCESS
 	}
 
-	// Delegate SLE does not exist -- create a new one (permValues is non-empty,
+	// Delegate SLE does not exist -- create a new one (permissions is non-empty,
 	// guaranteed by the empty-list preclaim check above).
 	//
 	// Check reserve against the prior balance (before the actual fee was
@@ -263,7 +271,7 @@ func (d *DelegateSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	if result != ter.TesSUCCESS {
 		return result
 	}
-	delegateData, serErr := state.SerializeDelegate(ctx.AccountID, authorizeID, permValues, ownerDir.Page, &destNode, sponsorAddress, [32]byte{}, 0)
+	delegateData, serErr := state.SerializeDelegateWithPermissions(ctx.AccountID, authorizeID, permissions, ownerDir.Page, &destNode, sponsorAddress, [32]byte{}, 0)
 	if serErr != nil {
 		return ter.TefINTERNAL
 	}
@@ -303,23 +311,6 @@ func DeleteDelegate(ctx *tx.ApplyContext, delegateKey keylet.Keylet, existingDat
 	}
 
 	return ter.TesSUCCESS
-}
-
-// permissionValues extracts the uint32 permission values from the transaction's
-// Permissions field. Uses the definitions package to convert permission names.
-func (d *DelegateSet) permissionValues() []uint32 {
-	var values []uint32
-	for _, p := range d.Permissions {
-		// The PermissionValue field holds the string name (e.g. "Payment")
-		// which maps to txType + 1 via the definitions.
-		if p.Permission.PermissionValue != "" {
-			pv := state.LookupPermissionValue(p.Permission.PermissionValue)
-			if pv > 0 {
-				values = append(values, pv)
-			}
-		}
-	}
-	return values
 }
 
 // isDelegatable reports whether a permission value may be delegated under the

@@ -51,6 +51,9 @@ func validateTypedSTArray(fieldName string, value []any, forEncode bool) error {
 			return fmt.Errorf("ledgerfields: %s[%d]: expected exactly one %s wrapper", fieldName, i, wrapper)
 		}
 		raw, ok := element[wrapper]
+		if !ok && fieldName == "Permissions" {
+			raw, ok = legacyPermissionObject(element)
+		}
 		if !ok {
 			return fmt.Errorf("ledgerfields: %s[%d]: wrong wrapper, expected %s", fieldName, i, wrapper)
 		}
@@ -63,6 +66,27 @@ func validateTypedSTArray(fieldName string, value []any, forEncode bool) error {
 		}
 	}
 	return nil
+}
+
+// Before fixCleanup3_5_0, DelegateSet copied the supplied object into the
+// ledger. Read its permission value without rewriting that object.
+func legacyPermissionObject(element map[string]any) (any, bool) {
+	for name, raw := range element {
+		object, ok := raw.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		value, ok := object["PermissionValue"]
+		if !ok {
+			return nil, false
+		}
+		field, err := definitions.Get().FieldInstanceByName(name)
+		if err != nil || field.Type != "STObject" || !field.IsSerialized || !codecTypes.MeetsInnerObjectTemplate(name, object) {
+			return nil, false
+		}
+		return map[string]any{"PermissionValue": value}, true
+	}
+	return nil, false
 }
 
 func validateDecodedInnerObject(name string, object map[string]any) error {

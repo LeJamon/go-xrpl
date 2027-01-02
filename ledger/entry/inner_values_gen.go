@@ -2120,6 +2120,9 @@ func permissionValueSliceFromAny(value any, field string) ([]PermissionValue, er
 		}
 		raw, ok := object["Permission"]
 		if !ok {
+			raw, ok = legacyPermissionObject(object)
+		}
+		if !ok {
 			return nil, fmt.Errorf("ledgerfields: %s[%d]: expected Permission wrapper", field, i)
 		}
 		decoded, err := permissionValueFromAny(raw, fmt.Sprintf("%s[%d].Permission", field, i))
