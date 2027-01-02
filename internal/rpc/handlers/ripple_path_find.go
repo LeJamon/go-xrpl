@@ -173,8 +173,12 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 		DestinationAmount:     formatAmountJSON(request.DestinationAmount),
 		DestinationCurrencies: result.DestinationCurrencies,
 		FullReply:             true, // legacy path always does a full reply (!fast)
-		ID:                    probe["id"],
 		SourceAccount:         state.EncodeAccountIDSafe(request.SourceAccount),
+	}
+	if raw, ok := probe["id"]; ok {
+		if id, _, err := types.ParseJSONValue(raw); err == nil && types.JSONValueNonEmpty(id) {
+			response.ID = raw
+		}
 	}
 
 	if meta != nil {

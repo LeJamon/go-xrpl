@@ -68,7 +68,9 @@ func ParseAndCreateSession(params json.RawMessage, id any) (*PathFindSession, *r
 		searchLevelMax: pathfinder.SearchLevelMax,
 		srcAccountStr:  state.EncodeAccountIDSafe(request.SourceAccount),
 		dstAccountStr:  state.EncodeAccountIDSafe(request.DestinationAccount),
-		id:             id,
+	}
+	if rpctypes.JSONValueNonEmpty(id) {
+		session.id = id
 	}
 
 	return session, nil
