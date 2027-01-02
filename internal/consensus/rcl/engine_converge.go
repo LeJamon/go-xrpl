@@ -43,6 +43,7 @@ func (e *Engine) phaseEstablish(stages *[]slowHeartbeatStage) {
 	})
 	e.recordHeartbeatStageLocked(stages, "close-time-consensus", func() {
 		e.updateCloseTimePosition()
+		e.publishPositionLocked()
 	})
 
 	// Keep positions fresh while a quorum-blocking share of validators
@@ -555,11 +556,17 @@ func (e *Engine) leaveConsensusLocked() {
 	e.setMode(consensus.ModeObserving)
 }
 
-// reproposeCurrentLocked re-emits our current position unchanged with a
-// bumped seq and fresh timestamp (rippled's freshness re-proposal). Caller
-// holds e.mu; caller guarantees OurPosition and prevLedger are non-nil.
-func (e *Engine) reproposeCurrentLocked() {
+// A single signed proposal carries every change from this establish tick.
+func (e *Engine) publishPositionLocked() {
+	now := e.adaptor.Now()
+	if !e.needsProposalLocked(now) {
+		return
+	}
 	cur := e.state.OurPosition
+	txSet := cur.TxSet
+	if e.ourTxSet != nil {
+		txSet = e.ourTxSet.ID()
+	}
 	nodeID, err := e.adaptor.GetValidatorKey()
 	if err != nil {
 		return
@@ -568,14 +575,25 @@ func (e *Engine) reproposeCurrentLocked() {
 		Round:          e.state.Round,
 		NodeID:         nodeID,
 		Position:       cur.Position + 1,
-		TxSet:          cur.TxSet,
-		CloseTime:      cur.CloseTime,
-		PreviousLedger: e.prevLedger.ID(),
-		Timestamp:      e.adaptor.Now(),
+		TxSet:          txSet,
+		CloseTime:      e.closeTime.consensusCloseTime,
+		PreviousLedger: cur.PreviousLedger,
+		Timestamp:      now,
 	}
-	if err := e.adaptor.SignProposal(proposal); err == nil {
-		e.state.OurPosition = proposal
-		e.enqueueProposalBroadcastLocked(proposal)
+	if err := e.adaptor.SignProposal(proposal); err != nil {
+		return
+	}
+	e.state.OurPosition = proposal
+	e.enqueueProposalBroadcastLocked(proposal)
+	if !proposal.CloseTime.Equal(cur.CloseTime) {
+		slog.Info("our close-time bumped",
+			"t", "consensus",
+			"event", "ct-bump",
+			"seq", e.state.Round.Seq,
+			"old_ct_xrpl", protocol.RippleSeconds(cur.CloseTime),
+			"new_ct_xrpl", protocol.RippleSeconds(proposal.CloseTime),
+			"new_pos_seq", proposal.Position,
+		)
 	}
 }
 
@@ -713,9 +731,8 @@ func (e *Engine) countAgreement() (agree, disagree int) {
 	return agree, disagree
 }
 
-// updatePosition runs the per-tx dispute re-vote and, if any vote flipped,
-// rebuilds ourTxSet from the inclusion decisions and rebroadcasts our
-// position. Caller must hold e.mu.
+// updatePosition rebuilds our transaction set when a dispute vote flips.
+// Caller must hold e.mu.
 func (e *Engine) updatePosition() {
 	e.purgePendingTrustLocked()
 	if e.state == nil {
@@ -752,16 +769,7 @@ func (e *Engine) updatePosition() {
 		)
 	}
 
-	// Freshness re-proposal (rippled Consensus.h:1636-1642): when nothing
-	// flipped but our position has gone stale (older than ProposeInterval),
-	// re-emit it with a bumped seq and fresh timestamp so peers don't prune
-	// it at ProposeFreshness during a long round — losing it would drop our
-	// vote from every peer's tally exactly when convergence is hardest.
 	if len(changed) == 0 {
-		if proposing && e.state.OurPosition != nil && e.prevLedger != nil &&
-			e.adaptor.Now().Sub(e.state.OurPosition.Timestamp) >= e.timing.ProposeInterval {
-			e.reproposeCurrentLocked()
-		}
 		return
 	}
 
@@ -828,25 +836,6 @@ func (e *Engine) updatePosition() {
 
 	e.ourTxSet = newTxSet
 	e.acquiredTxSets[newTxSet.ID()] = newTxSet
-	// Emitting needs both OurPosition (for the seq bump) and prevLedger; a
-	// test harness without Start() has prevLedger nil — still update ourTxSet,
-	// just don't emit.
-	if proposing && e.state.OurPosition != nil && e.prevLedger != nil {
-		nodeID, _ := e.adaptor.GetValidatorKey()
-		proposal := &consensus.Proposal{
-			Round:          e.state.Round,
-			NodeID:         nodeID,
-			Position:       e.state.OurPosition.Position + 1,
-			TxSet:          newTxSet.ID(),
-			CloseTime:      e.state.OurPosition.CloseTime,
-			PreviousLedger: e.prevLedger.ID(),
-			Timestamp:      e.adaptor.Now(),
-		}
-		if err := e.adaptor.SignProposal(proposal); err == nil {
-			e.state.OurPosition = proposal
-			e.enqueueProposalBroadcastLocked(proposal)
-		}
-	}
 
 	// Refresh per-peer votes for peers whose position matches the new set.
 	trusted := e.trustedPredicate()

@@ -505,7 +505,7 @@ func (e *Engine) notifyConsensusReachedUnlocked(
 }
 
 // updateCloseTimePosition tallies close-time votes, applies avalanche
-// thresholds, and bumps our proposal's close time to consensus.
+// thresholds, and records the selected time for this step.
 func (e *Engine) updateCloseTimePosition() {
 	e.purgePendingTrustLocked()
 	trusted := e.trustedPredicate()
@@ -577,28 +577,22 @@ func (e *Engine) updateCloseTimePosition() {
 		"our_pos_seq", ourPosSeq,
 		"votes", votesSummary,
 	)
+}
 
-	// Update our proposal if close time changed
+func (e *Engine) needsProposalLocked(now time.Time) bool {
+	resolution := e.currentCloseTimeResolution()
+	consensusCloseTime := e.closeTime.consensusCloseTime
 	if e.mode == consensus.ModeProposing && e.state.OurPosition != nil {
 		ourRounded := ledgertime.RoundCloseTime(e.state.OurPosition.CloseTime, resolution)
 		if consensusCloseTime != ourRounded {
-			oldCT := e.state.OurPosition.CloseTime.Unix() - protocol.RippleEpochUnix
-			e.state.OurPosition.CloseTime = consensusCloseTime
-			e.state.OurPosition.Position++
-			e.state.OurPosition.Timestamp = e.adaptor.Now()
-			if err := e.adaptor.SignProposal(e.state.OurPosition); err == nil {
-				e.enqueueProposalBroadcastLocked(e.state.OurPosition)
-			}
-			slog.Info("our close-time bumped",
-				"t", "consensus",
-				"event", "ct-bump",
-				"seq", e.state.Round.Seq,
-				"old_ct_xrpl", oldCT,
-				"new_ct_xrpl", consensusCT,
-				"new_pos_seq", e.state.OurPosition.Position,
-			)
+			return true
 		}
+		if e.ourTxSet != nil && e.ourTxSet.ID() != e.state.OurPosition.TxSet {
+			return true
+		}
+		return now.Sub(e.state.OurPosition.Timestamp) >= e.timing.ProposeInterval
 	}
+	return false
 }
 
 // convergePercent returns establish-phase progress as a percentage of the
