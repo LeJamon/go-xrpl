@@ -172,7 +172,7 @@ func TestSetFee_PreclaimXRPFeesEnabled_RequiresModernFields(t *testing.T) {
 	setFee.Common.Fee = "0"
 	zero := uint32(0)
 	setFee.Common.Sequence = &zero
-	setFee.BaseFeeDrops = "10"
+	setFee.BaseFeeDrops = new(tx.NewXRPAmount(10))
 	// ReserveBaseDrops / ReserveIncrementDrops intentionally missing
 
 	result := engine.ApplyPseudo(setFee)
@@ -191,9 +191,7 @@ func TestSetFee_PreclaimXRPFeesEnabled_ForbidsLegacyFields(t *testing.T) {
 	setFee.Common.Fee = "0"
 	zero := uint32(0)
 	setFee.Common.Sequence = &zero
-	setFee.BaseFeeDrops = "10"
-	setFee.ReserveBaseDrops = "200000000"
-	setFee.ReserveIncrementDrops = "50000000"
+	setFee.SetXRPFees(10, 200_000_000, 50_000_000)
 	setFee.BaseFee = "0A" // legacy hex field — must not appear under XRPFees
 
 	result := engine.ApplyPseudo(setFee)
@@ -228,7 +226,7 @@ func TestSetFee_PreclaimXRPFeesDisabled_ForbidsModernFields(t *testing.T) {
 	engine, _ := closedEngine(t, amendment.NewRules(nil))
 
 	setFee := newLegacySetFeeTx()
-	setFee.BaseFeeDrops = "10" // modern field must not appear pre-XRPFees
+	setFee.BaseFeeDrops = new(tx.NewXRPAmount(10)) // modern field must not appear pre-XRPFees
 
 	result := engine.ApplyPseudo(setFee)
 	require.False(t, result.Applied)
@@ -251,9 +249,7 @@ func TestSetFee_PreclaimSmartEscrowDisabled_ForbidsGasFields(t *testing.T) {
 			setFee.Common.Fee = "0"
 			zero := uint32(0)
 			setFee.Common.Sequence = &zero
-			setFee.BaseFeeDrops = "10"
-			setFee.ReserveBaseDrops = "200000000"
-			setFee.ReserveIncrementDrops = "50000000"
+			setFee.SetXRPFees(10, 200_000_000, 50_000_000)
 			set(setFee)
 
 			result := engine.ApplyPseudo(setFee)

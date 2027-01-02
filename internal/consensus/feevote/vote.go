@@ -183,9 +183,7 @@ func buildSetFeeTx(seq uint32, current, chosen Stance, xrpFeesEnabled bool) ([]b
 			stx.GasLimit, stx.BytecodeSizeLimit, stx.GasPrice = &s.GasLimit, &s.BytecodeSizeLimit, &s.GasPrice
 		}
 		if xrpFeesEnabled {
-			stx.BaseFeeDrops = chosen.BaseFee.String()
-			stx.ReserveBaseDrops = chosen.ReserveBase.String()
-			stx.ReserveIncrementDrops = chosen.ReserveIncrement.String()
+			stx.SetXRPFees(chosen.BaseFee, chosen.ReserveBase, chosen.ReserveIncrement)
 		} else {
 			stx.BaseFee = fmt.Sprintf("%X", uint64(baseFee))
 			stx.ReserveBase = &reserveBase

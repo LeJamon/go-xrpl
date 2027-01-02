@@ -75,9 +75,7 @@ func TestConsensusCloseParentSettingsReadError(t *testing.T) {
 	nextSeq := parent.Sequence() + 1
 	setFee := pseudo.NewSetFee()
 	setFee.LedgerSequence = &nextSeq
-	setFee.BaseFeeDrops = "30"
-	setFee.ReserveBaseDrops = "20000000"
-	setFee.ReserveIncrementDrops = "2000000"
+	setFee.SetXRPFees(30, 20_000_000, 2_000_000)
 	blob, err := pseudo.EncodePseudoTx(setFee)
 	require.NoError(t, err)
 	master := jtx.MasterAccount()

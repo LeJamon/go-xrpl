@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"strings"
@@ -111,7 +112,7 @@ func TestParseFeeSettingsRejectsMixedFieldSets(t *testing.T) {
 	}
 }
 
-func TestParseFeeSettingsRejectsNonNativeModernFee(t *testing.T) {
+func TestFeeSettingsInheritsIssuedAndMissingFields(t *testing.T) {
 	data, err := binarycodec.EncodeBytes(map[string]any{
 		"LedgerEntryType": "FeeSettings",
 		"Flags":           uint32(0),
@@ -125,12 +126,32 @@ func TestParseFeeSettingsRejectsNonNativeModernFee(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = ParseFeeSettings(data)
-	if err == nil || !strings.Contains(err.Error(), "expected native XRP amount") {
-		t.Fatalf("ParseFeeSettings error = %v, want non-native fee rejection", err)
+	settings, err := ParseFeeSettings(data)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !errors.Is(err, ErrInvalidFeeSettings) {
-		t.Fatalf("ParseFeeSettings error = %v, want ErrInvalidFeeSettings", err)
+	prior := drops.Fees{Base: 23, Reserve: 45, Increment: 67}
+	if !settings.IsUsingModernFees() || !settings.HasNonNativeFees() || settings.ApplyTo(prior) != prior {
+		t.Fatalf("issued fee failed to inherit from parent: %+v", settings)
+	}
+	roundTrip, err := SerializeFeeSettings(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(roundTrip, data) {
+		t.Fatalf("round-tripped FeeSettings = %x, want %x", roundTrip, data)
+	}
+	settings.SetFeeAmounts(NewXRPAmountFromInt(0), NewXRPAmountFromInt(1), NewXRPAmountFromInt(2))
+	updated, err := SerializeFeeSettings(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err = ParseFeeSettings(updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.HasNonNativeFees() || settings.ApplyTo(prior) != (drops.Fees{Reserve: 1, Increment: 2}) {
+		t.Fatalf("native update failed to replace issued and missing fields: %+v", settings)
 	}
 }
 
