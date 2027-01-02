@@ -214,12 +214,6 @@ func (o *OfferCreate) applyGuts(ctx *tx.ApplyContext, sb, sbCancel *payment.Paym
 	return o.placeRemainingOffer(ctx, sb, saTakerPays, saTakerGets, uRate, bPassive, bSell, bHybrid)
 }
 
-// applyHybridInSandbox handles hybrid offer placement in a specific view/sandbox.
-// openRate is the exchange rate for the open-book directory: pre-fixCleanup3_2_0
-// this was recomputed from the (post-crossing) amounts and could differ from the
-// domain-book rate due to rounding; the amendment passes the original placement
-// rate so the two directories agree.
-// Reference: rippled CreateOffer.cpp applyHybrid() lines 528-573
 func applyHybridInSandbox(view tx.LedgerView, offer *state.LedgerOffer, offerKey keylet.Keylet, takerPays, takerGets tx.Amount, openRate uint64) ter.Result {
 	offer.Flags |= lsfHybrid
 
@@ -232,8 +226,9 @@ func applyHybridInSandbox(view tx.LedgerView, offer *state.LedgerOffer, offerKey
 
 	bookDirResult, err := state.DirInsert(view, openBookDirKey, offerKey.Key, true, func(dir *state.DirectoryNode) {
 		_ = setBookDirectoryAssets(dir, takerPays, takerGets)
-		dir.ExchangeRate = openRate
-		// No DomainID for open book
+		// Before fixCleanup3_2_0 only the open key used the remainder rate.
+		// Both directories store the placement rate encoded in the domain key.
+		dir.ExchangeRate = payment.QualityFromKey(offer.BookDirectory).Value
 	})
 	if err != nil {
 		return mapOfferDirInsertError(err)
