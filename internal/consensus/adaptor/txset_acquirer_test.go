@@ -359,7 +359,7 @@ func TestTxSetAcquire_ActiveCountBound(t *testing.T) {
 	oldestID := resourceTxSetID(1)
 	oldest := h.acquires[oldestID]
 	admittedID := resourceTxSetID(0xff)
-	assert.True(t, h.admitTxSetStillNeeded(admittedID))
+	assert.True(t, h.StillNeeded(admittedID))
 
 	assert.Len(t, h.acquires, txSetAcquireMaxActive)
 	assert.NotContains(t, h.acquires, oldestID)
@@ -371,7 +371,7 @@ func TestTxSetAcquire_ActiveCountBound(t *testing.T) {
 func TestTxSetAcquire_AdmissionRejectsZeroID(t *testing.T) {
 	h := newTxSetHarness()
 
-	assert.False(t, h.admitTxSetStillNeeded(consensus.TxSetID{}))
+	assert.False(t, h.StillNeeded(consensus.TxSetID{}))
 	assert.Empty(t, h.acquires)
 }
 

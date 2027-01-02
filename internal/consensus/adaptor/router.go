@@ -421,8 +421,6 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		if r.ledgers != nil {
 			r.prewarmSignatures = r.ledgers.PrewarmSignaturesContext
 		}
-		// Every consensus re-ask of an in-flight tx-set clears the
-		// per-acquisition throttle and attempt-cap state.
 		adaptor.setLedgerEvents(ledgerEvents{
 			txSetRequested:       r.txSetAcquirer.StillNeeded,
 			ledgerRequested:      r.catchupReplay.requestConsensusLedger,

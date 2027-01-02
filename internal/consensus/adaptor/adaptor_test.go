@@ -1364,9 +1364,10 @@ func TestAdaptorTxSetRequestedEvent(t *testing.T) {
 
 	var called bool
 	var capturedID consensus.TxSetID
-	a.events.txSetRequested = func(id consensus.TxSetID) {
+	a.events.txSetRequested = func(id consensus.TxSetID) bool {
 		called = true
 		capturedID = id
+		return true
 	}
 
 	want := consensus.TxSetID{0xAB, 0xCD}

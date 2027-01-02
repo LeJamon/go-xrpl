@@ -1076,9 +1076,15 @@ func (r *Router) RelayDisputedTransaction(hash [32]byte, blob []byte) {
 	if len(blob) == 0 || r.txSeen == nil {
 		return
 	}
-	if _, ok := r.txSeen.shouldRelay(hash, 0); ok {
-		r.sendTransaction(nil, &message.Transaction{RawTransaction: blob, Status: message.TxStatusNew})
+	if _, ok := r.txSeen.shouldRelay(hash, 0); !ok {
+		return
 	}
+	defer r.recoverFrame(&peermanagement.InboundMessage{Type: message.TypeTransaction}, "disputed-transaction")
+	parsed, err := tx.ParseFromBinary(blob)
+	if err != nil || parsed.TxType().IsPseudoTransaction() {
+		return
+	}
+	r.sendTransaction(nil, &message.Transaction{RawTransaction: blob, Status: message.TxStatusNew})
 }
 
 func (r *TransactionRelay) relayTransactionFrom(origin peermanagement.PeerID, hash [32]byte, msg *message.Transaction) bool {
@@ -1135,5 +1141,6 @@ func (r *Router) handleHaveSet(msg *peermanagement.InboundMessage) {
 			return
 		}
 		r.logger.Debug("peer has txset", "txset", txSetID, "peer", msg.PeerID)
+		r.txSetAcquirer.PeerHasSet(txSetID, uint64(msg.PeerID))
 	}
 }
