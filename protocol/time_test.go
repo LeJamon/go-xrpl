@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"math"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -71,13 +72,21 @@ func TestFormatCloseTimeISO(t *testing.T) {
 }
 
 func TestFormatCloseTimeHuman(t *testing.T) {
+	suffix := ".000000000 UTC"
+	switch runtime.GOOS {
+	case "darwin", "ios":
+		suffix = ".000000 UTC"
+	case "windows":
+		suffix = ".0000000 UTC"
+	}
 	tests := []struct {
 		name string
 		in   time.Time
 		want string
 	}{
-		{name: "zero", want: "2000-Jan-01 00:00:00 UTC"},
-		{name: "fraction discarded", in: time.Date(2026, time.August, 3, 12, 5, 6, 789012345, time.FixedZone("test", 2*60*60)), want: "2026-Aug-03 10:05:06 UTC"},
+		{name: "zero", want: "2000-Jan-01 00:00:00" + suffix},
+		{name: "closed ledger", in: FromRippleTime(631152020), want: "2020-Jan-01 00:00:20" + suffix},
+		{name: "fraction discarded", in: time.Date(2026, time.August, 3, 12, 5, 6, 789012345, time.FixedZone("test", 2*60*60)), want: "2026-Aug-03 10:05:06" + suffix},
 	}
 
 	for _, test := range tests {
