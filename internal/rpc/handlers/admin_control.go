@@ -120,7 +120,7 @@ func (m *PrintMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any
 		}
 	}
 
-	if section := printSection(params); section != "" {
+	if section, ok := printSection(params); ok && section != "" {
 		if v, ok := out[section]; ok {
 			return map[string]any{section: v}, nil
 		}
@@ -130,20 +130,13 @@ func (m *PrintMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any
 	return out, nil
 }
 
-// printSection returns the optional subtree selector, mirroring rippled's
-// doPrint reading params[jss::params][0] (Print.cpp:33-37). An empty string
-// means no selector, so the full aggregate is returned.
-func printSection(params json.RawMessage) string {
-	if len(params) == 0 {
-		return ""
+func printSection(params json.RawMessage) (string, bool) {
+	fields, err := rawJSONFields(params)
+	var first [1]json.RawMessage
+	if err != nil || json.Unmarshal(fields["params"], &first) != nil {
+		return "", false
 	}
-	var req struct {
-		Params []string `json:"params"`
-	}
-	if json.Unmarshal(params, &req) != nil || len(req.Params) == 0 {
-		return ""
-	}
-	return req.Params[0]
+	return strictJsonCppString(first[0])
 }
 
 // CanDeleteMethod handles the can_delete RPC method, mirroring rippled
