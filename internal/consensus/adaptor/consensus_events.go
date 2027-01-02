@@ -131,17 +131,14 @@ func (a *Adaptor) StateAccounting() StateAccountingSnapshot {
 // Does NOT mark the ledger validated — that only happens at trusted-validation
 // quorum (OnLedgerFullyValidated). Local consensus != network agreement.
 func (a *Adaptor) OnConsensusReached(ledger consensus.Ledger, validations []*consensus.Validation, roundTime time.Duration) {
+	// A peer that has yet to close still reports our parent.
+	a.forgetPeerLCL(ledger.ParentID())
+
 	a.logger.Info("Consensus reached",
 		"ledger_seq", ledger.Seq(),
 		"validations", len(validations),
 		"round_time", roundTime,
 	)
-
-	if a.ledgerService != nil {
-		// Feed round duration to the service so TxQ sees the timeLeap flag when
-		// consensus crossed the 5s slow-consensus threshold.
-		a.ledgerService.SetLastConsensusRoundTime(roundTime)
-	}
 
 	a.maybePromoteAfterConsensus(ledger)
 	if a.events.ledgerBuilt != nil {
@@ -206,9 +203,10 @@ func (a *Adaptor) maybePromoteAfterConsensus(ledger consensus.Ledger) {
 
 // networkLedgerDiffers reports whether the network-preferred LCL differs from
 // the one we just closed (the promotion gate's signal). False when the
-// preferred LCL is our own.
+// preferred LCL is our own or its parent, which we never switch back to.
 func (a *Adaptor) networkLedgerDiffers(ledger consensus.Ledger, mode consensus.OperatingMode) bool {
-	return a.preferredLCL(ledger, mode) != ledger.ID()
+	preferred := a.preferredLCL(ledger, mode)
+	return preferred != ledger.ID() && preferred != ledger.ParentID()
 }
 
 // preferredLCL picks the network-preferred last closed ledger, mirroring
@@ -235,8 +233,8 @@ func (a *Adaptor) preferredLCL(ledger consensus.Ledger, mode consensus.Operating
 				}
 			}
 		}
-		if id, seq, ok := h.GetPreferred(a.lastIssuedValidationSeq.Load()); ok {
-			id, seq = a.resolvePreferredVsCurrent(id, seq, ledger)
+		if pref, ok := h.GetPreferred(a.lastIssuedValidationSeq.Load()); ok {
+			id, seq := a.resolvePreferredVsCurrent(pref, ledger)
 			if seq >= minSeq {
 				return id
 			}
@@ -275,13 +273,12 @@ func (a *Adaptor) preferredLCL(ledger consensus.Ledger, mode consensus.Operating
 // on our chain is not a switch (we may be about to build it), a tip ahead of
 // us always wins, and a tip at or below our seq wins only when our chain's
 // ledger at that seq differs (a fork).
-func (a *Adaptor) resolvePreferredVsCurrent(prefID consensus.LedgerID, prefSeq uint32, ledger consensus.Ledger) (consensus.LedgerID, uint32) {
+func (a *Adaptor) resolvePreferredVsCurrent(pref consensus.PreferredLedger, ledger consensus.Ledger) (consensus.LedgerID, uint32) {
+	prefID, prefSeq := pref.ID, pref.Seq
 	ourLCL := ledger.ID()
 	ourSeq := ledger.Seq()
-	if prefSeq == ourSeq+1 {
-		if l, err := a.GetLedger(prefID); err == nil && l != nil && l.ParentID() == ourLCL {
-			return ourLCL, ourSeq
-		}
+	if pref.IsChildOf(ledger, a.GetLedger) {
+		return ourLCL, ourSeq
 	}
 	if prefSeq > ourSeq {
 		return prefID, prefSeq
@@ -319,8 +316,7 @@ func (a *Adaptor) ancestorOf(ledger consensus.Ledger, targetSeq uint32) consensu
 
 // OnLedgerFullyValidated fires at trusted-validation quorum. It advances the
 // service's validated_ledger only if our stored ledger at that seq has the
-// matching hash (fork safety, keyed on the ledger not seq alone), then refreshes
-// LoadFeeTrack's remoteFee from the median sfLoadFee across trusted validations.
+// matching hash. Only live acceptance checks sample remote fees.
 func (a *Adaptor) OnLedgerFullyValidated(ledgerID consensus.LedgerID, seq uint32) {
 	for {
 		current := a.networkValidatedSeq.Load()
@@ -377,10 +373,19 @@ func (a *Adaptor) OnLedgerFullyValidated(ledgerID consensus.LedgerID, seq uint32
 }
 
 func (a *Adaptor) validatedSignTime(ledgerID consensus.LedgerID, seq uint32) time.Time {
-	if a.validationHistorian == nil {
+	a.mu.Lock()
+	historian := a.validationHistorian
+	a.mu.Unlock()
+	if historian == nil {
 		return time.Time{}
 	}
-	validations := a.filterNegativeUNL(a.validationHistorian.GetTrustedFullValidations(ledgerID, seq))
+	read := historian.GetTrustedFullValidations
+	if snapshot, ok := historian.(interface {
+		ArchivedTrustedFullValidations(consensus.LedgerID, uint32) []*consensus.Validation
+	}); ok {
+		read = snapshot.ArchivedTrustedFullValidations
+	}
+	validations := a.filterNegativeUNL(read(ledgerID, seq))
 	signTime, count := sampleValidatedSignTime(validations, seq)
 	if count == 0 || count < a.GetQuorum() {
 		return time.Time{}
@@ -413,26 +418,32 @@ func (a *Adaptor) refreshRemoteFee(seq uint32, ledgerID, parentID consensus.Ledg
 	historian := a.validationHistorian
 	a.mu.Unlock()
 
+	if historian == nil {
+		return
+	}
+
+	base := feetrack.LoadBase
+	fees := collectValidationFees(historian, ledgerID, seq, base)
+	if seq > 0 {
+		fees = append(fees, collectValidationFees(historian, parentID, seq-1, base)...)
+	}
+	a.setRemoteFee(seq, fees)
+}
+
+func (a *Adaptor) setRemoteFee(seq uint32, fees []uint32) {
+	if a.ledgerService == nil {
+		return
+	}
 	a.remoteFeeMu.Lock()
 	defer a.remoteFeeMu.Unlock()
 	if seq <= a.remoteFeeSeq {
 		return
 	}
-	if historian == nil {
-		return
-	}
-
 	ft := a.ledgerService.FeeTrack()
 	if ft == nil {
 		return
 	}
-	base := feetrack.LoadBase
-
-	fees := collectValidationFees(historian, ledgerID, seq, base)
-	if seq > 0 {
-		fees = append(fees, collectValidationFees(historian, parentID, seq-1, base)...)
-	}
-	fee := base
+	fee := feetrack.LoadBase
 	if len(fees) > 0 {
 		slices.Sort(fees)
 		fee = fees[len(fees)/2]
@@ -556,6 +567,10 @@ func (a *Adaptor) emitLedgerSwitchedWithHistoryFloor(
 			if err := a.ledgerService.SwitchToPreferredLedger(selected); err != nil {
 				return fmt.Errorf("switch canonical closed ledger at sequence %d: %w", ledger.Seq(), err)
 			}
+		}
+		// LedgerMaster::switchLCL checks acceptance after publication.
+		if !a.IsStandalone() {
+			a.readCompletedVotes(ledger, a.Now())
 		}
 		switched = true
 	}

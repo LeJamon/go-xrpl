@@ -6,6 +6,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -25,6 +26,26 @@ func makeZeroVaultID() string {
 // hex, so tests must supply hex and lengths are measured in decoded bytes.
 func hexBytes(n int) string {
 	return strings.Repeat("ab", n)
+}
+
+func TestMalformedVaultIDLookup(t *testing.T) {
+	const account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	type lookup interface {
+		tx.Preclaimer
+		tx.Appliable
+	}
+	for _, id := range []string{hexBytes(31), hexBytes(33), hexBytes(31) + "ZZ"} {
+		for _, op := range []lookup{
+			NewVaultSet(account, id),
+			NewVaultDelete(account, id),
+			NewVaultDeposit(account, id, tx.NewXRPAmount(1)),
+			NewVaultWithdraw(account, id, tx.NewXRPAmount(1)),
+			NewVaultClawback(account, id, ""),
+		} {
+			assert.Equalf(t, ter.TemMALFORMED, op.Preclaim(nil, tx.EngineConfig{}), "%T preclaim, ID %s", op, id)
+			assert.Equalf(t, ter.TefINTERNAL, op.Apply(&tx.ApplyContext{}), "%T apply, ID %s", op, id)
+		}
+	}
 }
 
 // VaultCreate Validation Tests

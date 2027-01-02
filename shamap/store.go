@@ -134,38 +134,62 @@ func decodeInnerBranches(body prefixNodeBody, hashes *[BranchFactor][32]byte) (u
 }
 
 func materializePrefixNode(body prefixNodeBody) (mapNode, error) {
-	if body.kind == storedInner {
-		node := &innerNode{}
-		branches, err := decodeInnerBranches(body, &node.hashes)
-		if err != nil {
-			return nil, err
-		}
-		node.isBranch = branches
-		if err := node.UpdateHash(); err != nil {
-			return nil, fmt.Errorf("failed to update inner node hash: %w", err)
-		}
-		return node, nil
-	}
+	return materializePrefixNodeWithHash(body, nil)
+}
 
-	var (
-		node *leafNode
-		err  error
-	)
-	switch body.kind {
-	case storedAccountState:
-		node, err = newAccountStateLeafNode(NewItem(body.key, body.payload))
-	case storedTransaction:
-		key := sha512half.Sum(protocol.HashPrefixTransactionID().Bytes(), body.payload)
-		node, err = newTransactionLeafNode(NewItem(key, body.payload))
-	case storedTransactionWithMeta:
-		node, err = newTransactionWithMetaLeafNode(NewItem(body.key, body.payload))
-	default:
-		return nil, fmt.Errorf("unknown stored node kind: %d", body.kind)
+// Only cache hits have a hash verified at admission. Fresh records must
+// compute their own hash before the caller can check the storage key.
+func materializePrefixNodeWithHash(body prefixNodeBody, cachedHash *[32]byte) (mapNode, error) {
+	if body.kind == storedInner {
+		return materializeInnerNode(body, cachedHash)
 	}
+	kind, key, err := body.leafIdentity(cachedHash)
+	if err != nil {
+		return nil, err
+	}
+	node, err := newLeafNodeWithHash(kind, NewItem(key, body.payload), cachedHash)
 	if err != nil {
 		return nil, err
 	}
 	node.SetDirty(false)
+	return node, nil
+}
+
+func (body prefixNodeBody) leafIdentity(cachedHash *[32]byte) (leafKind, [32]byte, error) {
+	key := body.key
+	var kind leafKind
+	switch body.kind {
+	case storedAccountState:
+		kind = leafAccountState
+	case storedTransaction:
+		kind = leafTransaction
+		if cachedHash != nil && !isZeroHash(*cachedHash) {
+			key = *cachedHash
+		} else {
+			key = sha512half.Sum(protocol.HashPrefixTransactionID().Bytes(), body.payload)
+		}
+	case storedTransactionWithMeta:
+		kind = leafTransactionWithMeta
+	default:
+		return 0, [32]byte{}, fmt.Errorf("unknown stored node kind: %d", body.kind)
+	}
+	return kind, key, nil
+}
+
+func materializeInnerNode(body prefixNodeBody, cachedHash *[32]byte) (mapNode, error) {
+	node := &innerNode{}
+	branches, err := decodeInnerBranches(body, &node.hashes)
+	if err != nil {
+		return nil, err
+	}
+	node.isBranch = branches
+	if branches != 0 && cachedHash != nil && !isZeroHash(*cachedHash) {
+		node.hash = *cachedHash
+		return node, nil
+	}
+	if err := node.UpdateHash(); err != nil {
+		return nil, fmt.Errorf("failed to update inner node hash: %w", err)
+	}
 	return node, nil
 }
 

@@ -304,8 +304,8 @@ var codecs = [...]*msgCodec{
 			if m.ReceiveTimestamp != 0 {
 				out.ReceiveTimestamp = pb.Uint64(m.ReceiveTimestamp)
 			}
-			if m.Deferred {
-				out.Deferred = pb.Bool(true)
+			if m.HasDeferred() {
+				out.Deferred = pb.Bool(m.Deferred)
 			}
 			return out, nil
 		},
@@ -316,6 +316,7 @@ var codecs = [...]*msgCodec{
 				Status:           TransactionStatus(p.GetStatus()),
 				ReceiveTimestamp: p.GetReceiveTimestamp(),
 				Deferred:         p.GetDeferred(),
+				DeferredSet:      p.Deferred != nil,
 			}, nil
 		},
 	},
@@ -823,8 +824,8 @@ var codecs = [...]*msgCodec{
 				if tx.ReceiveTimestamp != 0 {
 					txs[i].ReceiveTimestamp = pb.Uint64(tx.ReceiveTimestamp)
 				}
-				if tx.Deferred {
-					txs[i].Deferred = pb.Bool(true)
+				if tx.HasDeferred() {
+					txs[i].Deferred = pb.Bool(tx.Deferred)
 				}
 			}
 			return &proto.TMTransactions{Transactions: txs}, nil
@@ -838,6 +839,7 @@ var codecs = [...]*msgCodec{
 					Status:           TransactionStatus(tx.GetStatus()),
 					ReceiveTimestamp: tx.GetReceiveTimestamp(),
 					Deferred:         tx.GetDeferred(),
+					DeferredSet:      tx.Deferred != nil,
 				}
 			}
 			return &Transactions{Transactions: txs}, nil
@@ -851,7 +853,18 @@ func Encode(msg Message) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return encode(msg, msgType)
+	pmsg, err := prepareProto(msg, msgType)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := pb.Marshal(pmsg)
+	if err != nil {
+		return nil, err
+	}
+	if err := Preflight(msgType, encoded); err != nil {
+		return nil, err
+	}
+	return encoded, nil
 }
 
 func typeOfMessage(msg Message) (MessageType, error) {
@@ -868,7 +881,7 @@ func typeOfMessage(msg Message) (MessageType, error) {
 	return msg.Type(), nil
 }
 
-func encode(msg Message, msgType MessageType) ([]byte, error) {
+func prepareProto(msg Message, msgType MessageType) (pb.Message, error) {
 	c, ok := codecFor(msgType)
 	if !ok {
 		return nil, fmt.Errorf("unknown message type: %d", msgType)
@@ -880,14 +893,7 @@ func encode(msg Message, msgType MessageType) ([]byte, error) {
 	if err := validateEnums(pmsg.ProtoReflect(), false); err != nil {
 		return nil, err
 	}
-	encoded, err := pb.Marshal(pmsg)
-	if err != nil {
-		return nil, err
-	}
-	if err := Preflight(msgType, encoded); err != nil {
-		return nil, err
-	}
-	return encoded, nil
+	return pmsg, nil
 }
 
 // Decode decodes a message from bytes using protobuf.

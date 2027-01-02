@@ -14,7 +14,6 @@ func proposalFromMessage(msg *message.ProposeSet) *consensus.Proposal {
 	p := &consensus.Proposal{
 		Position:  msg.ProposeSeq,
 		Signature: msg.Signature,
-		Timestamp: time.Now(),
 	}
 
 	p.CloseTime = xrplEpochToTime(msg.CloseTime)

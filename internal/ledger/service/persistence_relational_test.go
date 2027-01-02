@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"testing"
@@ -19,11 +20,43 @@ import (
 type recordingRepositoryManager struct {
 	relationaldb.RepositoryManager
 	persistCalls int
+	persisted    relationaldb.ValidatedLedger
 }
 
-func (m *recordingRepositoryManager) PersistValidatedLedger(context.Context, relationaldb.ValidatedLedger) error {
+func (m *recordingRepositoryManager) PersistValidatedLedger(_ context.Context, validated relationaldb.ValidatedLedger) error {
 	m.persistCalls++
+	m.persisted = validated
 	return nil
+}
+
+func TestPersistToRelationalDBIndexesMetadata(t *testing.T) {
+	raw, hash := validRelationalTestTransaction(t, 1)
+	addr, id := addressFromBytes(t, 0x03)
+	meta := encodeRelationalTestMap(t, map[string]any{
+		"TransactionIndex":  uint32(7),
+		"TransactionResult": "tesSUCCESS",
+		"AffectedNodes": []any{
+			map[string]any{"ModifiedNode": map[string]any{
+				"FinalFields": map[string]any{"Account": addr},
+			}},
+		},
+	})
+	l := relationalTestLedger(t, hash, combineRelationalTestBlobs(t, raw, meta))
+	manager := &recordingRepositoryManager{}
+	service := &Service{relationalDB: manager}
+	if err := service.persistToRelationalDB(t.Context(), l); err != nil {
+		t.Fatal(err)
+	}
+	if manager.persistCalls != 1 || len(manager.persisted.Transactions) != 1 {
+		t.Fatalf("got %d calls and %d transactions", manager.persistCalls, len(manager.persisted.Transactions))
+	}
+	got := manager.persisted.Transactions[0]
+	if got.Transaction.TxnSeq != 7 || !bytes.Equal(got.Transaction.TxnMeta, meta) {
+		t.Fatalf("unexpected index or metadata: %d, %x", got.Transaction.TxnSeq, got.Transaction.TxnMeta)
+	}
+	if len(got.Accounts) != 1 || got.Accounts[0] != relationaldb.AccountID(id) {
+		t.Fatalf("affected accounts = %v, want [%x]", got.Accounts, id)
+	}
 }
 
 func TestPersistToRelationalDBRejectsMalformedTransactionData(t *testing.T) {
@@ -52,6 +85,15 @@ func TestPersistToRelationalDBRejectsMalformedTransactionData(t *testing.T) {
 		raw, hash := validRelationalTestTransaction(t, 1)
 		hash[0] ^= 0xff
 		assertRelationalPersistRejected(t, raw, validMeta, hash)
+	})
+
+	t.Run("metadata missing transaction index", func(t *testing.T) {
+		raw, hash := validRelationalTestTransaction(t, 1)
+		meta := encodeRelationalTestMap(t, map[string]any{
+			"AffectedNodes":     []any{},
+			"TransactionResult": "tesSUCCESS",
+		})
+		assertRelationalPersistRejectedBlob(t, combineRelationalTestBlobs(t, raw, meta), hash)
 	})
 
 	t.Run("metadata missing transaction result", func(t *testing.T) {

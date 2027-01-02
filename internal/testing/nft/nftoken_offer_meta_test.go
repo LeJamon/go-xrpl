@@ -40,7 +40,7 @@ func TestNFTokenCreateSellOffer_Meta_UsesOwner(t *testing.T) {
 	var offerIdx string
 	for _, n := range res.Metadata.AffectedNodes {
 		if n.NodeType == "CreatedNode" && n.LedgerEntryType == "NFTokenOffer" {
-			nf = n.NewFields
+			nf = n.NewFields()
 			offerIdx = n.LedgerIndex
 		}
 	}

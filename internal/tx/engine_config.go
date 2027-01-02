@@ -376,9 +376,7 @@ func bindCanonicalRawBytes(tx Transaction, canonical []byte) error {
 	if err != nil {
 		return err
 	}
-	currentProjectionID := hashWithTxnPrefix(currentBytes)
-	rawProjectionID := hashWithTxnPrefix(canonical)
-	if currentProjectionID != rawProjectionID {
+	if !bytes.Equal(currentBytes, canonical) {
 		return errors.New("raw transaction fields do not match transaction")
 	}
 	if tx.TxType() == TypeClawback {
@@ -386,8 +384,9 @@ func bindCanonicalRawBytes(tx Transaction, canonical []byte) error {
 			return err
 		}
 	}
+	id := hashWithTxnPrefix(canonical)
 	tx.SetRawBytes(canonical)
-	tx.GetCommon().MarkRawFieldsIdentity(currentProjectionID)
+	tx.GetCommon().MarkRawFieldsIdentity(id)
 	return nil
 }
 
@@ -475,6 +474,5 @@ func computeTransactionHash(tx Transaction) ([32]byte, error) {
 
 // hashWithTxnPrefix returns SHA512Half of the "TXN\x00" prefix + txBytes.
 func hashWithTxnPrefix(txBytes []byte) [32]byte {
-	prefix := []byte{0x54, 0x58, 0x4E, 0x00} //nolint:prealloc // static 4-byte composite literal followed by a single append
-	return sha512half.Sum(append(prefix, txBytes...))
+	return sha512half.Sum(protocol.HashPrefixTransactionID().Bytes(), txBytes)
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
@@ -179,78 +178,12 @@ func EncodeWithVL(data []byte) ([]byte, error) {
 	return result, nil
 }
 
-// MetadataToMap converts a Metadata struct to a map[string]any for binary encoding
-func MetadataToMap(meta *Metadata) map[string]any {
-	if meta == nil {
-		return nil
-	}
-
-	result := make(map[string]any)
-
-	// TransactionResult - convert Result enum to string
-	result["TransactionResult"] = meta.TransactionResult.String()
-
-	// TransactionIndex
-	result["TransactionIndex"] = meta.TransactionIndex
-
-	// AffectedNodes - sort by LedgerIndex to match rippled's ordering
-	sortedNodes := make([]AffectedNode, len(meta.AffectedNodes))
-	copy(sortedNodes, meta.AffectedNodes)
-	sort.Slice(sortedNodes, func(i, j int) bool {
-		return sortedNodes[i].LedgerIndex < sortedNodes[j].LedgerIndex
-	})
-
-	nodes := make([]map[string]any, len(sortedNodes))
-	for i, node := range sortedNodes {
-		nodes[i] = map[string]any{
-			node.NodeType: buildAffectedNodeInner(node),
-		}
-	}
-	result["AffectedNodes"] = nodes
-
-	// DeliveredAmount (optional). The BINARY metadata field is sfDeliveredAmount
-	// (codec/definitions name "DeliveredAmount", type Amount). The snake_case
-	// "delivered_amount" is the RPC/JSON-only alias (see metadata.go ToMap) and
-	// is NOT a binarycodec field — emitting it here makes binarycodec.Encode
-	// fail with ErrUnknownField, which silently drops the tx from the consensus
-	// build while its state mutation persists, yielding a ledger with advanced
-	// state but an empty/short tx tree → transaction_hash fork.
-	if meta.DeliveredAmount != nil {
-		switch {
-		case meta.DeliveredAmount.IsMPT():
-			result["DeliveredAmount"] = map[string]any{
-				"value":           meta.DeliveredAmount.Value(),
-				"mpt_issuance_id": meta.DeliveredAmount.MPTIssuanceID(),
-			}
-		case meta.DeliveredAmount.Currency == "":
-			result["DeliveredAmount"] = meta.DeliveredAmount.Value()
-		default:
-			result["DeliveredAmount"] = map[string]any{
-				"value":    meta.DeliveredAmount.Value(),
-				"currency": meta.DeliveredAmount.Currency,
-				"issuer":   meta.DeliveredAmount.Issuer,
-			}
-		}
-	}
-	if meta.ParentBatchID != nil {
-		result["ParentBatchID"] = protocol.UpperHex(meta.ParentBatchID[:])
-	}
-
-	return result
-}
-
 // SerializeMetadata serializes metadata to binary format
 func SerializeMetadata(meta *Metadata) ([]byte, error) {
 	if meta == nil {
 		return nil, nil
 	}
-
-	metaMap := MetadataToMap(meta)
-	if metaMap == nil {
-		return nil, nil
-	}
-
-	return binarycodec.EncodeBytesTrusted(metaMap)
+	return meta.appendBinary(nil)
 }
 
 // CreateTxWithMetaBlob creates the combined VL-encoded transaction + VL-encoded metadata blob
@@ -396,14 +329,22 @@ func TransactionIndexFromTxWithMetaBlob(blob []byte) (uint32, bool) {
 // TransactionIndexFromMetadata returns sfTransactionIndex from serialized
 // transaction metadata.
 func TransactionIndexFromMetadata(metaData []byte) (uint32, bool) {
+	_, index, ok := DecodeMetadataWithIndex(metaData)
+	return index, ok
+}
+
+// DecodeMetadataWithIndex also returns the decoded fields for callers that
+// render the metadata. The boolean reports whether the index is present.
+func DecodeMetadataWithIndex(metaData []byte) (map[string]any, uint32, bool) {
 	if len(metaData) == 0 {
-		return 0, false
+		return nil, 0, false
 	}
 	meta, err := binarycodec.DecodeLedgerFields(metaData)
 	if err != nil {
-		return 0, false
+		return nil, 0, false
 	}
-	return transactionIndexFromMap(meta)
+	index, ok := transactionIndexFromMap(meta)
+	return meta, index, ok
 }
 
 func transactionIndexFromMap(meta map[string]any) (uint32, bool) {

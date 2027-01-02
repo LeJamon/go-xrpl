@@ -295,7 +295,11 @@ func (s *publisherState) updateRawLocalManifest(raw []byte, present bool) {
 func (a *Aggregator) extractValidatorKeys(blob *blobJSON, logMsg string) [][33]byte {
 	keys := make([][33]byte, 0, len(blob.Validators))
 	for i, v := range blob.Validators {
-		raw, err := hex.DecodeString(v.ValidationPublicKey)
+		keyHex := v.ValidationPublicKey
+		if len(keyHex)%2 == 1 {
+			keyHex = "0" + keyHex
+		}
+		raw, err := hex.DecodeString(keyHex)
 		if err != nil || !validatorKeyValid(raw) {
 			// Mirrors rippled ValidatorList.cpp:1250-1273 which logs
 			// `Invalid node identity` and silently skips the entry

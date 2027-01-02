@@ -73,10 +73,12 @@ func TestDIDSetBuilderFieldPresenceAndOptions(t *testing.T) {
 	require.Equal(t, "0", built.Fee)
 	require.NotNil(t, built.Sequence)
 	require.Zero(t, *built.Sequence)
+	require.Nil(t, built.Flags)
 
 	omitted := DIDSet(alice).Build()
 	require.False(t, omitted.HasField("URI"))
 	require.False(t, omitted.HasField("DIDDocument"))
 	require.False(t, omitted.HasField("Data"))
+	require.Nil(t, omitted.Flags)
 	require.IsType(t, (*txdid.DIDDelete)(nil), DIDDelete(alice).Fee(0).Sequence(0).Build())
 }

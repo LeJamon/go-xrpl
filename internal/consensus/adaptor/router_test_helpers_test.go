@@ -21,6 +21,7 @@ func NewRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 	for _, opt := range opts {
 		opt(&cfg)
 	}
+	deps := cfg.routerDeps()
 	network := routerNetworkConfig{}
 	if adaptor != nil {
 		network.gossip, _ = adaptor.sender.(gossipNetwork)
@@ -28,7 +29,7 @@ func NewRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		network.acquisition, _ = adaptor.sender.(ledgerAcquisitionNetwork)
 		network.serve, _ = adaptor.sender.(ledgerServeNetwork)
 	}
-	return newRouter(engine, adaptor, inbox, network, cfg.routerDeps())
+	return newRouter(engine, adaptor, inbox, network, deps)
 }
 
 func (r *Router) lifecycleContext() context.Context {
@@ -48,7 +49,6 @@ func (s *transactionSuppression) claim(hash [32]byte, peerID uint64) (shouldProc
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	s.evictExpiredLocked(now)
 	entry := s.entryLocked(hash, peerID, now)
 	return s.claimContextLocked(entry, now, 0, entry.bad)
 }

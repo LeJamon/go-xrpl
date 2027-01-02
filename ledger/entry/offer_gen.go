@@ -749,147 +749,113 @@ func (o *Offer) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (o *Offer) emitAll(out map[string]any, skipDefault bool) {
-	if o.present&offerBitAccount != 0 && !(skipDefault && o.Account == "") {
-		out["Account"] = o.Account
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (o *Offer) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Offer)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if o.present&offerBitSequence != 0 && !(skipDefault && o.Sequence == 0) {
-		out["Sequence"] = o.Sequence
+	var err error
+	if o.present&offerBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&offerBitFlags == 0 || o.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), o.Flags)
 	}
-	if o.present&offerBitTakerPays != 0 && !(skipDefault && amountIsDefault(o.TakerPays)) {
-		out["TakerPays"] = o.TakerPays
+	if o.present&offerBitSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.Sequence == 0)) &&
+		(section != MetaPreviousFields || other.present&offerBitSequence == 0 || o.Sequence != other.Sequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), o.Sequence)
 	}
-	if o.present&offerBitTakerGets != 0 && !(skipDefault && amountIsDefault(o.TakerGets)) {
-		out["TakerGets"] = o.TakerGets
+	if o.present&offerBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), o.PreviousTxnLgrSeq)
 	}
-	if o.present&offerBitBookDirectory != 0 && !(skipDefault && isZeroHexString(o.BookDirectory)) {
-		out["BookDirectory"] = o.BookDirectory
+	if o.present&offerBitExpiration != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.Expiration == 0)) &&
+		(section != MetaPreviousFields || other.present&offerBitExpiration == 0 || o.Expiration != other.Expiration) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2A), o.Expiration)
 	}
-	if o.present&offerBitBookNode != 0 && !(skipDefault && isZeroHexString(o.BookNode)) {
-		out["BookNode"] = o.BookNode
+	if o.present&offerBitBookNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(o.BookNode))) &&
+		(section != MetaPreviousFields || other.present&offerBitBookNode == 0 || o.BookNode != other.BookNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x33), o.BookNode); err != nil {
+			return nil, err
+		}
 	}
-	if o.present&offerBitOwnerNode != 0 && !(skipDefault && isZeroHexString(o.OwnerNode)) {
-		out["OwnerNode"] = o.OwnerNode
+	if o.present&offerBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(o.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&offerBitOwnerNode == 0 || o.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), o.OwnerNode); err != nil {
+			return nil, err
+		}
 	}
-	if o.present&offerBitExpiration != 0 && !(skipDefault && o.Expiration == 0) {
-		out["Expiration"] = o.Expiration
+	if o.present&offerBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), o.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if o.present&offerBitDomainID != 0 && !(skipDefault && isZeroHexString(o.DomainID)) {
-		out["DomainID"] = o.DomainID
+	if o.present&offerBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(o.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&offerBitLedgerIndex == 0 || o.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), o.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if o.present&offerBitAdditionalBooks != 0 && !(skipDefault && len(o.AdditionalBooks) == 0) {
-		out["AdditionalBooks"] = o.AdditionalBooks
+	if o.present&offerBitBookDirectory != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(o.BookDirectory))) &&
+		(section != MetaPreviousFields || other.present&offerBitBookDirectory == 0 || o.BookDirectory != other.BookDirectory) {
+		if dst, err = appendHash(append(dst, 0x50, 0x10), o.BookDirectory, 32); err != nil {
+			return nil, err
+		}
 	}
-	if o.present&offerBitFlags != 0 && !(skipDefault && o.Flags == 0) {
-		out["Flags"] = o.Flags
+	if o.present&offerBitDomainID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(o.DomainID))) &&
+		(section != MetaPreviousFields || other.present&offerBitDomainID == 0 || o.DomainID != other.DomainID) {
+		if dst, err = appendHash(append(dst, 0x50, 0x22), o.DomainID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if o.present&offerBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(o.LedgerIndex)) {
-		out["LedgerIndex"] = o.LedgerIndex
+	if o.present&offerBitTakerPays != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(o.TakerPays))) &&
+		(section != MetaPreviousFields || other.present&offerBitTakerPays == 0 || !equalAmount(o.TakerPays, other.TakerPays)) {
+		if dst, err = appendAmount(append(dst, 0x64), o.TakerPays); err != nil {
+			return nil, err
+		}
 	}
-	if o.present&offerBitSponsor != 0 && !(skipDefault && o.Sponsor == "") {
-		out["Sponsor"] = o.Sponsor
+	if o.present&offerBitTakerGets != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(o.TakerGets))) &&
+		(section != MetaPreviousFields || other.present&offerBitTakerGets == 0 || !equalAmount(o.TakerGets, other.TakerGets)) {
+		if dst, err = appendAmount(append(dst, 0x65), o.TakerGets); err != nil {
+			return nil, err
+		}
 	}
+	if o.present&offerBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.Account == "")) &&
+		(section != MetaPreviousFields || other.present&offerBitAccount == 0 || o.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), o.Account); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&offerBitSponsor == 0 || o.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), o.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitAdditionalBooks != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(o.AdditionalBooks) == 0)) &&
+		(section != MetaPreviousFields || other.present&offerBitAdditionalBooks == 0 || !equalDeep(o.AdditionalBooks, other.AdditionalBooks)) {
+		if dst, err = appendSTArray(append(dst, 0xFD), o.AdditionalBooks); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (o *Offer) EmitNewFields(out map[string]any) {
-	o.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (o *Offer) EmitFinalFields(out map[string]any) {
-	o.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (o *Offer) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*Offer)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "Account", prv.Account, o.Account, prv.present&offerBitAccount, o.present&offerBitAccount)
-	emitIfChangedUint32(out, "Sequence", prv.Sequence, o.Sequence, prv.present&offerBitSequence, o.present&offerBitSequence)
-	emitIfChangedAmount(out, "TakerPays", prv.TakerPays, o.TakerPays, prv.present&offerBitTakerPays, o.present&offerBitTakerPays)
-	emitIfChangedAmount(out, "TakerGets", prv.TakerGets, o.TakerGets, prv.present&offerBitTakerGets, o.present&offerBitTakerGets)
-	emitIfChangedString(out, "BookDirectory", prv.BookDirectory, o.BookDirectory, prv.present&offerBitBookDirectory, o.present&offerBitBookDirectory)
-	emitIfChangedString(out, "BookNode", prv.BookNode, o.BookNode, prv.present&offerBitBookNode, o.present&offerBitBookNode)
-	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, o.OwnerNode, prv.present&offerBitOwnerNode, o.present&offerBitOwnerNode)
-	emitIfChangedUint32(out, "Expiration", prv.Expiration, o.Expiration, prv.present&offerBitExpiration, o.present&offerBitExpiration)
-	emitIfChangedString(out, "DomainID", prv.DomainID, o.DomainID, prv.present&offerBitDomainID, o.present&offerBitDomainID)
-	emitIfChangedDeep(out, "AdditionalBooks", prv.AdditionalBooks, o.AdditionalBooks, prv.present&offerBitAdditionalBooks, o.present&offerBitAdditionalBooks)
-	emitIfChangedUint32(out, "Flags", prv.Flags, o.Flags, prv.present&offerBitFlags, o.present&offerBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, o.LedgerIndex, prv.present&offerBitLedgerIndex, o.present&offerBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, o.Sponsor, prv.present&offerBitSponsor, o.present&offerBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (o *Offer) EmitChangeOrigFields(out map[string]any) {
-	if o.present&offerBitAccount != 0 {
-		out["Account"] = o.Account
-	}
-	if o.present&offerBitSequence != 0 {
-		out["Sequence"] = o.Sequence
-	}
-	if o.present&offerBitTakerPays != 0 {
-		out["TakerPays"] = o.TakerPays
-	}
-	if o.present&offerBitTakerGets != 0 {
-		out["TakerGets"] = o.TakerGets
-	}
-	if o.present&offerBitBookDirectory != 0 {
-		out["BookDirectory"] = o.BookDirectory
-	}
-	if o.present&offerBitBookNode != 0 {
-		out["BookNode"] = o.BookNode
-	}
-	if o.present&offerBitOwnerNode != 0 {
-		out["OwnerNode"] = o.OwnerNode
-	}
-	if o.present&offerBitExpiration != 0 {
-		out["Expiration"] = o.Expiration
-	}
-	if o.present&offerBitDomainID != 0 {
-		out["DomainID"] = o.DomainID
-	}
-	if o.present&offerBitAdditionalBooks != 0 {
-		out["AdditionalBooks"] = o.AdditionalBooks
-	}
-	if o.present&offerBitFlags != 0 {
-		out["Flags"] = o.Flags
-	}
-	if o.present&offerBitLedgerIndex != 0 {
-		out["LedgerIndex"] = o.LedgerIndex
-	}
-	if o.present&offerBitSponsor != 0 {
-		out["Sponsor"] = o.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (o *Offer) EmitDeleteFinalFields(out map[string]any) {
-	o.emitAll(out, false)
-	if o.present&offerBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = o.PreviousTxnID
-	}
-	if o.present&offerBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = o.PreviousTxnLgrSeq
-	}
-}
-
-func (o *Offer) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	o.EmitPreviousFields(prev, out)
+func (o *Offer) changeOrigPresent() uint64 {
+	return o.present & (offerBitAccount | offerBitSequence | offerBitTakerPays | offerBitTakerGets | offerBitBookDirectory | offerBitBookNode | offerBitOwnerNode | offerBitExpiration | offerBitDomainID | offerBitAdditionalBooks | offerBitFlags | offerBitLedgerIndex | offerBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

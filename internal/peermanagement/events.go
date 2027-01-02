@@ -194,6 +194,10 @@ type Event struct {
 	Payload []byte
 
 	decodedEndpoints *message.Endpoints
+	decodedStatus    *message.StatusChange
+	proposalTime     time.Time
+	peerDiverged     bool
+	txSetRequested   bool
 	manifestCount    int
 
 	// ManifestFrame carries an oversized manifest payload spooled to disk.
@@ -241,14 +245,17 @@ func (e *Event) release() {
 
 func (e *Event) inboundMessage() *InboundMessage {
 	msg := &InboundMessage{
-		PeerID:        e.PeerID,
-		Type:          e.MessageType,
-		Payload:       e.Payload,
-		ManifestFrame: e.ManifestFrame,
-		WireSize:      e.WireSize,
-		ReceivedAt:    e.ReceivedAt,
-		reservation:   e.reservation,
-		charge:        e.charge,
+		PeerID:         e.PeerID,
+		PeerDiverged:   e.peerDiverged,
+		TxSetRequested: e.txSetRequested,
+		Type:           e.MessageType,
+		Payload:        e.Payload,
+		ManifestFrame:  e.ManifestFrame,
+		WireSize:       e.WireSize,
+		ReceivedAt:     e.ReceivedAt,
+		ProposalTime:   e.proposalTime,
+		reservation:    e.reservation,
+		charge:         e.charge,
 	}
 	e.reservation = nil
 	e.charge = nil
@@ -266,14 +273,17 @@ func (e *Event) selectCharge(fee resource.Charge, chargeContext string) bool {
 
 func (e *Event) retainedInboundMessage() *InboundMessage {
 	return &InboundMessage{
-		PeerID:        e.PeerID,
-		Type:          e.MessageType,
-		Payload:       e.Payload,
-		ManifestFrame: e.ManifestFrame,
-		WireSize:      e.WireSize,
-		ReceivedAt:    e.ReceivedAt,
-		reservation:   e.reservation.retain(),
-		charge:        e.charge.retain(),
+		PeerID:         e.PeerID,
+		PeerDiverged:   e.peerDiverged,
+		TxSetRequested: e.txSetRequested,
+		Type:           e.MessageType,
+		Payload:        e.Payload,
+		ManifestFrame:  e.ManifestFrame,
+		WireSize:       e.WireSize,
+		ReceivedAt:     e.ReceivedAt,
+		ProposalTime:   e.proposalTime,
+		reservation:    e.reservation.retain(),
+		charge:         e.charge.retain(),
 	}
 }
 
@@ -282,6 +292,13 @@ func (e *Event) retainedInboundMessage() *InboundMessage {
 type InboundMessage struct {
 	// PeerID identifies the sender.
 	PeerID PeerID
+
+	// PeerDiverged records the sender's tracking state when a transaction
+	// or batch arrived, before a later status change can affect it.
+	PeerDiverged bool
+
+	// TxSetRequested is true if the reply matched a pending request on arrival.
+	TxSetRequested bool
 
 	// Type is the message type.
 	Type message.MessageType
@@ -295,6 +312,9 @@ type InboundMessage struct {
 	// ReceivedAt is when the message entered peer dispatch, before downstream
 	// event-lane backpressure.
 	ReceivedAt time.Time
+
+	// ProposalTime includes the close offset at dispatch, before queueing.
+	ProposalTime time.Time
 
 	// ManifestFrame carries an oversized manifest payload spooled to disk.
 	ManifestFrame *ManifestFrame

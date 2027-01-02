@@ -128,7 +128,7 @@ func TestAcceptConsensusResultRetainsLocalChildReplayProofAcrossRollback(t *test
 	var relayBlock sync.Once
 	var releaseOnce sync.Once
 	var databaseReleaseOnce sync.Once
-	svc.SetTxRelay(func([]byte) {
+	svc.SetTxRelay(func([32]byte, []byte) {
 		relayBlock.Do(func() {
 			close(relayStarted)
 			<-relayRelease

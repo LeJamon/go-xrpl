@@ -48,7 +48,7 @@ func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 		}
 
 		ledger := ctx.Services.Ledger()
-		if ledger.GetValidatedLedgerAge() > types.MaxValidatedLedgerAge {
+		if types.ValidatedLedgerStale(ledger, ledger.GetServerInfo()) {
 			return nil, types.CurrentLedgerUnavailable(ctx.ApiVersion)
 		}
 
@@ -98,11 +98,17 @@ type ledgerAncestry interface {
 // sequence may belong to a different fork.
 func resolveLedgerRequestIndex(ctx *types.RpcContext, seq uint32) ([32]byte, uint32, *rpcerrors.RpcError) {
 	var zero [32]byte
-	source, ok := ctx.Services.Ledger().(types.ValidatedLedgerViewSource)
+	source, ok := ctx.Services.Ledger().(types.LedgerShortcutSource)
 	if !ok {
 		return zero, 0, types.CurrentLedgerUnavailable(ctx.ApiVersion)
 	}
-	tip := source.GetValidatedLedgerView()
+	tip, _, err := source.GetLedgerViewByShortcut(ctx.Context, "validated")
+	if errors.Is(err, svcerr.ErrNoOpenLedger) || errors.Is(err, svcerr.ErrLedgerNotFound) {
+		return zero, 0, types.CurrentLedgerUnavailable(ctx.ApiVersion)
+	}
+	if err != nil {
+		return zero, 0, rpcInternalError("ledger_request: validated lookup failed", err)
+	}
 	if tip == nil || tip.LedgerSeq() == 0 {
 		return zero, 0, types.CurrentLedgerUnavailable(ctx.ApiVersion)
 	}

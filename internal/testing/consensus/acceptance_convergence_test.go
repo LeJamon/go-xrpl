@@ -156,7 +156,7 @@ func TestConsensusAcceptanceAllowsIngressDuringPostPublicationRelay(t *testing.T
 	var relayOnce sync.Once
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(releaseRelay) }) }
-	node.Service.SetTxRelay(func(blob []byte) {
+	node.Service.SetTxRelay(func(_ [32]byte, blob []byte) {
 		ptx, err := openledger.ParsePendingTx(blob)
 		if err != nil || ptx.Hash != first.Hash {
 			return

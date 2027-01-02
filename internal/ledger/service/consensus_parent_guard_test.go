@@ -65,8 +65,8 @@ func TestAcceptConsensusResultPublicationGuardRunsBeforeMutation(t *testing.T) {
 	closedBefore := parent
 	openBefore := svc.GetOpenLedger()
 	guardCalled := false
-	_, err := svc.AcceptConsensusResultWithPublicationGuard(
-		context.Background(), parent, nil, nil, parent.CloseTime().Add(time.Second), true,
+	built, err := svc.AcceptConsensusResultWithPublicationGuard(
+		context.Background(), parent, nil, nil, parent.CloseTime().Add(time.Second), true, 0,
 		func(candidate *ledger.Ledger) (func(), error) {
 			guardCalled = true
 			if candidate == nil {
@@ -77,6 +77,9 @@ func TestAcceptConsensusResultPublicationGuardRunsBeforeMutation(t *testing.T) {
 	)
 	if !errors.Is(err, ErrConsensusPublicationStale) {
 		t.Fatalf("AcceptConsensusResultWithPublicationGuard error = %v, want %v", err, ErrConsensusPublicationStale)
+	}
+	if built != nil {
+		t.Fatal("rejected publication returned a ledger")
 	}
 	if !guardCalled {
 		t.Fatal("publication guard was not called")
@@ -93,8 +96,8 @@ func TestAcceptConsensusResultPublicationGuardReleasesAtFrontierCommit(t *testin
 	svc := newConsensusParentGuardService(t)
 	parent := svc.GetClosedLedger()
 	released := false
-	_, err := svc.AcceptConsensusResultWithPublicationGuard(
-		context.Background(), parent, nil, nil, parent.CloseTime().Add(time.Second), true,
+	built, err := svc.AcceptConsensusResultWithPublicationGuard(
+		context.Background(), parent, nil, nil, parent.CloseTime().Add(time.Second), true, 0,
 		func(candidate *ledger.Ledger) (func(), error) {
 			if candidate == nil {
 				t.Fatal("publication guard received nil candidate")
@@ -107,6 +110,9 @@ func TestAcceptConsensusResultPublicationGuardReleasesAtFrontierCommit(t *testin
 	}
 	if !released {
 		t.Fatal("publication guard release was not called")
+	}
+	if built != svc.GetClosedLedger() {
+		t.Fatal("accepted publication did not return the closed ledger")
 	}
 }
 

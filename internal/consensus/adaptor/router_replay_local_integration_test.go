@@ -4,9 +4,53 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/tx/all"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestLocalReplayReplacementAfterMajorityLoss(t *testing.T) {
+	all.RegisterAll()
+	svc, family := makeBudgetReplayService(t)
+	parent := acceptAmendmentVote(t, svc, true)
+	svc.SetValidatedLedgerAt(parent.Sequence(), parent.Hash(), parent.CloseTime())
+	svc.FlushPersists()
+	require.Equal(t, parent.Hash(), svc.GetValidatedLedger().Hash())
+
+	loss := acceptAmendmentVote(t, svc, false)
+	svc.FlushPersists()
+	require.True(t, loss.HasResidentOnlyState())
+	require.False(t, loss.IsValidated())
+	require.NoError(t, svc.SwitchToPreferredLedger(parent))
+	svc.FlushPersists()
+	require.Equal(t, parent.Hash(), svc.GetClosedLedger().Hash())
+	held, err := svc.GetLedgerByHash(loss.Hash())
+	require.NoError(t, err)
+	require.True(t, held.HasResidentOnlyState())
+	family.FullBelowCache().Bump()
+
+	f := newRouterFixture(t, withService(svc), withReplaySupport())
+	c := f.router.catchupReplay
+	c.replay.replaySession = replaySession{
+		generation: 1,
+		phase:      syncPivotReady,
+		pivotSeq:   parent.Sequence(),
+		pivotHash:  parent.Hash(),
+		anchorSeq:  parent.Sequence(),
+		anchorHash: parent.Hash(),
+		targetSeq:  loss.Sequence(),
+		targetHash: loss.Hash(),
+		entries:    make(map[uint32]*standardReplayEntry),
+	}
+	trackCatchupPeer(f.router, 7, loss.Sequence(), loss.Hash())
+	require.True(t, c.recovery.reserveReplacement(1, loss.Sequence(), loss.Hash(), 7, time.Now()))
+	require.Nil(t, c.replay.replacement)
+	require.Equal(t, loss.Hash(), c.replay.anchorHash)
+	require.False(t, c.replay.phase.isActive())
+	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
+	cache := family.FullBelowCache()
+	require.False(t, cache.Has(cache.Generation(), loss.Header().AccountHash))
+}
 
 func TestLocalReplayReplacementResumesWithoutPeer(t *testing.T) {
 	f, links := newArmedReplay(t, 3)

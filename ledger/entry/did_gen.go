@@ -535,112 +535,82 @@ func (d *DID) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (d *DID) emitAll(out map[string]any, skipDefault bool) {
-	if d.present&didBitAccount != 0 && !(skipDefault && d.Account == "") {
-		out["Account"] = d.Account
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (d *DID) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*DID)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if d.present&didBitDIDDocument != 0 && !(skipDefault && d.DIDDocument == "") {
-		out["DIDDocument"] = d.DIDDocument
+	var err error
+	if d.present&didBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&didBitFlags == 0 || d.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), d.Flags)
 	}
-	if d.present&didBitURI != 0 && !(skipDefault && d.URI == "") {
-		out["URI"] = d.URI
+	if d.present&didBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), d.PreviousTxnLgrSeq)
 	}
-	if d.present&didBitData != 0 && !(skipDefault && d.Data == "") {
-		out["Data"] = d.Data
+	if d.present&didBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&didBitOwnerNode == 0 || d.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), d.OwnerNode); err != nil {
+			return nil, err
+		}
 	}
-	if d.present&didBitOwnerNode != 0 && !(skipDefault && isZeroHexString(d.OwnerNode)) {
-		out["OwnerNode"] = d.OwnerNode
+	if d.present&didBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), d.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if d.present&didBitFlags != 0 && !(skipDefault && d.Flags == 0) {
-		out["Flags"] = d.Flags
+	if d.present&didBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&didBitLedgerIndex == 0 || d.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), d.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if d.present&didBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(d.LedgerIndex)) {
-		out["LedgerIndex"] = d.LedgerIndex
+	if d.present&didBitURI != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.URI == "")) &&
+		(section != MetaPreviousFields || other.present&didBitURI == 0 || d.URI != other.URI) {
+		if dst, err = appendBlob(append(dst, 0x75), d.URI); err != nil {
+			return nil, err
+		}
 	}
-	if d.present&didBitSponsor != 0 && !(skipDefault && d.Sponsor == "") {
-		out["Sponsor"] = d.Sponsor
+	if d.present&didBitDIDDocument != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.DIDDocument == "")) &&
+		(section != MetaPreviousFields || other.present&didBitDIDDocument == 0 || d.DIDDocument != other.DIDDocument) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1A), d.DIDDocument); err != nil {
+			return nil, err
+		}
 	}
+	if d.present&didBitData != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Data == "")) &&
+		(section != MetaPreviousFields || other.present&didBitData == 0 || d.Data != other.Data) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1B), d.Data); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&didBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Account == "")) &&
+		(section != MetaPreviousFields || other.present&didBitAccount == 0 || d.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), d.Account); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&didBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&didBitSponsor == 0 || d.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), d.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (d *DID) EmitNewFields(out map[string]any) {
-	d.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (d *DID) EmitFinalFields(out map[string]any) {
-	d.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (d *DID) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*DID)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "Account", prv.Account, d.Account, prv.present&didBitAccount, d.present&didBitAccount)
-	emitIfChangedString(out, "DIDDocument", prv.DIDDocument, d.DIDDocument, prv.present&didBitDIDDocument, d.present&didBitDIDDocument)
-	emitIfChangedString(out, "URI", prv.URI, d.URI, prv.present&didBitURI, d.present&didBitURI)
-	emitIfChangedString(out, "Data", prv.Data, d.Data, prv.present&didBitData, d.present&didBitData)
-	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, d.OwnerNode, prv.present&didBitOwnerNode, d.present&didBitOwnerNode)
-	emitIfChangedUint32(out, "Flags", prv.Flags, d.Flags, prv.present&didBitFlags, d.present&didBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, d.LedgerIndex, prv.present&didBitLedgerIndex, d.present&didBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, d.Sponsor, prv.present&didBitSponsor, d.present&didBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (d *DID) EmitChangeOrigFields(out map[string]any) {
-	if d.present&didBitAccount != 0 {
-		out["Account"] = d.Account
-	}
-	if d.present&didBitDIDDocument != 0 {
-		out["DIDDocument"] = d.DIDDocument
-	}
-	if d.present&didBitURI != 0 {
-		out["URI"] = d.URI
-	}
-	if d.present&didBitData != 0 {
-		out["Data"] = d.Data
-	}
-	if d.present&didBitOwnerNode != 0 {
-		out["OwnerNode"] = d.OwnerNode
-	}
-	if d.present&didBitFlags != 0 {
-		out["Flags"] = d.Flags
-	}
-	if d.present&didBitLedgerIndex != 0 {
-		out["LedgerIndex"] = d.LedgerIndex
-	}
-	if d.present&didBitSponsor != 0 {
-		out["Sponsor"] = d.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (d *DID) EmitDeleteFinalFields(out map[string]any) {
-	d.emitAll(out, false)
-	if d.present&didBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = d.PreviousTxnID
-	}
-	if d.present&didBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = d.PreviousTxnLgrSeq
-	}
-}
-
-func (d *DID) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	d.EmitPreviousFields(prev, out)
+func (d *DID) changeOrigPresent() uint64 {
+	return d.present & (didBitAccount | didBitDIDDocument | didBitURI | didBitData | didBitOwnerNode | didBitFlags | didBitLedgerIndex | didBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

@@ -10,7 +10,7 @@ for you.
 
 ## The pin
 
-[`internal/testutil/rippled/pin.env`](../internal/testutil/rippled/pin.env) is
+[`internal/testutil/rippled/pin.env`](https://github.com/LeJamon/go-xrpl/blob/main/internal/testutil/rippled/pin.env) is
 the only place that names the targeted release: tag, private and public
 commits, checkout directory, release package, oracle image tag, and the
 version-named fixture locations. Go tests read it as `rippled.Pin`, CI through
@@ -33,8 +33,9 @@ the bump and review prose and Go comments in step 10.
   `XRPLF/rippled` tag is enough for the inventory tests only; the fixture
   generators reject a checkout whose `origin` is not the private repository.
 - The CGO toolchain from [operating.md](operating.md#build-requirements), `just`,
-  `jq`, Python 3, Docker (interop), and `protoc` 34.1 with
-  `protoc-gen-go@v1.36.11` if the peer protocol changed.
+  `jq`, Python 3 and Docker for interop. For peer schema changes, run
+  `go run ./internal/peermanagement/proto/internal/protogen -versions`
+  to get the required `protoc` and `protoc-gen-go` versions.
 - For re-recording the conformance corpus: a C++ toolchain able to build
   rippled (Conan, CMake, Ninja). Replay needs none of it.
 
@@ -106,17 +107,19 @@ the remaining work list.
 ## 2. Protocol inventory sources
 
 Manual. `sourceHashes` in `internal/testutil/rippled/source.go` pins the SHA-256
-of the seven oracle files the inventory tests parse. Recompute them:
+of the eight oracle files the inventory tests parse. Recompute them:
 
 ```sh
 for f in SField.h detail/sfields.macro detail/transactions.macro detail/ledger_entries.macro TER.h LedgerFormats.h; do
   shasum -a 256 "../rippled-worktrees/v$NEW-oracle/include/xrpl/protocol/$f"
 done
-shasum -a 256 ../rippled-worktrees/v$NEW-oracle/src/libxrpl/protocol/LedgerFormats.cpp
+for f in LedgerFormats.cpp TxFormats.cpp; do
+  shasum -a 256 "../rippled-worktrees/v$NEW-oracle/src/libxrpl/protocol/$f"
+done
 ```
 
 `go test ./internal/testutil/rippled` reads only `LedgerFormats.h`; the other
-six hashes are exercised by the tests in steps 3 and 6. Complete when that
+seven hashes are exercised by the tests in steps 3 and 6. Complete when that
 package passes (apart from `TestOracleDockerfileMatchesPin` before step 9).
 
 ## 3. Definitions
@@ -194,7 +197,7 @@ network.
 ## 6. Transactions, ledger entries, regeneration
 
 Manual, guided by the release delta. Follow
-[CONTRIBUTING.md](../CONTRIBUTING.md#the-implement-against-rippled-loop) for
+[CONTRIBUTING.md](https://github.com/LeJamon/go-xrpl/blob/main/CONTRIBUTING.md#the-implement-against-rippled-loop) for
 each new or changed transactor. A new transaction type touches:
 
 - `protocol/transaction_type.go` (code and name); then
@@ -228,8 +231,10 @@ existing entries (`fee_settings.go`, `escrow_entry.go`, `mptoken_entry.go`).
 
 The second `go generate` path regenerates `xrpl.pb.go` and is only needed when
 the oracle's `include/xrpl/proto/xrpl.proto` changed. Mirror that diff by hand
-into `internal/peermanagement/proto/xrpl.proto` first; the Go file is not a
-verbatim copy.
+into `internal/peermanagement/proto/xrpl.proto` first, preserving the local
+schema adaptations. The generator pins are independent of the protobuf
+runtime in `go.mod`. After a tool upgrade, inspect the regenerated diff and
+run `go test ./internal/peermanagement/proto/...`.
 
 After committing the generated files, repeat the generation command above.
 Check the generated paths for drift and run the completeness tests.
@@ -239,7 +244,7 @@ changes=$(git status --porcelain --untracked-files=all -- ledger/entry internal/
 test -z "$changes"
 just test-pkg './ledger/entry/... ./keylet/...'
 just test-pkg './internal/tx/cmd/txtypegen'
-just test-pkg './internal/tx -run Oracle'
+just test-pkg './internal/tx -run "Oracle|TestTransactionTemplateTagsMatchFormats"'
 just test-pkg './internal/tx/delegate -run EveryRegisteredType'
 just test-pkg './internal/rpc/... -run TestAccountObjectsTablesDecideEveryLedgerEntryType'
 just test-pkg './internal/rpc/... -run TestLedgerEntry'
@@ -247,8 +252,15 @@ just test-pkg './internal/rpc/... -run TestLedgerEntry'
 
 `TestSpecCoversRippledMacro`, `TestSerializationStylesMatchRippledTag`,
 `TestLedgerSpecificFlags`, `TestDescriptorsMatchOracleTxSettings` and
-`TestTemplateMPTSupportMatchesOracle` are the oracle comparisons;
+`TestTemplatesMatchOracle` check the pinned sources.
 `TestEveryLedgerEntryTypeHasKeylet` names a missing keylet.
+
+Check ordered fields, presence styles and MPT support in the templates before
+changing transaction tags. `TestTransactionTemplateTagsMatchFormats` checks the
+Go field names, amount and asset roles, and omission rules. Review the explicit
+exceptions for value fields and custom presence handling. `LoanSet` promotes
+`CounterpartySignature` from `Common`, and `PaymentChannelCreate` also declares
+its own `SourceTag`.
 
 ## 7. Fixtures and the conformance corpus
 
@@ -387,8 +399,9 @@ and the closure checklist. The three CI job names that mention the release and
 the `branches:` trigger in `.github/workflows/ci.yml` are literals; rename them
 here.
 
-Before pushing, run `just build-all`, `just test`, `just vet` and
-`golangci-lint run --config .golangci.yml ./...`. Complete when the
+Before pushing, run `just build-all`, `just test`, `just vet`, `just lint` and
+`just lint-advisory`. The lint recipes use the Go version in `go.mod` and the
+same `.golangci-version` pin as CI. Complete when the
 `Release candidate evidence` job is green on the pushed commit. It aggregates
 every producer through `scripts/acceptance/final-evidence.sh aggregate` and
 rejects mixed oracle identities, so a pin that disagrees with any recorded

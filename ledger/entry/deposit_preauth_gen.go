@@ -505,105 +505,75 @@ func (d *DepositPreauth) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (d *DepositPreauth) emitAll(out map[string]any, skipDefault bool) {
-	if d.present&depositpreauthBitAccount != 0 && !(skipDefault && d.Account == "") {
-		out["Account"] = d.Account
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (d *DepositPreauth) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*DepositPreauth)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if d.present&depositpreauthBitAuthorize != 0 && !(skipDefault && d.Authorize == "") {
-		out["Authorize"] = d.Authorize
+	var err error
+	if d.present&depositpreauthBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&depositpreauthBitFlags == 0 || d.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), d.Flags)
 	}
-	if d.present&depositpreauthBitOwnerNode != 0 && !(skipDefault && isZeroHexString(d.OwnerNode)) {
-		out["OwnerNode"] = d.OwnerNode
+	if d.present&depositpreauthBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), d.PreviousTxnLgrSeq)
 	}
-	if d.present&depositpreauthBitAuthorizeCredentials != 0 && !(skipDefault && len(d.AuthorizeCredentials) == 0) {
-		out["AuthorizeCredentials"] = d.AuthorizeCredentials
+	if d.present&depositpreauthBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&depositpreauthBitOwnerNode == 0 || d.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), d.OwnerNode); err != nil {
+			return nil, err
+		}
 	}
-	if d.present&depositpreauthBitFlags != 0 && !(skipDefault && d.Flags == 0) {
-		out["Flags"] = d.Flags
+	if d.present&depositpreauthBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), d.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if d.present&depositpreauthBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(d.LedgerIndex)) {
-		out["LedgerIndex"] = d.LedgerIndex
+	if d.present&depositpreauthBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&depositpreauthBitLedgerIndex == 0 || d.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), d.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if d.present&depositpreauthBitSponsor != 0 && !(skipDefault && d.Sponsor == "") {
-		out["Sponsor"] = d.Sponsor
+	if d.present&depositpreauthBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Account == "")) &&
+		(section != MetaPreviousFields || other.present&depositpreauthBitAccount == 0 || d.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), d.Account); err != nil {
+			return nil, err
+		}
 	}
+	if d.present&depositpreauthBitAuthorize != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Authorize == "")) &&
+		(section != MetaPreviousFields || other.present&depositpreauthBitAuthorize == 0 || d.Authorize != other.Authorize) {
+		if dst, err = appendAccountID(append(dst, 0x85), d.Authorize); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&depositpreauthBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&depositpreauthBitSponsor == 0 || d.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), d.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&depositpreauthBitAuthorizeCredentials != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(d.AuthorizeCredentials) == 0)) &&
+		(section != MetaPreviousFields || other.present&depositpreauthBitAuthorizeCredentials == 0 || !equalDeep(d.AuthorizeCredentials, other.AuthorizeCredentials)) {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x1A), d.AuthorizeCredentials); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (d *DepositPreauth) EmitNewFields(out map[string]any) {
-	d.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (d *DepositPreauth) EmitFinalFields(out map[string]any) {
-	d.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (d *DepositPreauth) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*DepositPreauth)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "Account", prv.Account, d.Account, prv.present&depositpreauthBitAccount, d.present&depositpreauthBitAccount)
-	emitIfChangedString(out, "Authorize", prv.Authorize, d.Authorize, prv.present&depositpreauthBitAuthorize, d.present&depositpreauthBitAuthorize)
-	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, d.OwnerNode, prv.present&depositpreauthBitOwnerNode, d.present&depositpreauthBitOwnerNode)
-	emitIfChangedDeep(out, "AuthorizeCredentials", prv.AuthorizeCredentials, d.AuthorizeCredentials, prv.present&depositpreauthBitAuthorizeCredentials, d.present&depositpreauthBitAuthorizeCredentials)
-	emitIfChangedUint32(out, "Flags", prv.Flags, d.Flags, prv.present&depositpreauthBitFlags, d.present&depositpreauthBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, d.LedgerIndex, prv.present&depositpreauthBitLedgerIndex, d.present&depositpreauthBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, d.Sponsor, prv.present&depositpreauthBitSponsor, d.present&depositpreauthBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (d *DepositPreauth) EmitChangeOrigFields(out map[string]any) {
-	if d.present&depositpreauthBitAccount != 0 {
-		out["Account"] = d.Account
-	}
-	if d.present&depositpreauthBitAuthorize != 0 {
-		out["Authorize"] = d.Authorize
-	}
-	if d.present&depositpreauthBitOwnerNode != 0 {
-		out["OwnerNode"] = d.OwnerNode
-	}
-	if d.present&depositpreauthBitAuthorizeCredentials != 0 {
-		out["AuthorizeCredentials"] = d.AuthorizeCredentials
-	}
-	if d.present&depositpreauthBitFlags != 0 {
-		out["Flags"] = d.Flags
-	}
-	if d.present&depositpreauthBitLedgerIndex != 0 {
-		out["LedgerIndex"] = d.LedgerIndex
-	}
-	if d.present&depositpreauthBitSponsor != 0 {
-		out["Sponsor"] = d.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (d *DepositPreauth) EmitDeleteFinalFields(out map[string]any) {
-	d.emitAll(out, false)
-	if d.present&depositpreauthBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = d.PreviousTxnID
-	}
-	if d.present&depositpreauthBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = d.PreviousTxnLgrSeq
-	}
-}
-
-func (d *DepositPreauth) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	d.EmitPreviousFields(prev, out)
+func (d *DepositPreauth) changeOrigPresent() uint64 {
+	return d.present & (depositpreauthBitAccount | depositpreauthBitAuthorize | depositpreauthBitOwnerNode | depositpreauthBitAuthorizeCredentials | depositpreauthBitFlags | depositpreauthBitLedgerIndex | depositpreauthBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

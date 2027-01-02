@@ -27,16 +27,16 @@ func (t *countingValidationTracker) RecheckFullyValidated(
 func TestFullyValidatedHeldLedgerDoesNotReenterEngineLock(t *testing.T) {
 	engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
 	f := newRouterFixture(t, withEngine(engine))
-	r, a := f.router, f.adaptor
+	r, a, svc := f.router, f.adaptor, f.svc
 
 	completed := completedCatchUpAcquisitionWithHeader(t, header.LedgerHeader{
-		LedgerIndex: a.ledgerService.GetClosedLedgerIndex() + 5,
+		LedgerIndex: svc.GetClosedLedgerIndex() + 5,
 		ParentHash:  [32]byte{0xEE},
 		CloseTime:   time.Now(),
 	})
 	h, stateMap, txMap, err := completed.Result()
 	require.NoError(t, err)
-	require.NoError(t, a.realService().StoreLedgerWithState(t.Context(), h, stateMap, txMap))
+	require.NoError(t, svc.StoreLedgerWithState(t.Context(), h, stateMap, txMap))
 	tracker := rcl.NewValidationTracker(1)
 	node := consensus.NodeID{1}
 	tracker.SetTrustedAndQuorum([]consensus.NodeID{node}, 1)
@@ -72,7 +72,7 @@ func TestFullyValidatedHeldLedgerDoesNotReenterEngineLock(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		ledgers := engine.getLedgers()
-		validated := a.ledgerService.GetValidatedLedger()
+		validated := svc.GetValidatedLedger()
 		return len(ledgers) == 1 && ledgers[0] == consensus.LedgerID(h.Hash) &&
 			validated != nil && validated.Hash() == h.Hash
 	}, progressTimeout, time.Millisecond)
@@ -154,7 +154,7 @@ func TestFastSyncFinalityMoreThan256TargetsUseLiveEvidence(t *testing.T) {
 func TestFastSyncCompletionPromotesValidatedLedgerWhenWorkingSwitchIsRejected(t *testing.T) {
 	engine := &mockEngine{switchResult: consensus.LedgerSwitchRejected}
 	f := newRouterFixture(t, withEngine(engine))
-	r, a := f.router, f.adaptor
+	r, a, svc := f.router, f.adaptor, f.svc
 	tracker := &countingValidationTracker{
 		ValidationTracker: rcl.NewValidationTracker(2),
 		rechecks:          make(map[consensus.LedgerID]int),
@@ -165,7 +165,7 @@ func TestFastSyncCompletionPromotesValidatedLedgerWhenWorkingSwitchIsRejected(t 
 
 	now := time.Now()
 	completed := completedCatchUpAcquisitionWithHeader(t, header.LedgerHeader{
-		LedgerIndex: a.ledgerService.GetClosedLedgerIndex() + 20,
+		LedgerIndex: svc.GetClosedLedgerIndex() + 20,
 		ParentHash:  [32]byte{0xAB},
 		CloseTime:   now,
 	})
@@ -180,12 +180,12 @@ func TestFastSyncCompletionPromotesValidatedLedgerWhenWorkingSwitchIsRejected(t 
 		}))
 	}
 
-	closed := a.ledgerService.GetClosedLedger()
+	closed := svc.GetClosedLedger()
 	r.catchupReplay.registry.Track(completed)
 	r.catchupReplay.completeInboundLedger(completed)
 
-	require.Equal(t, closed.Hash(), a.ledgerService.GetClosedLedger().Hash())
-	require.Equal(t, completed.Hash(), a.ledgerService.GetValidatedLedger().Hash())
+	require.Equal(t, closed.Hash(), svc.GetClosedLedger().Hash())
+	require.Equal(t, completed.Hash(), svc.GetValidatedLedger().Hash())
 	require.Equal(t, 2, tracker.rechecks[consensus.LedgerID(completed.Hash())])
 }
 

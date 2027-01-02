@@ -285,11 +285,7 @@ func TestGatewayBalancesBasic(t *testing.T) {
 		params := map[string]any{
 			"account": aliceAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -330,11 +326,7 @@ func TestGatewayBalancesBasic(t *testing.T) {
 		params := map[string]any{
 			"account": aliceAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -374,11 +366,7 @@ func TestGatewayBalancesBasic(t *testing.T) {
 			"account":   aliceAccount,
 			"hotwallet": hwAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -425,11 +413,7 @@ func TestGatewayBalancesBasic(t *testing.T) {
 		params := map[string]any{
 			"account": aliceAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -465,11 +449,7 @@ func TestGatewayBalancesBasic(t *testing.T) {
 		params := map[string]any{
 			"account": aliceAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -520,11 +500,7 @@ func TestGatewayBalancesHotwalletFormats(t *testing.T) {
 			"account":   aliceAccount,
 			"hotwallet": hwAccount, // Single string
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -544,11 +520,7 @@ func TestGatewayBalancesHotwalletFormats(t *testing.T) {
 				"rN7n3473SaZBCG4dFL83w7a1RXtXtbk2D9",
 			},
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -565,11 +537,7 @@ func TestGatewayBalancesHotwalletFormats(t *testing.T) {
 			"account":   aliceAccount,
 			"hotwallet": []string{},
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 }
@@ -639,11 +607,7 @@ func TestGatewayBalancesResponseFields(t *testing.T) {
 	params := map[string]any{
 		"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
 	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	result, rpcErr := method.Handle(ctx, paramsJSON)
-	require.Nil(t, rpcErr)
+	result := handleSuccess(t, method, ctx, params)
 	require.NotNil(t, result)
 
 	resultJSON, err := json.Marshal(result)

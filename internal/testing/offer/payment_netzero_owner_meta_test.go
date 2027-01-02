@@ -110,13 +110,13 @@ func TestPayment_NetZeroOwnerCount_EmitsBareThreadedNode(t *testing.T) {
 		require.False(t, found, "mm's AccountRoot appears more than once in AffectedNodes")
 		found = true
 		require.Equal(t, "ModifiedNode", n.NodeType)
-		require.Empty(t, n.FinalFields,
+		require.Empty(t, n.FinalFields(),
 			"net-zero owner AccountRoot must be emitted bare (threading only), got spurious FinalFields")
-		require.Empty(t, n.PreviousFields,
+		require.Empty(t, n.PreviousFields(),
 			"net-zero owner AccountRoot must not carry PreviousFields")
-		require.Equal(t, strings.ToUpper(hex.EncodeToString(before.PreviousTxnID[:])), n.PreviousTxnID,
+		require.Equal(t, strings.ToUpper(hex.EncodeToString(before.PreviousTxnID[:])), n.PreviousTxnID(),
 			"bare node must carry the pre-payment PreviousTxnID")
-		require.Equal(t, before.PreviousTxnLgrSeq, n.PreviousTxnLgrSeq,
+		require.Equal(t, before.PreviousTxnLgrSeq, n.PreviousTxnLgrSeq(),
 			"bare node must carry the pre-payment PreviousTxnLgrSeq")
 	}
 	require.True(t, found, "mm's AccountRoot must appear as a bare threaded ModifiedNode")

@@ -13,8 +13,11 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	"github.com/LeJamon/go-xrpl/crypto/secp256k1"
+	"github.com/LeJamon/go-xrpl/crypto/sha512half"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/protocol"
+	"github.com/stretchr/testify/require"
 )
 
 // tokenFixture bundles the synthetic validator-token blob and its key
@@ -155,6 +158,56 @@ func manifestSigningPreimage(t *testing.T, src map[string]any) []byte {
 	out = append(out, prefix[:]...)
 	out = append(out, body...)
 	return out
+}
+
+func TestSeedValidatorStopsSigningAfterManifest(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		sequence uint32
+	}{
+		{"delegation", 1},
+		{"revocation", manifest.RevokedSequence},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, err := NewValidatorIdentity(testValidatorSeed)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, id.Close()) })
+			cache := manifest.NewCache()
+			a := New(Config{Identity: id, ValidatorManifests: cache})
+			require.True(t, a.IsValidator())
+			require.NoError(t, a.SignProposal(&consensus.Proposal{}))
+
+			fields := map[string]any{
+				"PublicKey": hex.EncodeToString(id.MasterKey[:]),
+				"Sequence":  tc.sequence,
+			}
+			var key ed25519.PrivateKey
+			if tc.sequence != manifest.RevokedSequence {
+				key = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x42}, ed25519.SeedSize))
+				pub := append([]byte{0xed}, key.Public().(ed25519.PublicKey)...)
+				fields["SigningPubKey"] = hex.EncodeToString(pub)
+			}
+			preimage := manifestSigningPreimage(t, fields)
+			if key != nil {
+				fields["Signature"] = hex.EncodeToString(ed25519.Sign(key, preimage))
+			}
+			digest := sha512half.Sum(preimage)
+			signature, err := id.Sign(digest[:])
+			require.NoError(t, err)
+			fields["MasterSignature"] = hex.EncodeToString(signature)
+			encoded, err := binarycodec.Encode(fields)
+			require.NoError(t, err)
+			wire, err := hex.DecodeString(encoded)
+			require.NoError(t, err)
+			m, err := manifest.Deserialize(wire)
+			require.NoError(t, err)
+			require.Equal(t, manifest.Accepted, cache.ApplyManifest(m, manifest.Uncapped))
+
+			require.False(t, a.IsValidator())
+			require.ErrorIs(t, a.SignProposal(&consensus.Proposal{}), errValidatorManifestInactive)
+			require.ErrorIs(t, a.SignValidation(&consensus.Validation{}), errValidatorManifestInactive)
+		})
+	}
 }
 
 func TestNewValidatorIdentityFromToken_HappyPath(t *testing.T) {

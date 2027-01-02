@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -13,7 +12,6 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	appconfig "github.com/LeJamon/go-xrpl/config"
 	"github.com/LeJamon/go-xrpl/drops"
-	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
@@ -23,6 +21,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
+	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
@@ -288,6 +287,11 @@ type Service struct {
 	// amendmentTable is the live amendment table folded by each validated flag
 	// ledger (nil disables resync). Has its own internal mutex.
 	amendmentTable *amendment.Table
+	voteWriteGate  chan struct{}
+
+	// Guarded by mu. The startup hash may still need proof after quorum
+	// advances the validated tip beyond the available skip list.
+	amendmentAnchor *amendmentAnchor
 
 	// Current open ledger (accepting transactions)
 	openLedger *ledger.Ledger
@@ -326,7 +330,9 @@ type Service struct {
 	validationCandidateOrder []uint32
 
 	// Invoked after the validated tip advances and after mu is released.
-	onValidatedLedger func(seq uint32, hash, parentHash [32]byte)
+	onValidatedLedger  func(seq uint32, hash, parentHash [32]byte)
+	onAmendmentBlocked func()
+	isUNLBlocked       func() bool
 
 	networkLedgerState networkLedgerState
 
@@ -378,11 +384,12 @@ type Service struct {
 	// applies or ages out, with stale entries swept on the validated path.
 	localTxs         *localtxs.LocalTxs
 	heldTransactions heldTransactions
+	txRouter         TransactionRouter
 
 	// txRelay re-broadcasts a recovered tx blob to peers, threaded into
 	// OpenLedger.Accept's relay callback so post-LCL replayed txs re-propagate.
 	// Nil when overlay broadcast is unwired (tests).
-	txRelay func(blob []byte)
+	txRelay func(hash [32]byte, blob []byte)
 
 	// relayTxCache retains accepted transaction blobs after they leave the
 	// current open ledger or transaction queue. Reduce-relay announcements may
@@ -402,10 +409,6 @@ type Service struct {
 	//   - SetRemoteFee: after validated-ledger promotion, median of trusted LoadFees.
 	//   - SetClusterFee: from the Overlay's TMCluster ingress.
 	feeTrack *feetrack.LoadFeeTrack
-
-	// lastConsensusRoundTime is the most recent consensus round duration, fed to
-	// the TxQ's timeLeap flag by processClosedLedgerLocked. Zero in standalone.
-	lastConsensusRoundTime time.Duration
 
 	// configCacheMu guards the memoised open-ledger ApplyConfig below. The config
 	// is a function of the closed ledger and the published open view's rule
@@ -618,6 +621,7 @@ func New(cfg Config) (*Service, error) {
 		shamapFamily:   cfg.SHAMapFamily,
 		relationalDB:   cfg.RelationalDB,
 		amendmentTable: cfg.Table,
+		voteWriteGate:  make(chan struct{}, 1),
 		persistenceWorker: persistenceWorker{
 			validatedPersistJobs: make(map[uint32]*persistJob),
 			persistWake:          make(chan struct{}, 1),
@@ -636,7 +640,7 @@ func New(cfg Config) (*Service, error) {
 			completedLedgers:       newCompleteLedgerSet(),
 			completeLedgerHashes:   make(map[uint32][32]byte),
 			completeLedgerTokens:   make(map[uint32]uint64),
-			failedValidatedLedgers: make(map[uint32]*ledger.Ledger),
+			failedValidatedLedgers: make(map[uint32]failedValidatedLedger),
 			sweepInterval:          sweepInterval,
 		},
 		pendingValidation:    make(map[[32]byte]*LedgerAcceptedEvent),
@@ -667,26 +671,42 @@ func New(cfg Config) (*Service, error) {
 	return s, nil
 }
 
-// syncTable folds a newly-validated ledger into the live amendment
-// table (enabled set + majority projection + block detection). Gated to
-// flag-ledger windows by NeedValidatedLedger; no-op when no table is configured.
-func (s *Service) syncTable(l *ledger.Ledger) {
+type amendmentAnchor struct {
+	seq             uint32
+	hash            [32]byte
+	haveQuorumState bool
+}
+
+func (s *Service) syncTable(l *ledger.Ledger, provisional, unlBlocked bool) {
+	update := s.readAmendments(context.Background(), l, false)
+	if update != nil {
+		update.Provisional = provisional
+	}
+	s.applyAmendments(l, update, unlBlocked)
+}
+
+func (s *Service) readAmendments(ctx context.Context, l *ledger.Ledger, force bool) *amendment.LedgerUpdate {
 	if s.amendmentTable == nil || l == nil {
-		return
+		return nil
 	}
 	seq := l.Sequence()
-	if !s.amendmentTable.NeedValidatedLedger(seq) {
-		return
+	if !force && !s.amendmentTable.NeedValidatedLedger(seq) {
+		return nil
 	}
 
 	enabled := map[[32]byte]bool{}
 	majorities := map[[32]byte]uint32{}
-	if data, err := l.Read(keylet.Amendments()); err == nil && data != nil {
+	data, err := l.ReadContext(ctx, keylet.Amendments())
+	if err != nil {
+		s.logger.Warn("amendment-table resync: failed to read Amendments SLE", "seq", seq, "err", err)
+		return nil
+	}
+	if data != nil {
 		sle, perr := pseudo.ParseAmendmentsSLE(data)
 		if perr != nil {
 			s.logger.Warn("amendment-table resync: failed to parse Amendments SLE",
 				"seq", seq, "err", perr)
-			return
+			return nil
 		}
 		for _, id := range sle.Amendments {
 			enabled[id] = true
@@ -695,12 +715,31 @@ func (s *Service) syncTable(l *ledger.Ledger) {
 			majorities[m.Amendment] = m.CloseTime
 		}
 	}
+	return &amendment.LedgerUpdate{Enabled: enabled, Majorities: majorities}
+}
 
-	s.amendmentTable.DoValidatedLedger(seq, enabled, majorities)
-	if s.amendmentTable.IsBlocked() {
+func (s *Service) applyAmendments(l *ledger.Ledger, update *amendment.LedgerUpdate, unlBlocked bool) bool {
+	if s.amendmentTable == nil || l == nil {
+		return false
+	}
+	seq := l.Sequence()
+	anchor := s.amendmentAnchor
+	if (anchor == nil || anchor.haveQuorumState) && !s.amendmentTable.NeedValidatedLedger(seq) {
+		update = nil
+	} else if update == nil {
+		// A required read failed. Keep the prior window intact for retry.
+		return false
+	} else if update.Provisional {
+		s.amendmentAnchor = &amendmentAnchor{seq: seq, hash: l.Hash()}
+	} else if anchor != nil {
+		anchor.haveQuorumState = true
+	}
+	blocked := s.amendmentTable.ApplyValidatedLedger(seq, update, unlBlocked)
+	if blocked {
 		s.logger.Error("amendment blocked: an unsupported amendment has activated; "+
 			"node can no longer validate new ledgers", "seq", seq)
 	}
+	return blocked
 }
 
 // Table returns the live amendment table shared with the consensus
@@ -709,14 +748,29 @@ func (s *Service) Table() *amendment.Table {
 	return s.amendmentTable
 }
 
-// SetAmendmentVote records an operator veto (vetoed=true) or un-veto and persists
-// it. The in-memory change always applies; an error is returned only on
-// persistence failure. vetoed=false maps to UpVote — the server then votes FOR
-// the amendment; for a VoteDefaultNo amendment this is how an operator opts in
-// (it does not abstain).
+// SetAmendmentVote records an operator veto or upvote. Once applied, a vote
+// remains live even if the storage write fails.
 func (s *Service) SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool) error {
+	return s.SetAmendmentVoteIf(ctx, id, vetoed, nil)
+}
+
+// SetAmendmentVoteIf evaluates the RPC's vote transition after earlier
+// writes complete, including requests that turn out to be no-ops.
+func (s *Service) SetAmendmentVoteIf(ctx context.Context, id [32]byte, vetoed bool, eligible func() bool) error {
 	if s.amendmentTable == nil {
 		return errors.New("amendment table not configured")
+	}
+	select {
+	case s.voteWriteGate <- struct{}{}:
+		defer func() { <-s.voteWriteGate }()
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+	if eligible != nil && !eligible() {
+		return nil
 	}
 	if vetoed {
 		s.amendmentTable.Veto(id)
@@ -726,10 +780,8 @@ func (s *Service) SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool
 	if s.relationalDB == nil || s.relationalDB.Amendment() == nil {
 		return nil
 	}
-	// Persist the name rippled's table holds: a supported amendment's own, or
-	// the one recorded when a vote added it.
 	name, _ := s.amendmentTable.EntryName(id)
-	if f := amendment.FeatureByID(id); f != nil && f.IsSupported() {
+	if f := amendment.FeatureByID(id); name == "" && f != nil && f.IsSupported() {
 		name = f.Name
 	}
 	return s.relationalDB.Amendment().SaveAmendmentVote(ctx, relationaldb.AmendmentVoteRecord{
@@ -751,6 +803,7 @@ func (s *Service) IsAmendmentBlocked() bool {
 
 // Start initializes the service with a genesis ledger.
 func (s *Service) Start() (err error) {
+	unlBlocked := s.amendmentUNLBlocked()
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
 	switch s.lifecycleState {
@@ -842,7 +895,7 @@ func (s *Service) Start() (err error) {
 		return fmt.Errorf("failed to create initial closed ledger: %w", err)
 	}
 	resolution := time.Duration(initialClosed.CloseTimeResolution()) * time.Second
-	if err := initialClosed.Close(consensus.RoundCloseTime(time.Now(), resolution), 0); err != nil {
+	if err := initialClosed.Close(ledgertime.RoundCloseTime(time.Now(), resolution), 0); err != nil {
 		return fmt.Errorf("failed to close initial ledger: %w", err)
 	}
 
@@ -877,13 +930,16 @@ func (s *Service) Start() (err error) {
 		if err := s.installLoadedStartupLocked(selection.ledger, genesisLedger); err != nil {
 			return err
 		}
-		s.syncTable(selection.ledger)
+		s.syncTable(selection.ledger, selection.networkState == networkLedgerFastLoadProvisional, unlBlocked)
 	} else {
 		s.closedLedger = selection.ledger
 		s.putHistoryLocked(selection.ledger)
 		if selection.ledger.IsValidated() {
 			s.validatedLedger = selection.ledger
 			s.validatedSignTime = selection.ledger.CloseTime()
+			s.publishedLedgerSeq = selection.ledger.Sequence()
+			s.havePublished = true
+			s.syncTable(selection.ledger, false, unlBlocked)
 		}
 	}
 	s.networkLedgerState = selection.networkState
@@ -1039,14 +1095,6 @@ func consensusFeeLevels(closed *ledger.Ledger, pending []openledger.PendingTx) [
 // and freezes the fee-escalation window instead of opening it.
 const slowConsensusThreshold = 5 * time.Second
 
-// SetLastConsensusRoundTime records how long the last consensus round took
-// (read during open-ledger acceptance for timeLeap). Never called in standalone.
-func (s *Service) SetLastConsensusRoundTime(d time.Duration) {
-	s.mu.Lock()
-	s.lastConsensusRoundTime = d
-	s.mu.Unlock()
-}
-
 // TickLoadFee updates the local LoadFeeTrack factor from the current overload
 // signal. The node load manager calls this once per second; it is deliberately
 // independent of ledger-close cadence. With no JobQueue, overload is proxied by
@@ -1113,7 +1161,7 @@ func (s *Service) openLedgerAcceptanceForValidatedLocked(
 	if validatedOverride != nil {
 		validatedLedger = validatedOverride
 	}
-	relay, slowRound := s.txRelay, s.lastConsensusRoundTime > slowConsensusThreshold
+	relay := s.txRelay
 	return func(closed *ledger.Ledger, retriableTxs []openledger.PendingTx, anyDisputes bool, publication func(func())) error {
 		if closed == nil {
 			return nil
@@ -1149,12 +1197,12 @@ func (s *Service) openLedgerAcceptanceForValidatedLocked(
 		relayCB := func(hash [32]byte, blob []byte) {
 			s.rememberRelayTransaction(hash, blob, false)
 			if relay != nil {
-				relay(blob)
+				relay(hash, blob)
 			}
 		}
 		processClosed := func() {
 			if queue != nil {
-				queue.ProcessClosedLedger(&closedLedgerCtx{ledger: closed, baseFee: baseFee, reserveBase: reserveBase, reserveIncrement: reserveIncrement}, slowRound)
+				queue.ProcessClosedLedger(&closedLedgerCtx{ledger: closed, baseFee: baseFee, reserveBase: reserveBase, reserveIncrement: reserveIncrement}, false)
 			}
 		}
 		if view == nil {
@@ -1303,9 +1351,9 @@ func (s *Service) SubmitOpenLedgerTxDetailed(blob []byte, local bool) (openledge
 	return s.submitOpenLedgerTx(blob, local, origin)
 }
 
-// LearnOpenLedgerTx admits an acquired transaction without retaining it in the local retry pool.
-func (s *Service) LearnOpenLedgerTx(blob []byte) (openledger.SubmitOutcome, error) {
-	return s.submitOpenLedgerTx(blob, false, "txset")
+// LearnOpenLedgerTxOwned admits an acquired transaction without retaining it in the retry pool.
+func (s *Service) LearnOpenLedgerTxOwned(pending openledger.PendingTx) (openledger.SubmitOutcome, error) {
+	return s.submitOpenLedgerTxOwned(pending, false, "txset")
 }
 
 func (s *Service) submitOpenLedgerTx(blob []byte, local bool, origin string) (openledger.SubmitOutcome, error) {
@@ -1341,6 +1389,10 @@ func (s *Service) submitOpenLedgerTx(blob []byte, local bool, origin string) (op
 // The first private attempt consumes Parsed; a stale publication retry reparses
 // Blob so prior attempt annotations cannot affect the next attempt.
 func (s *Service) SubmitOpenLedgerTxDetailedOwned(pending openledger.PendingTx, local bool) (openledger.SubmitOutcome, error) {
+	return s.submitOpenLedgerTxOwned(pending, local, ingressOrigin(local))
+}
+
+func (s *Service) submitOpenLedgerTxOwned(pending openledger.PendingTx, local bool, origin string) (openledger.SubmitOutcome, error) {
 	defer s.retryReadyHeld()
 	failure := openledger.SubmitOutcome{Class: openledger.ResultFailure}
 	s.mu.RLock()
@@ -1365,7 +1417,7 @@ func (s *Service) SubmitOpenLedgerTxDetailedOwned(pending openledger.PendingTx, 
 			return failure, err
 		}
 	}
-	return s.submitOpenLedgerPendingTx(pending, local, ingressOrigin(local), cfg)
+	return s.submitOpenLedgerPendingTx(pending, local, origin, cfg)
 }
 
 func ingressOrigin(local bool) string {
@@ -1462,43 +1514,12 @@ func (s *Service) PrewarmSignaturesContext(ctx context.Context, blobs [][]byte) 
 		return
 	}
 
-	workers := min(runtime.GOMAXPROCS(0), len(blobs))
-	work := make(chan []byte, workers)
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case blob, ok := <-work:
-					if !ok {
-						return
-					}
-					if ptx, err := openledger.ParsePendingTx(blob); err == nil {
-						txengine.PrewarmSignatureWithRules(ptx.Parsed, cfg.Rules)
-					}
-				}
-			}
-		}()
+	err := parseTransactionSet(ctx, blobs, s.logger, func(_ int, ptx openledger.PendingTx) {
+		prewarmPendingSignature(ptx, cfg.Rules, s.logger)
+	})
+	if err != nil && ctx.Err() == nil {
+		s.logger.Warn("failed to prewarm transaction signatures", "err", err)
 	}
-feed:
-	for _, blob := range blobs {
-		select {
-		case <-ctx.Done():
-			break feed
-		case work <- blob:
-		}
-	}
-	close(work)
-	wg.Wait()
 }
 
 // OpenLedgerTxs returns the raw tx blobs in the persistent open view (nil
@@ -1746,29 +1767,111 @@ func (s *Service) GetLedgerBySequenceContext(ctx context.Context, seq uint32) (*
 	return s.getLedgerBySequence(ctx, seq)
 }
 
-func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.Ledger, error) {
+func (s *Service) lookupLedgerBySequenceContext(ctx context.Context, seq uint32) (history, open *ledger.Ledger, hash [32]byte, complete bool, err error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, [32]byte{}, false, err
 	}
 	s.mu.RLock()
 	s.historyComponent.mu.RLock()
-	history := s.ledgerHistory[seq]
-	var open *ledger.Ledger
+	history = s.ledgerHistory[seq]
 	if current := s.currentOpenLedgerLocked(); current != nil && current.Sequence() == seq {
 		open = current
 	}
 	s.historyComponent.mu.RUnlock()
 	s.mu.RUnlock()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, [32]byte{}, false, err
 	}
 
 	s.completeMu.RLock()
-	hash, complete := s.completeLedgerHashes[seq]
+	hash, complete = s.completeLedgerHashes[seq]
 	complete = complete && s.completedLedgers != nil && s.completedLedgers.contains(seq)
 	s.completeMu.RUnlock()
 	if err := ctx.Err(); err != nil {
+		return nil, nil, [32]byte{}, false, err
+	}
+	return history, open, hash, complete, nil
+}
+
+func (s *Service) canonicalValidatedLedgerHash(ctx context.Context, tip *ledger.Ledger, seq uint32) ([32]byte, bool, error) {
+	if tip == nil || !tip.IsValidated() {
+		return [32]byte{}, false, nil
+	}
+	return s.canonicalLedgerHashFromTip(ctx, tip, seq)
+}
+
+// Ancestry proves validation for reads. Only quorum handling may change a candidate.
+func (s *Service) validatedLedgerRead(ctx context.Context, l *ledger.Ledger) (*ledger.Ledger, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if l.IsValidated() || !l.IsClosed() {
+		return l, nil
+	}
+	hash, ok, err := s.canonicalValidatedLedgerHash(ctx, s.GetValidatedLedger(), l.Sequence())
+	if err != nil {
+		return nil, err
+	}
+	if !ok || hash != l.Hash() {
+		return l, nil
+	}
+	return validatedSnapshot(ctx, l)
+}
+
+func validatedSnapshot(ctx context.Context, l *ledger.Ledger) (*ledger.Ledger, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if l.IsValidated() {
+		return l, nil
+	}
+	snapshot, err := l.SnapshotContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !snapshot.IsValidated() {
+		if err := snapshot.SetValidated(); err != nil {
+			return nil, err
+		}
+	}
+	return snapshot, nil
+}
+
+func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.Ledger, error) {
+	history, open, hash, complete, err := s.lookupLedgerBySequenceContext(ctx, seq)
+	if err != nil {
+		return nil, err
+	}
+	if tip := s.GetValidatedLedger(); tip != nil && tip.IsValidated() && seq <= tip.Sequence() {
+		if seq == tip.Sequence() {
+			return tip, nil
+		}
+		if !complete {
+			retained, err := s.tryRestoreRetainedLedger(ctx, tip, seq)
+			if err != nil || retained != nil {
+				return retained, err
+			}
+			if history == nil && open == nil && hash != ([32]byte{}) && s.nodeStore != nil && s.shamapFamily != nil {
+				return s.lookupEvictedHistory(ctx, tip, seq, hash)
+			}
+		}
+		canonical, known, err := s.canonicalLedgerHashFromTip(ctx, tip, seq)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case known && history != nil && history.Hash() == canonical:
+			return validatedSnapshot(ctx, history)
+		case known && (!complete || hash != canonical):
+			l, err := s.getLedgerByHash(ctx, canonical)
+			if open != nil && errors.Is(err, svcerr.ErrLedgerNotFound) {
+				return open, nil
+			}
+			return l, err
+		case history != nil && !history.IsValidated():
+			// A speculative local close is not evidence for a historical index.
+			history = nil
+		}
 	}
 	if history != nil && (!complete || history.Hash() == hash) {
 		if err := ctx.Err(); err != nil {
@@ -1796,26 +1899,7 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 		return nil, err
 	}
 	if cached != nil && cached.Sequence() == seq {
-		if cached.IsValidated() {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			return cached, nil
-		}
-		validated, err := cached.SnapshotContext(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if err := validated.SetValidated(); err != nil {
-			return nil, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return validated, nil
+		return validatedSnapshot(ctx, cached)
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -1872,6 +1956,59 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 	return loaded, nil
 }
 
+// A new write retires all outstanding reads of the previous index entry,
+// even when reacquiring the same hash. Only in-flight reads need tracking.
+type historyLookup struct {
+	readers int
+}
+
+func (s *Service) lookupEvictedHistory(ctx context.Context, tip *ledger.Ledger, seq uint32, hash [32]byte) (*ledger.Ledger, error) {
+	// A direct skip-list lookup is a hash read. Only a failed fallback
+	// through the sequence index clears the ledger from published ranges.
+	direct, known, err := tip.HashOfSeqContext(ctx, seq)
+	if err != nil && !canonicalProofUnavailable(err) {
+		return nil, err
+	}
+	if known {
+		return s.getLedgerByHash(ctx, direct)
+	}
+	s.completeMu.Lock()
+	if err := ctx.Err(); err != nil {
+		s.completeMu.Unlock()
+		return nil, err
+	}
+	if !s.savedHistoryOnlyLocked(seq, hash) {
+		s.completeMu.Unlock()
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	if s.historyLookups == nil {
+		s.historyLookups = make(map[uint32]*historyLookup)
+	}
+	lookup := s.historyLookups[seq]
+	if lookup == nil {
+		lookup = &historyLookup{}
+		s.historyLookups[seq] = lookup
+	}
+	lookup.readers++
+	s.completeMu.Unlock()
+
+	l, err := s.getLedgerByHash(ctx, hash)
+	s.completeMu.Lock()
+	defer s.completeMu.Unlock()
+	lookup.readers--
+	current := s.historyLookups[seq] == lookup
+	if current && lookup.readers == 0 {
+		delete(s.historyLookups, seq)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if current && errors.Is(err, svcerr.ErrLedgerNotFound) && s.savedHistoryOnlyLocked(seq, hash) {
+		s.removeCoverageLocked(seq)
+	}
+	return l, err
+}
+
 // AdoptedLedgerBySequence returns a closed ledger from adopted history only,
 // never the mutable open ledger — the consensus catch-up walk needs immutable,
 // parent-hash-chained ledgers.
@@ -1893,6 +2030,23 @@ func (s *Service) GetLedgerByHashContext(ctx context.Context, hash [32]byte) (*l
 }
 
 func (s *Service) getLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
+	l, err := s.lookupLedgerHistoryByHash(ctx, hash)
+	if !errors.Is(err, svcerr.ErrLedgerNotFound) {
+		return l, err
+	}
+	// A conflicting validated ledger can own the sequence while the local
+	// close is held only by the closed-ledger frontier.
+	closed := s.GetClosedLedger()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if closed != nil && closed.Hash() == hash {
+		return s.validatedLedgerRead(ctx, closed)
+	}
+	return nil, err
+}
+
+func (s *Service) lookupLedgerHistoryByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1903,7 +2057,7 @@ func (s *Service) getLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.L
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			return l, nil
+			return s.validatedLedgerRead(ctx, l)
 		}
 	}
 	if l, ok := s.persistedLedgers[hash]; ok {
@@ -1911,15 +2065,13 @@ func (s *Service) getLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.L
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return s.validatedPersistedLedger(ctx, l)
+		return s.validatedLedgerRead(ctx, l)
 	}
-	canLoad := s.nodeStore != nil && s.shamapFamily != nil &&
-		s.relationalDB != nil && s.relationalDB.Ledger() != nil
 	s.historyComponent.mu.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !canLoad {
+	if s.nodeStore == nil || s.shamapFamily == nil {
 		return nil, svcerr.ErrLedgerNotFound
 	}
 
@@ -1944,7 +2096,7 @@ func (s *Service) getLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.L
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			return l, nil
+			return s.validatedLedgerRead(ctx, l)
 		}
 	}
 	if l, ok := s.persistedLedgers[hash]; ok {
@@ -1952,21 +2104,40 @@ func (s *Service) getLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.L
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return s.validatedPersistedLedger(ctx, l)
+		return s.validatedLedgerRead(ctx, l)
 	}
 	s.cachePersistedLedgerLocked(loaded)
 	s.historyComponent.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return s.validatedPersistedLedger(ctx, loaded)
+	return s.validatedLedgerRead(ctx, loaded)
 }
 
-func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+func (s *Service) residentHistoryState() *shamap.ResidentNode {
+	s.historyComponent.mu.RLock()
+	candidates := make([]*ledger.Ledger, 0, len(s.ledgerHistory)+len(s.persistedLedgers))
+	for _, l := range s.ledgerHistory {
+		candidates = append(candidates, l)
 	}
-	info, err := s.relationalDB.Ledger().GetLedgerInfoByHash(ctx, relationaldb.Hash(hash))
+	for _, l := range s.persistedLedgers {
+		candidates = append(candidates, l)
+	}
+	s.historyComponent.mu.RUnlock()
+	for _, l := range candidates {
+		if root := l.ResidentStateRoot(s.shamapFamily); root != nil {
+			return root
+		}
+	}
+	return nil
+}
+
+func (s *Service) historyLedgerInfo(ctx context.Context, hash [32]byte) (*relationaldb.LedgerInfo, error) {
+	repo := s.relationalDB.Ledger()
+	if repo == nil {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	info, err := repo.GetLedgerInfoByHash(ctx, relationaldb.Hash(hash))
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -1979,10 +2150,38 @@ func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) 
 	if info == nil {
 		return nil, svcerr.ErrLedgerNotFound
 	}
+	return info, nil
+}
+
+func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	loaded, err := s.loadStoredLedgerByHash(ctx, hash)
+	var info *relationaldb.LedgerInfo
+	var resident *shamap.ResidentNode
+	if s.relationalDB == nil {
+		s.completeMu.RLock()
+		hasHistory := len(s.historyOnlyLedgers.ranges) != 0
+		s.completeMu.RUnlock()
+		if hasHistory {
+			resident = s.residentHistoryState()
+		}
+		if resident == nil {
+			return nil, svcerr.ErrLedgerNotFound
+		}
+	} else {
+		var err error
+		info, err = s.historyLedgerInfo(ctx, hash)
+		if err != nil {
+			return nil, err
+		}
+	}
+	loaded, err := s.loadStoredLedger(ctx, hash, resident)
+	if resident == nil && errors.Is(err, shamap.ErrInvalidNodeData) && ctx.Err() == nil {
+		if resident := s.residentHistoryState(); resident != nil {
+			loaded, err = s.loadStoredLedger(ctx, hash, resident)
+		}
+	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -1998,115 +2197,20 @@ func (s *Service) loadPersistedLedgerByHash(ctx context.Context, hash [32]byte) 
 	if loaded == nil {
 		return nil, svcerr.ErrLedgerNotFound
 	}
-	if !storedHeaderMatchesInfo(loaded.Header(), info) {
+	if info == nil {
+		// Without a relational index only an exact, finished history write
+		// can authorize reuse of a live leaf. Ancestry still decides validation.
+		seq := loaded.Sequence()
+		s.completeMu.RLock()
+		saved := s.savedHistoryOnlyLocked(seq, hash)
+		s.completeMu.RUnlock()
+		if !saved {
+			return nil, svcerr.ErrLedgerNotFound
+		}
+	} else if !storedHeaderMatchesInfo(loaded.Header(), info) {
 		return nil, fmt.Errorf("%w: ledger %x header does not match persisted metadata", svcerr.ErrLedgerNotFound, hash[:8])
 	}
 	return loaded, nil
-}
-
-func (s *Service) validatedPersistedLedger(ctx context.Context, l *ledger.Ledger) (*ledger.Ledger, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	validated, err := s.persistedLedgerIsValidated(ctx, l.Hash(), l.Sequence())
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr
-	}
-	if err != nil || !validated {
-		return l, err
-	}
-	if l.IsValidated() {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return l, nil
-	}
-	copy, err := l.SnapshotContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := copy.SetValidated(); err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return copy, nil
-}
-
-func (s *Service) persistedLedgerIsValidated(ctx context.Context, hash [32]byte, seq uint32) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	s.mu.RLock()
-	tip := s.validatedLedger
-	s.mu.RUnlock()
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if tip == nil || seq > tip.Sequence() {
-		return false, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	canonical, ok, err := tip.HashOfSeqContext(ctx, seq)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, ctxErr
-	}
-	if canonicalProofUnavailable(err) {
-		return false, nil
-	}
-	if err != nil || ok {
-		return ok && canonical == hash, err
-	}
-	if seq%256 == 0 {
-		return false, nil
-	}
-	anchor64 := uint64(seq) + uint64(256-seq%256)
-	if anchor64 > uint64(tip.Sequence()) {
-		return false, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	anchorHash, ok, err := tip.HashOfSeqContext(ctx, uint32(anchor64))
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, ctxErr
-	}
-	if canonicalProofUnavailable(err) {
-		return false, nil
-	}
-	if err != nil || !ok {
-		return false, err
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	anchor, err := s.loadPersistedLedgerByHash(ctx, anchorHash)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, ctxErr
-	}
-	if errors.Is(err, svcerr.ErrLedgerNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	canonical, ok, err = anchor.HashOfSeqContext(ctx, seq)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, ctxErr
-	}
-	if canonicalProofUnavailable(err) {
-		return false, nil
-	}
-	return ok && canonical == hash, err
 }
 
 func canonicalProofUnavailable(err error) bool {
@@ -2153,48 +2257,16 @@ func (s *Service) MaxPersistedLedgerSeq(ctx context.Context) uint32 {
 	return uint32(*seq)
 }
 
-// AvailableLedgerRange returns the complete contiguous range ending at the
-// published ledger, or ok=false before any ledger has been published.
+// AvailableLedgerRange returns the published ledger and its contiguous live predecessors.
 func (s *Service) AvailableLedgerRange() (min, max uint32, ok bool) {
 	s.mu.RLock()
-	max = s.publishedLedgerSeq
-	ok = s.havePublished && max != 0
+	published, havePublished := s.publishedLedgerSeq, s.havePublished
 	s.mu.RUnlock()
-	if !ok {
+	if !havePublished {
 		return 0, 0, false
 	}
-
-	min = max
-	s.completeMu.RLock()
-	if s.completedLedgers != nil {
-		if current, found := s.completedLedgers.rangeContaining(max); found && current.start > 0 {
-			min = current.start
-		}
-	}
-	s.completeMu.RUnlock()
-	return min, max, true
-}
-
-// validatedLedgerRange returns the complete range currently safe for indexed
-// transaction lookup. Pending persistence is excluded from the full range
-// used by ledger availability and cleanup.
-func (s *Service) validatedLedgerRange() (min, max uint32, ok bool) {
-	min, max, ok = s.AvailableLedgerRange()
-	if !ok {
-		return 0, 0, false
-	}
-
-	var pending []uint32
-	s.completeMu.RLock()
-	if len(s.completeLedgerTokens) != 0 {
-		pending = make([]uint32, 0, len(s.completeLedgerTokens))
-		for seq := range s.completeLedgerTokens {
-			pending = append(pending, seq)
-		}
-	}
-	s.completeMu.RUnlock()
-	min, max = trimPendingValidatedRange(min, max, pending)
-	return min, max, true
+	live, _, _ := s.ledgerCoverage()
+	return live.publishedRange(published)
 }
 
 func (s *Service) contiguousValidatedRangeLocked() (first, last uint32, ok bool) {
@@ -2414,12 +2486,12 @@ func (s *Service) GetServerInfo() query.ServerInfo {
 	if minimumOnlineFunc != nil {
 		s.AdvanceMinimumOnlineFloor(minimumOnlineFunc())
 	}
-	info.CompleteLedgers = s.completeLedgersString()
+	live, indexed, pending := s.ledgerCoverage()
+	info.CompleteLedgers = live.String()
 	info.PersistFailures, info.LastFailedPersist = s.ValidatedPersistFailures()
-	if min, max, ok := s.validatedLedgerRange(); ok {
+	if min, max, ok := indexed.publishedRange(info.PublishedLedgerSeq); info.HavePublished && ok {
 		info.HaveValidatedRange = true
-		info.ValidatedRangeMin = min
-		info.ValidatedRangeMax = max
+		info.ValidatedRangeMin, info.ValidatedRangeMax = trimPendingValidatedRange(min, max, pending)
 	}
 
 	return info

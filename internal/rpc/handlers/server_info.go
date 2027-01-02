@@ -305,25 +305,29 @@ func buildServerWarnings(services *types.ServiceGraph, isAdmin bool) []types.War
 		})
 	}
 
-	if isAdmin && !blocked {
-		if p, ok := services.Ledger().(interface {
-			Table() *amendment.Table
-		}); ok {
-			if tbl := p.Table(); tbl != nil {
-				if exp, has := tbl.FirstUnsupportedExpected(); has {
-					warnings = append(warnings, types.WarningObject{
-						ID:      types.WarningUnsupportedAmendmentsMajority,
-						Message: "One or more unsupported amendments have reached majority. Upgrade to the latest version before they are activated to avoid being amendment blocked.",
-						Details: map[string]any{
-							"expected_date":     exp,
-							"expected_date_UTC": protocol.FormatCloseTimeHuman(protocol.FromRippleTime(exp)),
-						},
-					})
-				}
-			}
+	source, ok := services.Ledger().(interface{ Table() *amendment.Table })
+	if !isAdmin || blocked || !ok {
+		return warnings
+	}
+	table := source.Table()
+	if table == nil {
+		return warnings
+	}
+	expected, warned := table.UnsupportedMajorityWarning()
+	if !warned {
+		return warnings
+	}
+	warning := types.WarningObject{
+		ID:      types.WarningUnsupportedAmendmentsMajority,
+		Message: "One or more unsupported amendments have reached majority. Upgrade to the latest version before they are activated to avoid being amendment blocked.",
+	}
+	if expected != nil {
+		warning.Details = map[string]any{
+			"expected_date":     *expected,
+			"expected_date_UTC": protocol.FormatCloseTimeHuman(protocol.FromRippleTime(*expected)),
 		}
 	}
-	return warnings
+	return append(warnings, warning)
 }
 
 // buildServerInfo constructs the info/state object.
@@ -684,36 +688,15 @@ func getPeerCount(ctx *types.RpcContext) int {
 // to 1 before the consensus subsystem is wired.
 func resolveValidationQuorum(services *types.ServiceGraph) uint32 {
 	if services != nil && services.ValidationQuorum() != nil {
-		if q := services.ValidationQuorum()(); q > 0 {
-			return validationQuorumForRPC(q)
-		}
+		return validationQuorumForRPC(services.ValidationQuorum()())
 	}
 	return 1
 }
 
-// resolveValidatorPubKey returns the base58 NodePublic encoding of the
-// configured validator's MASTER public key, or "none" when the node is
-// not a validator. ValidatorPublicKey carries the 33-byte signing key;
-// the master is resolved through the manifest cache exactly as
-// validator_info does (rippled localPublicKey() = getMasterKey(signingKey);
-// in seed-only mode master == signing). Matches rippled NetworkOPs.cpp:2781-2790.
-//
-// rippled gates the emit on two independently-nullable identities
-// (localPublicKey() && getValidationPublicKey(), NetworkOPs.cpp:2781). goXRPL
-// models the validator identity as a single object, so a populated 33-byte
-// ValidatorPublicKey (set iff Adaptor.GetValidatorSigningKey succeeds, i.e.
-// identity != nil) is the faithful single-term equivalent for every state the
-// node can reach; the two-term form only matters if a separable
-// manifest-revocation path is added later.
 func resolveValidatorPubKey(services *types.ServiceGraph) string {
-	if services == nil || len(services.ValidatorPublicKey()) != 33 {
+	master, ok := services.ValidatorMasterKey()
+	if !ok {
 		return "none"
-	}
-	var signing [33]byte
-	copy(signing[:], services.ValidatorPublicKey())
-	master := signing
-	if services.Manifests() != nil {
-		master = services.Manifests().GetMasterKey(signing)
 	}
 	enc, err := addresscodec.EncodeNodePublicKey(master[:])
 	if err != nil {

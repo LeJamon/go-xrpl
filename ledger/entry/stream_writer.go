@@ -192,6 +192,29 @@ func appendVector256(dst []byte, hashes []string) ([]byte, error) {
 	return dst, nil
 }
 
+func appendVector256Value(dst []byte, hashes Vector256Value) []byte {
+	dst = appendVariableLength(dst, len(hashes)*len(zeroHash))
+	for i := range hashes {
+		dst = append(dst, hashes[i][:]...)
+	}
+	return dst
+}
+
+func appendDirectoryIndexes(dst []byte, directory *DirectoryNode, indexes *Vector256Value) ([]byte, error) {
+	if indexes != nil {
+		return appendVector256Value(dst, *indexes), nil
+	}
+	return appendVector256(dst, directory.Indexes)
+}
+
+func directoryIndexesEncodedLen(directory *DirectoryNode, indexes *Vector256Value) int {
+	if indexes != nil {
+		n := len(*indexes) * len(zeroHash)
+		return variableLengthSize(n) + n
+	}
+	return vector256EncodedLen(directory.Indexes)
+}
+
 func appendSTArray(dst []byte, elements []any) ([]byte, error) {
 	return appendCodecValue(dst, "STArray", elements)
 }

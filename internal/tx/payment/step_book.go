@@ -169,8 +169,7 @@ type bookCache struct {
 // running total to a 16-significant-digit mantissa, the order in which the
 // per-offer amounts are added changes the final 1-ULP rounding: summing
 // smallest-first (rippled) can land on a different last digit than summing in
-// consumption order. Recomputing the total as the ascending sum on every take
-// reproduces rippled's result exactly.
+// consumption order.
 type amountMultiset struct {
 	elems []EitherAmount
 }
@@ -178,13 +177,18 @@ type amountMultiset struct {
 // insert adds an amount to the multiset, keeping the slice sorted ascending so a
 // later sum() folds smallest-first. Duplicates are retained (multiset).
 func (m *amountMultiset) insert(a EitherAmount) {
+	i := m.insertionIndex(a)
+	m.elems = append(m.elems, EitherAmount{})
+	copy(m.elems[i+1:], m.elems[i:])
+	m.elems[i] = a
+}
+
+func (m *amountMultiset) insertionIndex(a EitherAmount) int {
 	i := 0
 	for i < len(m.elems) && m.elems[i].Compare(a) < 0 {
 		i++
 	}
-	m.elems = append(m.elems, EitherAmount{})
-	copy(m.elems[i+1:], m.elems[i:])
-	m.elems[i] = a
+	return i
 }
 
 // erase removes one element equal to a, mirroring rippled's
@@ -218,6 +222,29 @@ func (m *amountMultiset) sum(
 
 func (m amountMultiset) clone() amountMultiset {
 	return amountMultiset{elems: slices.Clone(m.elems)}
+}
+
+// stage leaves the committed elements intact until the offer is consumed.
+// An insertion before identical amounts has the same fold order as an
+// append. Any other change to the prefix requires rounding the full sum again.
+func (m amountMultiset) stage(a, total EitherAmount, ctx state.NumberContext) (amountMultiset, EitherAmount) {
+	if len(m.elems) == 0 {
+		m.elems = append(m.elems, a)
+		return m, a
+	}
+	i := m.insertionIndex(a)
+	for _, e := range m.elems[i:] {
+		if e != a {
+			elems := make([]EitherAmount, len(m.elems)+1)
+			copy(elems, m.elems[:i])
+			elems[i] = a
+			copy(elems[i+1:], m.elems[i:])
+			m.elems = elems
+			return m, m.sum(EitherAmount{}, ctx)
+		}
+	}
+	m.elems = append(m.elems, a)
+	return m, total.AddWithNumberContext(a, ctx)
 }
 
 func catchesMPTOverflow(sb *PaymentSandbox, book Book) bool {
@@ -361,11 +388,6 @@ func (s *BookStep) tryConsumeOffer(
 // quality-limit checks, transfer-rate adjustment and the funding cap), then
 // hands the resulting amounts to the direction-specific callback.
 //
-// remainingZero reports whether the direction's remaining amount is exhausted
-// (it stops the iteration); callback decides full vs partial take, consumes the
-// offer and updates the direction's accumulators. callback returns false to stop
-// iteration (e.g. quality level changed via the threshold check).
-//
 // Reference: rippled BookStep.cpp forEachOffer lines 717-873 (the C++ version
 // takes a single per-direction Callback; revImp/fwdImp supply it).
 func (s *BookStep) forEachOffer(
@@ -373,7 +395,6 @@ func (s *BookStep) forEachOffer(
 	afView *PaymentSandbox,
 	ofrsToRm map[[32]byte]bool,
 	trIn, trOut uint32,
-	remainingZero func() bool,
 	callback func(offerExec) bool,
 ) {
 	visited := make(map[[32]byte]bool)
@@ -671,7 +692,7 @@ func (s *BookStep) forEachOffer(
 	// rippled's do-while: `do { if(!execOffer(tip)) break; } while(step())`. The
 	// loop is NOT bounded by remaining-amount at the top; instead each step()
 	// (getNextOfferSkipVisited) grooms the unfunded/became/tiny run it advances
-	// over, and the callback returns false once the demand is met (remainingZero
+	// over, and the callback returns false once the demand is met (checked
 	// at entry) or a partial fill leaves a still-funded tip. So after the take
 	// that meets demand, the loop runs one more getNextOfferSkipVisited — which
 	// grooms the trailing run in the SAME (committed) pass — before the next
@@ -707,27 +728,6 @@ func (s *BookStep) forEachOffer(
 			if !tryAMM(&lobQ) {
 				break
 			}
-			// If the AMM (sized up to the LOB quality) already satisfied the
-			// remaining output, stop before crossing the CLOB tip — rippled's
-			// forEachOffer ends at remainingOut==0 and never reaches the next offer,
-			// so the tip must not be touched by a zero cross.
-			//
-			// The self-crossed run behind a demand-satisfying AMM is NOT drained
-			// here: when the AMM offer's quality differs from the LOB tip (the
-			// changeSpotPriceQuality case), rippled's do-while breaks on the
-			// same-quality gate (ofrQ != offer.quality()) BEFORE limitSelfCrossQuality
-			// runs, so rippled leaves the self-cross too — removing it only on a later
-			// flow iteration whose AMM offer is suppressed (spot-price gate) and whose
-			// quality then matches. goXRPL's main loop reproduces that gate and removes
-			// the self-cross on that later iteration as well (verified against rippled
-			// testDirectToDirectPath, AMM B=320.02 with cam's offer1 removed). Draining
-			// the self-cross here unconditionally would instead break the gate and let
-			// the next iteration re-consume the AMM unbounded by any LOB tip, draining
-			// the pool past the taker's limit (B=309) — a divergence, not a fix.
-			// Reference: rippled BookStep.cpp forEachOffer do-while 855-863.
-			if remainingZero() {
-				break
-			}
 		}
 
 		offerOwner, _ := state.DecodeAccountID(offer.Account)
@@ -736,6 +736,7 @@ func (s *BookStep) forEachOffer(
 		ofrIn := s.offerTakerPays(offer)
 		ofrOut := s.offerTakerGets(offer)
 		offerQ := s.offerQuality(offer)
+		removalsBeforeOffer := s.removalsSeen
 		if !execOffer(ofrIn, ofrOut, offerQ, ofrTrIn, ofrTrOut, false,
 			nil, offer, offerKey) {
 			break
@@ -749,15 +750,14 @@ func (s *BookStep) forEachOffer(
 		// offer-key order can differ from book order, changing adjacent deleted
 		// owner pages' link metadata (testnet ledger 21481628). This write stays
 		// in sb, so a reverse/forward reset discards it with the attempted pass.
-		if ofrsToRm[offerKey] {
+		if s.removalsSeen != removalsBeforeOffer {
 			if err := DeleteOfferAtomically(sb, offerKey); err != nil {
 				throwOfferCleanupFailure(err)
 			}
 		}
 
 		// Per-advance became-unfunded deletion. rippled's forEachOffer do-while
-		// runs offers.step() after execOffer returns true (the requested amount is
-		// not yet satisfied and the walk continues); that step()'s BookTip::step
+		// runs offers.step() after execOffer returns true. BookTip::step
 		// first deletes the just-consumed tip from the view (offerDelete of
 		// m_entry) before advancing to the next offer (BookTip.cpp:35-42). goXRPL's
 		// consumeOffer only erases a tip whose remainder reached zero, so a
@@ -766,12 +766,7 @@ func (s *BookStep) forEachOffer(
 		// zero owner funds (a became-unfunded tip). Delete it here, as the walk
 		// advances past it, so a later tip or the AMM satisfying the demand does
 		// not leave it stale in the book (its better quality would otherwise be
-		// re-read on the next pass/iteration). The trailing-drain block below only
-		// fires when the LAST crossed tip is the fully-consumed one
-		// (lastTipFullyConsumed && remainingZero), so it misses an earlier
-		// funded-cap tip when the demand is met by a subsequent offer or the AMM. A
-		// tip that exactly meets demand breaks above (execOffer returned false) and
-		// is not reached here, matching rippled's do-while break-without-step.
+		// re-read on the next pass/iteration).
 		// removeConsumedTipIfUnfunded only deletes when the owner is now drained
 		// (funded amount zero) and writes straight into sb, so a limiting-step
 		// reset rolls it back with the rest of an over-extended pass (issue #1029)
@@ -783,22 +778,18 @@ func (s *BookStep) forEachOffer(
 		}
 	}
 
-	// The bounded walk yielded no crossable tip. Either the book is empty, or its
-	// only funded offers sit beyond the taker's quality limit and the walk stopped
-	// before crossing any. rippled still seeds the AMM with the raw book tip's
-	// quality in the latter case (offers.step() is unbounded by the limit; only
-	// the cross is gated), which lets a low-quality LOB tip block an AMM that
-	// would otherwise produce its maximum offer. Probe the raw funded tip and seed
-	// the AMM with it; fall back to nil only when the book truly has no crossable
-	// offer.
 	if firstCLOB {
-		quality := cursor.rawTip
-		var err error
-		if !s.ranked || s.removalsSeen == initialRemovals {
-			quality, err = s.firstCrossableTipQuality(sb, ofrsToRm, visited)
-		}
-		if err != nil {
-			throwConsumeFailure(err)
+		var quality *Quality
+		if s.ranked && s.removalsSeen != initialRemovals {
+			quality = cursor.rawTip
+		} else if !cursor.done {
+			// A tip rejected by the taker's quality limit still prices the AMM.
+			// Offers beyond the step budget must never enter that comparison.
+			var err error
+			quality, err = s.firstCrossableTipQuality(sb, nil, visited)
+			if err != nil {
+				throwConsumeFailure(err)
+			}
 		}
 		tryAMM(quality)
 	}
@@ -888,9 +879,7 @@ func (s *BookStep) Rev(
 
 	// savedIns/savedOuts accumulate the per-offer step amounts and are summed
 	// smallest-first, matching rippled's flat_multiset<TIn>/<TOut> + sum() in
-	// revImp (BookStep.cpp:1026-1072). Re-summing in ascending order on each take
-	// reproduces rippled's 16-digit intermediate rounding, which differs from a
-	// running consumption-order accumulation.
+	// revImp (BookStep.cpp:1026-1072).
 	var savedIns, savedOuts amountMultiset
 
 	// revImp callback: decide full vs partial take, consume, and update accumulators.
@@ -904,12 +893,8 @@ func (s *BookStep) Rev(
 		if e.stpOut.Compare(remainingOut) <= 0 {
 			// Full take
 			// Stage both accumulation sets until the offer is consumed.
-			savedInsAdj := savedIns.clone()
-			savedOutsAdj := savedOuts.clone()
-			savedInsAdj.insert(e.stpIn)
-			savedOutsAdj.insert(e.stpOut)
-			totalInAdj := savedInsAdj.sum(s.zeroIn(), sb.NumberContext())
-			totalOutAdj := savedOutsAdj.sum(s.zeroOut(), sb.NumberContext())
+			savedInsAdj, totalInAdj := savedIns.stage(e.stpIn, totalIn, sb.NumberContext())
+			savedOutsAdj, totalOutAdj := savedOuts.stage(e.stpOut, totalOut, sb.NumberContext())
 			remainingOutAdj := out.SubWithNumberContext(totalOutAdj, sb.NumberContext())
 
 			s.tryConsumeOffer(sb, e, e.stpIn, e.ofrIn, e.stpOut, e.ownerGives)
@@ -937,15 +922,11 @@ func (s *BookStep) Rev(
 
 			// rippled inserts stpAdjAmt.in into savedIns and sets result.in =
 			// sum(savedIns); result.out = out (BookStep.cpp:1069-1072).
-			savedInsAdj := savedIns.clone()
-			savedOutsAdj := savedOuts.clone()
-			savedInsAdj.insert(stpAdjIn)
-			totalInAdj := savedInsAdj.sum(s.zeroIn(), sb.NumberContext())
+			savedInsAdj, totalInAdj := savedIns.stage(stpAdjIn, totalIn, sb.NumberContext())
 			totalOutAdj := out
 
 			s.tryConsumeOffer(sb, e, stpAdjIn, ofrAdjIn, stpAdjOut, ownerGivesAdj)
 			savedIns = savedInsAdj
-			savedOuts = savedOutsAdj
 			totalIn = totalInAdj
 			totalOut = totalOutAdj
 			remainingOut = s.zeroOut()
@@ -963,8 +944,7 @@ func (s *BookStep) Rev(
 		return s.lastTipFullyConsumed
 	}
 
-	s.forEachOffer(sb, afView, ofrsToRm, trIn, trOut,
-		func() bool { return !remainingOut.IsPositive() }, revCallback)
+	s.forEachOffer(sb, afView, ofrsToRm, trIn, trOut, revCallback)
 
 	s.markInactiveIfOffersExhausted()
 
@@ -1197,8 +1177,7 @@ func (s *BookStep) Fwd(
 		return s.lastTipFullyConsumed
 	}
 
-	s.forEachOffer(sb, afView, ofrsToRm, trIn, trOut,
-		func() bool { return !remainingIn.IsPositive() }, fwdCallback)
+	s.forEachOffer(sb, afView, ofrsToRm, trIn, trOut, fwdCallback)
 
 	s.markInactiveIfOffersExhausted()
 

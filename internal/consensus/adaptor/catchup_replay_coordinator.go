@@ -53,6 +53,7 @@ type catchupReplayCoordinator struct {
 	forgetValidatorPeer func(uint64)
 	headerDiscovery     *headerDiscovery
 	historyBackfill     *historyBackfill
+	publicationRunning  atomic.Bool
 	lastHandoffSeq      uint32
 	fetchPacks          *fetchPackCache
 	objectRequests      peerObjectRequests
@@ -364,6 +365,9 @@ type catchupLedgers interface {
 	GetLedgerBySequence(seq uint32) (*ledger.Ledger, error)
 	HasCompleteLedger(seq uint32) bool
 	HasCompleteLedgerHash(seq uint32, hash [32]byte) bool
+	HasSavedHistoryOnly(seq uint32, hash [32]byte) bool
+	HasLedgerPublicationGap() bool
+	RetryLedgerPublication(ctx context.Context) (uint32, [32]byte)
 	CompleteLedgerBelow(seq uint32) (uint32, bool)
 	NewestMissingLedger(below uint32) (uint32, bool)
 	CleanerReacquireTarget(ctx context.Context, seq uint32) ([32]byte, uint32, bool, error)
@@ -397,6 +401,7 @@ type catchupLedgers interface {
 
 // catchupDeps are the coordinator's collaborators, fixed at construction.
 type catchupDeps struct {
+	ledgers             catchupLedgers
 	peerSessions        peerSessionView
 	floor               MinimumOnlineFloor
 	forgetValidatorPeer func(uint64)
@@ -422,6 +427,7 @@ func newCatchupReplayCoordinator(engine consensus.RouterEngine, adaptor *Adaptor
 		acquisitionRuntime: acquisitionRuntime{
 			adaptor:          adaptor,
 			acquisition:      network.acquisition,
+			ledgers:          deps.ledgers,
 			logger:           logger,
 			onPeerDisconnect: deps.onPeerDisconnect,
 			view:             newNetworkView(),
@@ -485,9 +491,6 @@ func newCatchupReplayCoordinator(engine consensus.RouterEngine, adaptor *Adaptor
 	if c.admission.budget != nil {
 		c.registry.deltas.SetMemoryBudget(c.admission.budget)
 	}
-	if adaptor != nil {
-		c.ledgers = adaptor.ledgerService
-	}
 	return c
 }
 
@@ -520,6 +523,7 @@ func (c *catchupReplayCoordinator) maintenanceTick() {
 	// gossip event. No-ops while an acquisition is in flight or the target is
 	// reached; startLedgerAcquisition dedups the in-flight hash.
 	c.armConsensusCatchup()
+	c.retryLedgerPublication()
 
 	// History backfill of the newest missing ledger (rippled fetchForHistory
 	// from doAdvance), off the consensus catch-up slot.
@@ -528,6 +532,22 @@ func (c *catchupReplayCoordinator) maintenanceTick() {
 	// Expire stale fetch-pack nodes so the cache doesn't retain a stalled
 	// acquisition's nodes past their usefulness.
 	c.fetchPacks.sweep(time.Now())
+}
+
+func (c *catchupReplayCoordinator) retryLedgerPublication() {
+	svc := c.ledgers
+	if svc == nil || !svc.HasLedgerPublicationGap() || !c.publicationRunning.CompareAndSwap(false, true) {
+		return
+	}
+	if !c.runLifecycleTask(func(ctx context.Context) {
+		defer c.publicationRunning.Store(false)
+		seq, hash := svc.RetryLedgerPublication(ctx)
+		if seq != 0 && ctx.Err() == nil {
+			c.admission.startGenericAcquisition(hash, seq)
+		}
+	}) {
+		c.publicationRunning.Store(false)
+	}
 }
 
 func (c *catchupReplayCoordinator) retryInboundLedgerAcquisitions(now time.Time) {

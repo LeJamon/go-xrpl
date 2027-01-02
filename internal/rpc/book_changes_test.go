@@ -162,6 +162,9 @@ func (m *mockLedgerServiceBC) GetLedgerByHash(hash [32]byte) (types.LedgerReader
 func (m *mockLedgerServiceBC) addLedger(lr *mockLedgerReaderBC) {
 	m.ledgers[lr.seq] = lr
 	m.ledgersByHash[lr.hash] = lr
+	if lr.seq == m.closedLedgerIndex {
+		m.serverInfo.ClosedLedgerHash = lr.hash
+	}
 }
 
 // newTestServicesBC builds a *types.ServiceContainer wrapping the mock.

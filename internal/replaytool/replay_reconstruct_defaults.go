@@ -217,7 +217,7 @@ var requiredDefaults = map[string][]createdField{
 }
 
 // explicitlyCreatedDefaults lists optional fields that the sole creation path
-// always writes, including when their value is zero. CreatedNode.NewFields drops
+// always writes, including when their value is zero. CreatedNode.NewFields() drops
 // those zero values, but the canonical SLE retains the explicitly present field.
 var explicitlyCreatedDefaults = map[string][]createdField{
 	"RippleState": {

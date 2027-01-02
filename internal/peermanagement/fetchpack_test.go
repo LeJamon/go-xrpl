@@ -20,13 +20,13 @@ type fakeFetchPackProvider struct {
 	calls   int
 }
 
-func (f *fakeFetchPackProvider) GetReplayDelta(_ []byte) ([]byte, [][]byte, error) {
+func (f *fakeFetchPackProvider) GetReplayDeltaContext(_ context.Context, _ []byte) ([]byte, [][]byte, error) {
 	return nil, nil, nil
 }
-func (f *fakeFetchPackProvider) GetProofPath(_ []byte, _ []byte, _ message.LedgerMapType) ([]byte, [][]byte, error) {
+func (f *fakeFetchPackProvider) GetProofPathContext(_ context.Context, _ []byte, _ []byte, _ message.LedgerMapType) ([]byte, [][]byte, error) {
 	return nil, nil, nil
 }
-func (f *fakeFetchPackProvider) MakeFetchPack(have [32]byte, _ int) ([]message.IndexedObject, error) {
+func (f *fakeFetchPackProvider) MakeFetchPackContext(_ context.Context, have [32]byte, _ int) ([]message.IndexedObject, error) {
 	f.calls++
 	f.gotHave = have
 	return f.objects, f.err

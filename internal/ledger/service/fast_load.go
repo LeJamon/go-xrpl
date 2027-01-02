@@ -14,6 +14,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/storage/kvstore"
 	"github.com/LeJamon/go-xrpl/storage/nodestore"
@@ -176,34 +177,24 @@ func (s *Service) verifyFastLoadStrictState(
 }
 
 func (s *Service) loadStoredLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
+	return s.loadStoredLedger(ctx, hash, nil)
+}
+
+func (s *Service) loadStoredLedger(ctx context.Context, hash [32]byte, resident *shamap.ResidentNode) (*ledger.Ledger, error) {
 	if s.nodeStore == nil || s.shamapFamily == nil {
 		return nil, nil
 	}
-	stored, err := s.nodeStore.database().Fetch(ctx, nodestore.Hash256(hash))
-	if err != nil {
+	h, err := s.loadStoredLedgerHeaderByHash(ctx, hash)
+	if err != nil || h == nil {
 		return nil, err
 	}
-	if stored == nil {
-		return nil, nil
-	}
-	if stored.Type != nodestore.NodeLedger {
-		return nil, fmt.Errorf("%w: stored object has type %d, not a ledger header", errStoredLedgerUnavailable, stored.Type)
-	}
-	h, err := header.DeserializeHeader(stored.Data, true)
-	if err != nil {
-		return nil, fmt.Errorf("%w: deserialize ledger header: %v", errStoredLedgerUnavailable, err)
-	}
-	if err := h.ValidateCloseTimeResolution(); err != nil {
-		return nil, fmt.Errorf("%w: %w", errStoredLedgerUnavailable, err)
-	}
-	if h.Hash != hash || header.CalculateHash(*h) != hash {
-		return nil, fmt.Errorf("%w: stored ledger header does not match requested hash", errStoredLedgerUnavailable)
-	}
-	if stored.LedgerSeq != 0 && stored.LedgerSeq < h.LedgerIndex {
-		return nil, fmt.Errorf("%w: stored ledger sequence %d precedes header %d", errStoredLedgerUnavailable, stored.LedgerSeq, h.LedgerIndex)
-	}
 
-	stateMap, err := shamap.NewFromRootHashContext(ctx, shamap.TypeState, h.AccountHash, s.shamapFamily)
+	var stateMap *shamap.SHAMap
+	if resident != nil {
+		stateMap, err = resident.ReopenState(ctx, h.AccountHash, s.shamapFamily, keylet.Amendments().Key)
+	} else {
+		stateMap, err = shamap.NewFromRootHashContext(ctx, shamap.TypeState, h.AccountHash, s.shamapFamily)
+	}
 	if err != nil {
 		if isUnavailableSHAMapNode(err) {
 			return nil, fmt.Errorf("%w: state root: %w", errStoredLedgerUnavailable, err)
@@ -251,6 +242,42 @@ func (s *Service) loadStoredLedgerByHash(ctx context.Context, hash [32]byte) (*l
 		return nil, fmt.Errorf("%w: ledger state: %w", errStoredLedgerUnavailable, err)
 	}
 	return loaded, err
+}
+
+func (s *Service) loadStoredLedgerHeaderByHash(ctx context.Context, hash [32]byte) (*header.LedgerHeader, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.nodeStore == nil {
+		return nil, nil
+	}
+	stored, err := s.nodeStore.database().Fetch(ctx, nodestore.Hash256(hash))
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	if stored == nil {
+		return nil, nil
+	}
+	if stored.Type != nodestore.NodeLedger {
+		return nil, fmt.Errorf("%w: stored object has type %d, not a ledger header", errStoredLedgerUnavailable, stored.Type)
+	}
+	h, err := header.DeserializeHeader(stored.Data, true)
+	if err != nil {
+		return nil, fmt.Errorf("%w: deserialize ledger header: %v", errStoredLedgerUnavailable, err)
+	}
+	if err := h.ValidateCloseTimeResolution(); err != nil {
+		return nil, fmt.Errorf("%w: %w", errStoredLedgerUnavailable, err)
+	}
+	if h.Hash != hash || header.CalculateHash(*h) != hash {
+		return nil, fmt.Errorf("%w: stored ledger header does not match requested hash", errStoredLedgerUnavailable)
+	}
+	if stored.LedgerSeq != 0 && stored.LedgerSeq < h.LedgerIndex {
+		return nil, fmt.Errorf("%w: stored ledger sequence %d precedes header %d", errStoredLedgerUnavailable, stored.LedgerSeq, h.LedgerIndex)
+	}
+	return h, nil
 }
 
 func storedHeaderMatchesInfo(h header.LedgerHeader, info *relationaldb.LedgerInfo) bool {
@@ -439,8 +466,9 @@ func (p *storedSHAMapProofs) publish() {
 }
 
 type storedSHAMapNode struct {
-	hash  [32]byte
-	depth int
+	hash     [32]byte
+	depth    int
+	resident *shamap.ResidentNode
 }
 
 type storedSHAMapTask struct {
@@ -466,6 +494,7 @@ const (
 )
 
 type storedSHAMapWalkControl struct {
+	resident        *shamap.ResidentNode
 	progress        *storedSHAMapVerificationProgress
 	progressTicks   <-chan time.Time
 	checkpoint      func(context.Context, time.Duration) error
@@ -625,34 +654,19 @@ func (s *Service) walkStoredSHAMapConcurrentWithFetch(
 		}
 	}
 
-	rootNode, _, err := s.loadStoredSHAMapNodeWithFetch(
-		walkCtx,
-		storedSHAMapNode{hash: root},
-		mapType,
-		controlledFetch,
-	)
+	pendingRoot := storedSHAMapNode{hash: root, resident: control.resident}
+	rootNode, _, err := s.loadStoredSHAMapNodeWithFetch(walkCtx, pendingRoot, mapType, controlledFetch)
 	if err != nil {
 		if cause := context.Cause(walkCtx); cause != nil {
 			return cause
 		}
 		return err
 	}
-	onNode(storedSHAMapNode{hash: root})
-	inner, ok := rootNode.(shamap.InnerNodeReader)
-	if !ok {
-		return fmt.Errorf("root node %x is not an inner node", root[:8])
-	}
-
-	branches := make([][32]byte, 0, shamap.BranchFactor)
-	for branch := range shamap.BranchFactor {
-		if inner.IsEmptyBranch(branch) {
-			continue
-		}
-		child, childErr := inner.ChildHash(branch)
-		if childErr != nil {
-			return childErr
-		}
-		branches = append(branches, child)
+	onNode(pendingRoot)
+	var rootChildren [shamap.BranchFactor]storedSHAMapNode
+	branches, err := appendStoredSHAMapChildren(rootChildren[:0], pendingRoot, rootNode)
+	if err != nil {
+		return err
 	}
 	control.progress.branchesTotal = uint32(len(branches))
 	control.progress.configureWorkers(workers, 0, len(branches))
@@ -836,7 +850,7 @@ func (s *Service) storedSHAMapVerificationBatchFetch() storedSHAMapBatchFetch {
 
 func (s *Service) buildStoredSHAMapFrontier(
 	ctx context.Context,
-	branches [][32]byte,
+	branches []storedSHAMapNode,
 	target int,
 	mapType shamap.Type,
 	fetch storedSHAMapFetch,
@@ -850,10 +864,10 @@ func (s *Service) buildStoredSHAMapFrontier(
 		target+len(branches)*(shamap.BranchFactor-1),
 	)
 	outstanding := make([]uint32, len(branches))
-	for branch, hash := range branches {
+	for branch, node := range branches {
 		outstanding[branch] = 1
 		frontier = append(frontier, storedSHAMapTask{
-			node:   storedSHAMapNode{hash: hash, depth: 1},
+			node:   node,
 			branch: branch,
 		})
 	}
@@ -930,27 +944,38 @@ func (s *Service) walkStoredSHAMapNodesWithFetch(
 	fetch storedSHAMapFetch,
 	visit func(storedSHAMapNode, *nodestore.Node) error,
 ) error {
+	_, err := s.resumeStoredSHAMapWalk(ctx, stack, mapType, fetch, visit)
+	return err
+}
+
+// A failed fetch leaves its node at the top of the returned stack for retry.
+func (s *Service) resumeStoredSHAMapWalk(
+	ctx context.Context,
+	stack []storedSHAMapNode,
+	mapType shamap.Type,
+	fetch storedSHAMapFetch,
+	visit func(storedSHAMapNode, *nodestore.Node) error,
+) ([]storedSHAMapNode, error) {
 	for len(stack) > 0 {
 		if err := ctx.Err(); err != nil {
-			return err
+			return stack, err
 		}
 		pending := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
 		node, stored, err := s.loadStoredSHAMapNodeWithFetch(ctx, pending, mapType, fetch)
 		if err != nil {
-			return err
+			return stack, err
 		}
-		stack, err = appendStoredSHAMapChildren(stack, pending, node)
+		stack, err = appendStoredSHAMapChildren(stack[:len(stack)-1], pending, node)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if visit != nil {
 			if err := visit(pending, stored); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
-	return nil
+	return stack, nil
 }
 
 func (s *Service) walkStoredSHAMapNodesWithBatchFetch(
@@ -1037,8 +1062,9 @@ func appendStoredSHAMapChildren(
 			return nil, err
 		}
 		children = append(children, storedSHAMapNode{
-			hash:  child,
-			depth: pending.depth + 1,
+			hash:     child,
+			depth:    pending.depth + 1,
+			resident: pending.resident.Child(branch),
 		})
 	}
 	return children, nil
@@ -1079,7 +1105,10 @@ func validateStoredSHAMapNode(
 	}
 	node, err := shamap.DeserializeFromPrefix(stored.Data)
 	if err != nil {
-		return nil, err
+		node = pending.resident.MatchLeaf(stored.Data)
+		if node == nil {
+			return nil, err
+		}
 	}
 	if node.Hash() != pending.hash {
 		return nil, fmt.Errorf("node %x has invalid content hash", pending.hash[:8])

@@ -43,6 +43,7 @@ type routerLedgers interface {
 	GetLedgerBySequenceContext(ctx context.Context, seq uint32) (*ledger.Ledger, error)
 	GetValidatedLedgerIndex() uint32
 	GetValidatedLedgerAge() time.Duration
+	NeedsInitialSync() bool
 	PrewarmSignaturesContext(ctx context.Context, blobs [][]byte)
 	SetReplayHooks(hooks service.ReplayHooks)
 }
@@ -175,8 +176,11 @@ type Router struct {
 	// reduce-relay slot only feeds on DUPLICATE arrivals. Counting first-seen
 	// messages would accelerate selection and produce earlier squelches for
 	// the same traffic pattern.
-	messageSeen        *messageSuppression
-	txSeen             *transactionSuppression
+	messageSeen *messageSuppression
+	// ownValidations keeps local validation hashes independent from peer
+	// traffic, so a burst of peer messages cannot evict a current own hash.
+	ownValidations *messageSuppression
+	TransactionRelay
 	txIngressMemo      *transactionIngressMemo
 	txIngressStats     transactionIngressStats
 	ingressDiagnostics ingressDiagnostics
@@ -198,14 +202,11 @@ type Router struct {
 	// policy. Production classifies listed/trusted keys as Uncapped and all
 	// others as Capped before applying a manifest.
 	manifestClassify       func([33]byte) manifest.ManifestRateLimitCapPolicy
+	saveListedManifests    func(wires [][]byte) error
 	manifestUntrustedLimit int
 	manifestShuffle        func([][]byte)
 	manifestWorkerCancel   context.CancelFunc
 	manifestWorkerDone     chan struct{}
-
-	// overlay is held so the router can relay accepted manifests and emit
-	// the local cache to peers. Nil in tests without manifest support.
-	overlay routerOverlay
 
 	// validatorList is the publisher-trust subsystem. Wired by the
 	// Components bootstrap when validator_list_keys is configured. Nil
@@ -281,6 +282,8 @@ type routerNetworkConfig struct {
 }
 
 type routerDeps struct {
+	ledgers routerLedgers
+
 	consensusControlInbox <-chan *peermanagement.InboundMessage
 	serviceInbox          <-chan *peermanagement.InboundMessage
 	txInbox               <-chan *peermanagement.InboundMessage
@@ -291,6 +294,8 @@ type routerDeps struct {
 	overlay   routerOverlay
 	// manifestClassify nil treats every manifest as uncapped.
 	manifestClassify func([33]byte) manifest.ManifestRateLimitCapPolicy
+	// saveListedManifests nil leaves persistence to the clean stop.
+	saveListedManifests func(wires [][]byte) error
 	// manifestUntrustedLimit nil keeps the manifest cache's own limit.
 	manifestUntrustedLimit *int
 
@@ -357,6 +362,7 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		serve:                  network.serve,
 		serveMemory:            deps.serveMemory,
 		serveReplyBytes:        ledgerServeReplyBytes,
+		ledgers:                deps.ledgers,
 		inbox:                  inbox,
 		consensusControlInbox:  deps.consensusControlInbox,
 		serviceInbox:           deps.serviceInbox,
@@ -364,16 +370,17 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		acqInbox:               deps.acqInbox,
 		manifestInbox:          deps.manifestInbox,
 		manifests:              deps.manifests,
-		overlay:                deps.overlay,
+		TransactionRelay:       newTransactionRelay(deps.overlay, logger),
 		manifestClassify:       deps.manifestClassify,
+		saveListedManifests:    deps.saveListedManifests,
 		peerSessions:           deps.peerSessions,
 		validatorList:          deps.validatorList,
 		logger:                 logger,
 		peerDisconnectWake:     make(chan struct{}, 1),
 		peerConnectWake:        make(chan struct{}, 1),
 		messageSeen:            newMessageSuppression(messageDedupTTL, messageDedupMaxEntries),
+		ownValidations:         newMessageSuppression(messageDedupTTL, messageDedupMaxEntries),
 		manifestUntrustedLimit: manifest.DefaultMaxUntrustedCount,
-		txSeen:                 newTransactionSuppression(5*time.Minute, 1<<17),
 		txIngressMemo:          newTransactionIngressMemo(transactionIngressMemoTTL, transactionIngressMemoMaxEntries, transactionIngressMemoMaxBytes),
 		lifecycleCtx:           context.Background(),
 	}
@@ -402,7 +409,6 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		r.manifestUntrustedLimit = max(*deps.manifestUntrustedLimit, 0)
 	}
 	if adaptor != nil {
-		r.ledgers = adaptor.ledgerService
 		if _, ok := engine.(consensus.VerifiedValidationProcessor); ok {
 			r.validationWork = newValidationWorkLane(
 				adaptor.VerifyValidation,
@@ -423,6 +429,8 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 			ledgerSwitched:       r.catchupReplay.onLedgerSwitched,
 			ledgerFullyValidated: r.catchupReplay.onLedgerFullyValidated,
 			ledgerBuilt:          r.catchupReplay.onLedgerBuilt,
+			validationIssued:     r.suppressOwnValidation,
+			disputedTransaction:  r.RelayDisputedTransaction,
 		})
 	}
 	if r.ledgers != nil {

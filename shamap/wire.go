@@ -110,6 +110,17 @@ func (b *WireBudget) reserveNode(wireBytes int) bool {
 	return true
 }
 
+// A wireLeaf belongs to one bounded reply. Its item views the payload
+// portion of the reply buffer and never aliases cache storage.
+type wireLeaf struct {
+	leafNode
+	wire []byte
+}
+
+func (n *wireLeaf) SerializeForWire() ([]byte, error) {
+	return n.wire, nil
+}
+
 func wireDataSize(node mapNode) (int, error) {
 	switch n := node.(type) {
 	case *innerNode:
@@ -121,6 +132,8 @@ func wireDataSize(node mapNode) (int, error) {
 			return branches*33 + 1, nil
 		}
 		return BranchFactor*32 + 1, nil
+	case *wireLeaf:
+		return len(n.wire), nil
 	case *leafNode:
 		n.mu.RLock()
 		defer n.mu.RUnlock()

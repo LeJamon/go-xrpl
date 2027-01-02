@@ -24,13 +24,8 @@ import (
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
-// ledgerLookup is the minimal slice of the ledger service the provider
-// serves from.
-// Pulling it behind an interface keeps the provider trivially unit-testable
-// (no requirement to spin up a full service in every test) without expanding
-// the production type's surface.
 type ledgerLookup interface {
-	GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error)
+	ledgerLookupContext
 	EarliestFetch() uint32
 }
 
@@ -94,7 +89,7 @@ func (p *ledgerProvider) belowFloor(seq uint32) bool {
 	return floor != 0 && seq < floor
 }
 
-// GetReplayDelta serves an mtREPLAY_DELTA_REQ:
+// GetReplayDeltaContext serves an mtREPLAY_DELTA_REQ:
 //
 //   - Look up the ledger by hash.
 //   - Reject if it is unknown OR not yet immutable. Returning
@@ -105,10 +100,6 @@ func (p *ledgerProvider) belowFloor(seq uint32) bool {
 //     shamap.Item.Data() already copies, we double-copy via append so
 //     the contract stays correct even if Item ever switches to returning
 //     its internal slice.
-func (p *ledgerProvider) GetReplayDelta(ledgerHash []byte) ([]byte, [][]byte, error) {
-	return p.GetReplayDeltaContext(context.Background(), ledgerHash)
-}
-
 func (p *ledgerProvider) GetReplayDeltaContext(ctx context.Context, ledgerHash []byte) ([]byte, [][]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
@@ -118,7 +109,7 @@ func (p *ledgerProvider) GetReplayDeltaContext(ctx context.Context, ledgerHash [
 		// Bad-length hash never matches a real ledger; treat as unknown.
 		return nil, nil, nil
 	}
-	l, err := p.getLedgerContext(ctx, hash)
+	l, err := p.svc.GetLedgerByHashContext(ctx, hash)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, nil, ctxErr
 	}
@@ -173,7 +164,7 @@ const (
 	fetchPackMaxBytes      = int64(60 * 1024 * 1024)
 )
 
-// MakeFetchPack builds a fetch-pack for the parent of the ledger named by
+// MakeFetchPackContext builds a fetch-pack for the parent of the ledger named by
 // haveLedgerHash: the requester supplies a ledger hash it HAS, and we serve
 // its predecessor ("want"). The reply carries want's header object (hash ==
 // want's ledger hash) followed by its account-state and, when non-empty, its
@@ -182,10 +173,6 @@ const (
 // for a known but open HAVE, ErrFetchPackBusy when local state is unavailable
 // for construction, or (nil, nil) when have is unknown or its parent is
 // unavailable.
-func (p *ledgerProvider) MakeFetchPack(haveLedgerHash [32]byte, maxObjects int) ([]message.IndexedObject, error) {
-	return p.MakeFetchPackContext(context.Background(), haveLedgerHash, maxObjects)
-}
-
 func (p *ledgerProvider) MakeFetchPackContext(ctx context.Context, haveLedgerHash [32]byte, maxObjects int) ([]message.IndexedObject, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -200,7 +187,7 @@ func (p *ledgerProvider) MakeFetchPackContext(ctx context.Context, haveLedgerHas
 	if p.validatedAge != nil && p.validatedAge() > 40*time.Second {
 		return nil, peermanagement.ErrFetchPackBusy
 	}
-	have, err := p.getLedgerContext(ctx, haveLedgerHash)
+	have, err := p.svc.GetLedgerByHashContext(ctx, haveLedgerHash)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -222,7 +209,7 @@ func (p *ledgerProvider) MakeFetchPackContext(ctx context.Context, haveLedgerHas
 	}
 	objects := make([]message.IndexedObject, 0, capacity)
 	currentHave := have
-	want, err := p.getLedgerContext(ctx, have.Header().ParentHash)
+	want, err := p.svc.GetLedgerByHashContext(ctx, have.Header().ParentHash)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -305,7 +292,7 @@ packLoop:
 			break
 		}
 		currentHave = want
-		want, err = p.getLedgerContext(ctx, want.Header().ParentHash)
+		want, err = p.svc.GetLedgerByHashContext(ctx, want.Header().ParentHash)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
@@ -328,18 +315,6 @@ packLoop:
 	return objects, nil
 }
 
-func (p *ledgerProvider) getLedgerContext(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
-	if lookup, ok := p.svc.(ledgerLookupContext); ok {
-		return lookup.GetLedgerByHashContext(ctx, hash)
-	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	default:
-	}
-	return p.svc.GetLedgerByHash(hash)
-}
-
 func appendFetchPackNodesFromWalk(objects []message.IndexedObject, nodes []shamap.FetchPackNode, seq uint32) []message.IndexedObject {
 	for i := range nodes {
 		objects = append(objects, message.IndexedObject{
@@ -359,7 +334,7 @@ func fetchPackNodesBytes(nodes []shamap.FetchPackNode) int64 {
 	return total
 }
 
-// GetProofPath serves an mtPROOF_PATH_REQ:
+// GetProofPathContext serves an mtPROOF_PATH_REQ:
 //
 //   - Ledger lookup must succeed; this path does NOT require immutability
 //     (only mtREPLAY_DELTA_REQ does). Missing →
@@ -372,14 +347,6 @@ func fetchPackNodesBytes(nodes []shamap.FetchPackNode) int64 {
 //
 // Path orientation is leaf-to-root, matching shamap.GetProofPath's wire
 // ordering.
-func (p *ledgerProvider) GetProofPath(
-	ledgerHash []byte,
-	key []byte,
-	mapType message.LedgerMapType,
-) ([]byte, [][]byte, error) {
-	return p.GetProofPathContext(context.Background(), ledgerHash, key, mapType)
-}
-
 func (p *ledgerProvider) GetProofPathContext(
 	ctx context.Context,
 	ledgerHash []byte,
@@ -399,7 +366,7 @@ func (p *ledgerProvider) GetProofPathContext(
 		return nil, nil, peermanagement.ErrKeyNotFound
 	}
 
-	l, err := p.getLedgerContext(ctx, hash)
+	l, err := p.svc.GetLedgerByHashContext(ctx, hash)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, nil, ctxErr
 	}

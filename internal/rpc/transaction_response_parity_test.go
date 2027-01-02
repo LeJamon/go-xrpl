@@ -87,7 +87,7 @@ func responseParityAssertProjection(t *testing.T, txJSON map[string]any, apiVers
 	require.True(t, ok)
 	require.Equal(t, responseParityAccount, step["account"])
 	require.Equal(t, strings.ToUpper(responseParityPathMPTID), step["mpt_issuance_id"])
-	require.Equal(t, 65, step["type"])
+	require.EqualValues(t, 65, step["type"])
 	require.NotContains(t, step, "type_hex")
 }
 
@@ -165,9 +165,9 @@ func TestAccountTxResponseMPTProjection(t *testing.T) {
 				json.RawMessage(`{"account":"`+responseParityAccount+`"}`),
 			)
 			require.Nil(t, rpcErr)
-			transactions := result.(map[string]any)["transactions"].([]map[string]any)
+			transactions := resultToMapData(t, result)["transactions"].([]any)
 			require.Len(t, transactions, 1)
-			entry := transactions[0]
+			entry := transactions[0].(map[string]any)
 			responseTx := entry["tx"]
 			if apiVersion > 1 {
 				responseTx = entry["tx_json"].(map[string]any)

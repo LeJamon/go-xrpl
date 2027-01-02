@@ -1,7 +1,6 @@
 package vault
 
 import (
-	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -9,6 +8,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 func TestClosedEndedGapBoundaries(t *testing.T) {
@@ -245,9 +245,9 @@ func TestVaultDepositAndWithdrawPhaseGatesPrecedeAssetChecks(t *testing.T) {
 	view, deposit, _, _ := vaultDepositFixture(t, 0, true)
 	view.rules = amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).
 		Enable(amendment.FeatureLendingProtocolV1_1).Build()
-	vaultID, ok := deposit.vaultIDBytes()
-	if !ok {
-		t.Fatal("fixture VaultID is malformed")
+	vaultID, err := protocol.Hash256FromHex(deposit.VaultID)
+	if err != nil {
+		t.Fatal(err)
 	}
 	vd, err := readVault(view, keylet.VaultByID(vaultID))
 	if err != nil || vd == nil {
@@ -279,7 +279,7 @@ func TestVaultDepositAndWithdrawPhaseGatesPrecedeAssetChecks(t *testing.T) {
 	}
 
 	ownerAddress := deposit.Account
-	withdraw := NewVaultWithdraw(ownerAddress, strings.ToUpper(hex.EncodeToString(vaultID[:])), tx.NewXRPAmount(1))
+	withdraw := NewVaultWithdraw(ownerAddress, protocol.Hash256Hex(vaultID), tx.NewXRPAmount(1))
 	ro := roView{data: view.data, rules: view.rules}
 	if got := withdraw.Preclaim(ro, enabled); got != ter.TecTOO_SOON {
 		t.Fatalf("withdraw in investment = %v, want tecTOO_SOON", got)

@@ -425,8 +425,10 @@ func TestServeDoTransactions_UsesCacheStateAndRejectsMissing(t *testing.T) {
 	require.Len(t, reply.Transactions, 2)
 	assert.Equal(t, message.TxStatusCurrent, reply.Transactions[0].Status)
 	assert.False(t, reply.Transactions[0].Deferred)
+	assert.True(t, reply.Transactions[0].DeferredSet)
 	assert.Equal(t, message.TxStatusNew, reply.Transactions[1].Status)
 	assert.True(t, reply.Transactions[1].Deferred)
+	assert.True(t, reply.Transactions[1].DeferredSet)
 	assert.NotZero(t, reply.Transactions[0].ReceiveTimestamp)
 	assert.NotZero(t, reply.Transactions[1].ReceiveTimestamp)
 

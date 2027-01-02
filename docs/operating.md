@@ -6,7 +6,7 @@ library API, see [pkg.go.dev](https://pkg.go.dev/github.com/LeJamon/go-xrpl).
 
 ## Build requirements
 
-Install the [source build prerequisites](../README.md#building-from-source) and
+Install the [source build prerequisites](https://github.com/LeJamon/go-xrpl/blob/main/README.md#building-from-source) and
 run the following from the repository root.
 
 ```bash
@@ -30,16 +30,35 @@ eval "$(./scripts/setup-mpt-crypto.sh env)"
 go build -o ../tmp/goxrpl ./cmd/goxrpl
 ```
 
-The [native backend documentation](../crypto/mptcrypto/README.md) lists the
+The [native backend documentation](https://github.com/LeJamon/go-xrpl/blob/main/crypto/mptcrypto/README.md) lists the
 dependency revisions and distribution notes.
 
-The `goxrpl` daemon and packages that reach addresscodec require CGO. Builds
-without CGO are limited to leaves such as Ed25519, SHA-512Half, RFC 1751,
-drops, protocol, amendments, SHAMap, and the key-value/node stores.
-Binarycodec, relational storage, keylet, and ledger packages reach the native
-secp256k1 shim transitively; `CGO_ENABLED=0 go build ./cmd/goxrpl` is
-unsupported. The `check-native` recipe fails early when CGO or the required
-pkg-config metadata is missing.
+The `goxrpl` daemon and `addresscodec.DecodeSeed` require CGO. With
+`CGO_ENABLED=0` you can use the other address operations, binary codec, keylets,
+ledger entries, relational storage, Ed25519, SHA-512Half, RFC 1751, drops,
+protocol, amendments, SHAMap, and key-value and node stores. The `check-native`
+recipe fails early when CGO or the required pkg-config metadata is missing.
+
+### Toolchain and native profiles
+
+The `go` directive in [go.mod](https://github.com/LeJamon/go-xrpl/blob/main/go.mod) sets the minimum Go version for
+source builds. CI exercises that version. The [Dockerfile](https://github.com/LeJamon/go-xrpl/blob/main/Dockerfile)
+pins the release compiler and Alpine builder by tag and multi-platform
+digest. It disables automatic Go toolchain switching. When updating the
+builder, update the tag and digest together and check the `Go version` line
+in the image's `goxrpl version` output. The consensus smoke job saves that
+output in `goxrpl-version.txt`.
+
+CI builds the native backend on Ubuntu and macOS. The container uses
+Alpine with musl and links the daemon statically. Each build uses Conan's
+detected build and host profiles, with the host C++ standard set to C++23.
+The lockfile pins recipe revisions. The compiler, C++ runtime, architecture
+and OS still determine which native packages the build can reuse.
+
+The standard profile builds static, position-independent MPT code with
+upstream tests enabled. Run `just test-mpt-crypto` to execute those tests
+and the Go bridge checks. Run `just build` for the daemon and its startup
+check.
 
 ## Running
 
@@ -51,14 +70,18 @@ just run                   # go run ./cmd/goxrpl
 just dev
 ```
 
-The node reads its configuration from `goxrpl.toml`. Generate a starter file with:
+From the repository root, generate a starter `goxrpl.toml`. The default
+Mainnet configuration also creates `validators.toml` in the same directory.
 
 ```bash
-goxrpl generate-config
+../tmp/goxrpl generate-config
 ```
 
+The server examples below assume `goxrpl` is on your `PATH`. For a local build,
+use `../tmp/goxrpl` in its place.
+
 A fully-commented example lives at
-[`config/examples/goxrpl.toml`](../config/examples/goxrpl.toml). Every field there
+[`config/examples/goxrpl.toml`](https://github.com/LeJamon/go-xrpl/blob/main/config/examples/goxrpl.toml). Every field there
 is **required** unless marked optional — the server refuses to start if a required
 field is missing.
 
@@ -131,7 +154,8 @@ and `validation_quorum: 0`. Fresh startup, with or without `--start`, reports
 Genesis ledger 1 is not included. Standalone mode ignores the network-specific
 `[node_db].earliest_seq` retention floor.
 
-Two diagnostic fields intentionally differ from rippled 3.4.1:
+Standalone admin responses omit two diagnostic fields you may see in
+rippled 3.5.0.
 
 - `load` is omitted. Rippled's admin `server_info` and `server_state` report its
   job queue's thread and job statistics; go-xrpl does not collect equivalent
@@ -537,8 +561,8 @@ restore a backup of both databases to return to an older version.
 
 | Key | Example | Meaning |
 |-----|---------|---------|
-| `max_unknown_time` | `600` | Seconds a peer may stay in the "unknown" sanity state (300–1800). |
-| `max_diverged_time` | `300` | Seconds a peer may stay "diverged" before being dropped (60–900). |
+| `max_unknown_time` | `600` | Seconds an outbound peer may stay in the "unknown" sanity state before being dropped (300–1800). |
+| `max_diverged_time` | `300` | Seconds an outbound peer may stay "diverged" before being dropped (60–900). |
 | `max_untrusted_count` | `300` | Maximum cached manifests for unlisted validator masters (50–1000). |
 | `max_trusted_count` | `300` | Trusted-manifest allowance used when sizing manifest messages (50–1000). |
 
@@ -566,10 +590,12 @@ omit one to use rippled's `TxQ::Setup` default, or set it explicitly
   write overload the archive counts drops and rate-limits warnings rather than
   blocking consensus. Independent maintenance drains expired rows in bounded
   batches even while archive writes are idle.
-- **`[amendments]`** — operator amendment-vote preferences. `upvote` votes *for*
-  an amendment (rippled's `[amendments]` stanza); `veto` refuses to vote for it
-  (rippled's `[veto_amendments]`). Names match the amendment registry; an amendment
-  must not appear in both lists.
+- **`[amendments]`** — `upvote` and `veto` set initial votes by amendment name.
+  An upvote takes precedence over a veto in these lists. With SQLite or PostgreSQL, the
+  node imports these preferences when it creates the vote table. Once that
+  table exists, even if empty, use the admin `feature` RPC to change votes.
+  The CLI requires `database_path`. Only programmatic callers that omit the
+  relational database read these lists on every startup.
 
 Before deploying to a public network, manually compare that network's amendment
 state with this build's registry:
@@ -606,7 +632,7 @@ go-xrpl keeps content-addressed state separate from queryable indexes (see
 - **Relational databases** (`[sqlite]`, under `database_path`) hold the
   transaction/account/ledger/validation indexes that answer history RPCs. SQLite
   is the default and needs no external service; a PostgreSQL backend
-  ([`storage/relationaldb/postgres`](../storage/relationaldb/postgres)) is
+  ([`storage/relationaldb/postgres`](https://github.com/LeJamon/go-xrpl/tree/main/storage/relationaldb/postgres)) is
   available for shared deployments.
 
 The node keeps following the chain when a validated ledger fails to persist.
@@ -632,4 +658,4 @@ warning. A successful validated save clears the warning.
 
 - [architecture.md](architecture.md) — how the node is structured.
 - [conformance.md](conformance.md) — verifying behavior against rippled.
-- [`config/examples/goxrpl.toml`](../config/examples/goxrpl.toml) — the annotated reference config.
+- [`config/examples/goxrpl.toml`](https://github.com/LeJamon/go-xrpl/blob/main/config/examples/goxrpl.toml) — the annotated reference config.

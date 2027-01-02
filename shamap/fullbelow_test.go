@@ -18,10 +18,32 @@ func (n *innerNode) isFullBelow(generation uint32) bool {
 	return n.fullBelowGen == generation
 }
 
-func (sm *SHAMap) fullBelowCache() *FullBelowCache {
-	sm.backing.mu.RLock()
-	defer sm.backing.mu.RUnlock()
-	return sm.backing.fullBelow
+func TestFullBelowCacheDeferredUntilUnbackedScan(t *testing.T) {
+	sm := New(TypeState)
+	if err := sm.Put([32]byte{1}, make([]byte, 12)); err != nil {
+		t.Fatal(err)
+	}
+	fork, err := sm.MutableFork()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sm.backing.fullBelow != nil || fork.backing.fullBelow != nil {
+		t.Fatal("unscanned maps allocated completeness caches")
+	}
+	for range 2 {
+		result, err := fork.ScanMissingNodesContext(t.Context(), 16, nil)
+		if err != nil || result.Status != MissingNodesComplete {
+			t.Fatalf("resident scan returned %v, %v", result.Status, err)
+		}
+	}
+	if fork.backing.fullBelow == nil {
+		t.Fatal("scan did not initialize completeness cache")
+	}
+	family := newMemoryFamily()
+	fork.SetFamily(family)
+	if fork.backing.fullBelow != family.FullBelowCache() {
+		t.Fatal("family cache did not replace local completeness cache")
+	}
 }
 
 func newFullBelowCacheWithClock(targetSize int, targetAge time.Duration, now func() time.Time) *FullBelowCache {

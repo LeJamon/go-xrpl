@@ -221,6 +221,14 @@ func (tx *Tx) QueryContext(ctx context.Context, query string, args ...any) (*sql
 	return tx.tx.QueryContext(ctx, query, args...)
 }
 
+// PrepareContext binds a statement to the transaction until commit or rollback.
+func (tx *Tx) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
+	if tx == nil || !tx.active.Load() {
+		return nil, relationaldb.ErrTransactionClosed
+	}
+	return tx.tx.PrepareContext(ctx, query)
+}
+
 // ExecContext executes a transaction statement.
 func (tx *Tx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	if tx == nil || !tx.active.Load() {

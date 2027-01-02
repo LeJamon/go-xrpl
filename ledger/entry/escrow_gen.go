@@ -954,182 +954,140 @@ func (e *Escrow) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (e *Escrow) emitAll(out map[string]any, skipDefault bool) {
-	if e.present&escrowBitAccount != 0 && !(skipDefault && e.Account == "") {
-		out["Account"] = e.Account
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (e *Escrow) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Escrow)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if e.present&escrowBitSequence != 0 && !(skipDefault && e.Sequence == 0) {
-		out["Sequence"] = e.Sequence
+	var err error
+	if e.present&escrowBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&escrowBitFlags == 0 || e.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), e.Flags)
 	}
-	if e.present&escrowBitDestination != 0 && !(skipDefault && e.Destination == "") {
-		out["Destination"] = e.Destination
+	if e.present&escrowBitSourceTag != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.SourceTag == 0)) &&
+		(section != MetaPreviousFields || other.present&escrowBitSourceTag == 0 || e.SourceTag != other.SourceTag) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x23), e.SourceTag)
 	}
-	if e.present&escrowBitAmount != 0 && !(skipDefault && amountIsDefault(e.Amount)) {
-		out["Amount"] = e.Amount
+	if e.present&escrowBitSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Sequence == 0)) &&
+		(section != MetaPreviousFields || other.present&escrowBitSequence == 0 || e.Sequence != other.Sequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), e.Sequence)
 	}
-	if e.present&escrowBitCondition != 0 && !(skipDefault && e.Condition == "") {
-		out["Condition"] = e.Condition
+	if e.present&escrowBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), e.PreviousTxnLgrSeq)
 	}
-	if e.present&escrowBitCancelAfter != 0 && !(skipDefault && e.CancelAfter == 0) {
-		out["CancelAfter"] = e.CancelAfter
+	if e.present&escrowBitTransferRate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.TransferRate == 0)) &&
+		(section != MetaPreviousFields || other.present&escrowBitTransferRate == 0 || e.TransferRate != other.TransferRate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2B), e.TransferRate)
 	}
-	if e.present&escrowBitFinishAfter != 0 && !(skipDefault && e.FinishAfter == 0) {
-		out["FinishAfter"] = e.FinishAfter
+	if e.present&escrowBitDestinationTag != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.DestinationTag == 0)) &&
+		(section != MetaPreviousFields || other.present&escrowBitDestinationTag == 0 || e.DestinationTag != other.DestinationTag) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2E), e.DestinationTag)
 	}
-	if e.present&escrowBitBytecode != 0 && !(skipDefault && e.Bytecode == "") {
-		out["Bytecode"] = e.Bytecode
+	if e.present&escrowBitCancelAfter != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.CancelAfter == 0)) &&
+		(section != MetaPreviousFields || other.present&escrowBitCancelAfter == 0 || e.CancelAfter != other.CancelAfter) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x24), e.CancelAfter)
 	}
-	if e.present&escrowBitData != 0 && !(skipDefault && e.Data == "") {
-		out["Data"] = e.Data
+	if e.present&escrowBitFinishAfter != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.FinishAfter == 0)) &&
+		(section != MetaPreviousFields || other.present&escrowBitFinishAfter == 0 || e.FinishAfter != other.FinishAfter) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x25), e.FinishAfter)
 	}
-	if e.present&escrowBitSourceTag != 0 && !(skipDefault && e.SourceTag == 0) {
-		out["SourceTag"] = e.SourceTag
+	if e.present&escrowBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(e.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&escrowBitOwnerNode == 0 || e.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), e.OwnerNode); err != nil {
+			return nil, err
+		}
 	}
-	if e.present&escrowBitDestinationTag != 0 && !(skipDefault && e.DestinationTag == 0) {
-		out["DestinationTag"] = e.DestinationTag
+	if e.present&escrowBitDestinationNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(e.DestinationNode))) &&
+		(section != MetaPreviousFields || other.present&escrowBitDestinationNode == 0 || e.DestinationNode != other.DestinationNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x39), e.DestinationNode); err != nil {
+			return nil, err
+		}
 	}
-	if e.present&escrowBitOwnerNode != 0 && !(skipDefault && isZeroHexString(e.OwnerNode)) {
-		out["OwnerNode"] = e.OwnerNode
+	if e.present&escrowBitIssuerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(e.IssuerNode))) &&
+		(section != MetaPreviousFields || other.present&escrowBitIssuerNode == 0 || e.IssuerNode != other.IssuerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x1B), e.IssuerNode); err != nil {
+			return nil, err
+		}
 	}
-	if e.present&escrowBitDestinationNode != 0 && !(skipDefault && isZeroHexString(e.DestinationNode)) {
-		out["DestinationNode"] = e.DestinationNode
+	if e.present&escrowBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), e.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if e.present&escrowBitTransferRate != 0 && !(skipDefault && e.TransferRate == 0) {
-		out["TransferRate"] = e.TransferRate
+	if e.present&escrowBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(e.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&escrowBitLedgerIndex == 0 || e.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), e.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if e.present&escrowBitIssuerNode != 0 && !(skipDefault && isZeroHexString(e.IssuerNode)) {
-		out["IssuerNode"] = e.IssuerNode
+	if e.present&escrowBitAmount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(e.Amount))) &&
+		(section != MetaPreviousFields || other.present&escrowBitAmount == 0 || !equalAmount(e.Amount, other.Amount)) {
+		if dst, err = appendAmount(append(dst, 0x61), e.Amount); err != nil {
+			return nil, err
+		}
 	}
-	if e.present&escrowBitFlags != 0 && !(skipDefault && e.Flags == 0) {
-		out["Flags"] = e.Flags
+	if e.present&escrowBitCondition != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Condition == "")) &&
+		(section != MetaPreviousFields || other.present&escrowBitCondition == 0 || e.Condition != other.Condition) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x11), e.Condition); err != nil {
+			return nil, err
+		}
 	}
-	if e.present&escrowBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(e.LedgerIndex)) {
-		out["LedgerIndex"] = e.LedgerIndex
+	if e.present&escrowBitData != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Data == "")) &&
+		(section != MetaPreviousFields || other.present&escrowBitData == 0 || e.Data != other.Data) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1B), e.Data); err != nil {
+			return nil, err
+		}
 	}
-	if e.present&escrowBitSponsor != 0 && !(skipDefault && e.Sponsor == "") {
-		out["Sponsor"] = e.Sponsor
+	if e.present&escrowBitBytecode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Bytecode == "")) &&
+		(section != MetaPreviousFields || other.present&escrowBitBytecode == 0 || e.Bytecode != other.Bytecode) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x2F), e.Bytecode); err != nil {
+			return nil, err
+		}
 	}
+	if e.present&escrowBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Account == "")) &&
+		(section != MetaPreviousFields || other.present&escrowBitAccount == 0 || e.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), e.Account); err != nil {
+			return nil, err
+		}
+	}
+	if e.present&escrowBitDestination != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Destination == "")) &&
+		(section != MetaPreviousFields || other.present&escrowBitDestination == 0 || e.Destination != other.Destination) {
+		if dst, err = appendAccountID(append(dst, 0x83), e.Destination); err != nil {
+			return nil, err
+		}
+	}
+	if e.present&escrowBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&escrowBitSponsor == 0 || e.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), e.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (e *Escrow) EmitNewFields(out map[string]any) {
-	e.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (e *Escrow) EmitFinalFields(out map[string]any) {
-	e.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (e *Escrow) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*Escrow)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "Account", prv.Account, e.Account, prv.present&escrowBitAccount, e.present&escrowBitAccount)
-	emitIfChangedUint32(out, "Sequence", prv.Sequence, e.Sequence, prv.present&escrowBitSequence, e.present&escrowBitSequence)
-	emitIfChangedString(out, "Destination", prv.Destination, e.Destination, prv.present&escrowBitDestination, e.present&escrowBitDestination)
-	emitIfChangedAmount(out, "Amount", prv.Amount, e.Amount, prv.present&escrowBitAmount, e.present&escrowBitAmount)
-	emitIfChangedString(out, "Condition", prv.Condition, e.Condition, prv.present&escrowBitCondition, e.present&escrowBitCondition)
-	emitIfChangedUint32(out, "CancelAfter", prv.CancelAfter, e.CancelAfter, prv.present&escrowBitCancelAfter, e.present&escrowBitCancelAfter)
-	emitIfChangedUint32(out, "FinishAfter", prv.FinishAfter, e.FinishAfter, prv.present&escrowBitFinishAfter, e.present&escrowBitFinishAfter)
-	emitIfChangedString(out, "Bytecode", prv.Bytecode, e.Bytecode, prv.present&escrowBitBytecode, e.present&escrowBitBytecode)
-	emitIfChangedString(out, "Data", prv.Data, e.Data, prv.present&escrowBitData, e.present&escrowBitData)
-	emitIfChangedUint32(out, "SourceTag", prv.SourceTag, e.SourceTag, prv.present&escrowBitSourceTag, e.present&escrowBitSourceTag)
-	emitIfChangedUint32(out, "DestinationTag", prv.DestinationTag, e.DestinationTag, prv.present&escrowBitDestinationTag, e.present&escrowBitDestinationTag)
-	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, e.OwnerNode, prv.present&escrowBitOwnerNode, e.present&escrowBitOwnerNode)
-	emitIfChangedString(out, "DestinationNode", prv.DestinationNode, e.DestinationNode, prv.present&escrowBitDestinationNode, e.present&escrowBitDestinationNode)
-	emitIfChangedUint32(out, "TransferRate", prv.TransferRate, e.TransferRate, prv.present&escrowBitTransferRate, e.present&escrowBitTransferRate)
-	emitIfChangedString(out, "IssuerNode", prv.IssuerNode, e.IssuerNode, prv.present&escrowBitIssuerNode, e.present&escrowBitIssuerNode)
-	emitIfChangedUint32(out, "Flags", prv.Flags, e.Flags, prv.present&escrowBitFlags, e.present&escrowBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, e.LedgerIndex, prv.present&escrowBitLedgerIndex, e.present&escrowBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, e.Sponsor, prv.present&escrowBitSponsor, e.present&escrowBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (e *Escrow) EmitChangeOrigFields(out map[string]any) {
-	if e.present&escrowBitAccount != 0 {
-		out["Account"] = e.Account
-	}
-	if e.present&escrowBitSequence != 0 {
-		out["Sequence"] = e.Sequence
-	}
-	if e.present&escrowBitDestination != 0 {
-		out["Destination"] = e.Destination
-	}
-	if e.present&escrowBitAmount != 0 {
-		out["Amount"] = e.Amount
-	}
-	if e.present&escrowBitCondition != 0 {
-		out["Condition"] = e.Condition
-	}
-	if e.present&escrowBitCancelAfter != 0 {
-		out["CancelAfter"] = e.CancelAfter
-	}
-	if e.present&escrowBitFinishAfter != 0 {
-		out["FinishAfter"] = e.FinishAfter
-	}
-	if e.present&escrowBitBytecode != 0 {
-		out["Bytecode"] = e.Bytecode
-	}
-	if e.present&escrowBitData != 0 {
-		out["Data"] = e.Data
-	}
-	if e.present&escrowBitSourceTag != 0 {
-		out["SourceTag"] = e.SourceTag
-	}
-	if e.present&escrowBitDestinationTag != 0 {
-		out["DestinationTag"] = e.DestinationTag
-	}
-	if e.present&escrowBitOwnerNode != 0 {
-		out["OwnerNode"] = e.OwnerNode
-	}
-	if e.present&escrowBitDestinationNode != 0 {
-		out["DestinationNode"] = e.DestinationNode
-	}
-	if e.present&escrowBitTransferRate != 0 {
-		out["TransferRate"] = e.TransferRate
-	}
-	if e.present&escrowBitIssuerNode != 0 {
-		out["IssuerNode"] = e.IssuerNode
-	}
-	if e.present&escrowBitFlags != 0 {
-		out["Flags"] = e.Flags
-	}
-	if e.present&escrowBitLedgerIndex != 0 {
-		out["LedgerIndex"] = e.LedgerIndex
-	}
-	if e.present&escrowBitSponsor != 0 {
-		out["Sponsor"] = e.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (e *Escrow) EmitDeleteFinalFields(out map[string]any) {
-	e.emitAll(out, false)
-	if e.present&escrowBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = e.PreviousTxnID
-	}
-	if e.present&escrowBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = e.PreviousTxnLgrSeq
-	}
-}
-
-func (e *Escrow) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	e.EmitPreviousFields(prev, out)
+func (e *Escrow) changeOrigPresent() uint64 {
+	return e.present & (escrowBitAccount | escrowBitSequence | escrowBitDestination | escrowBitAmount | escrowBitCondition | escrowBitCancelAfter | escrowBitFinishAfter | escrowBitBytecode | escrowBitData | escrowBitSourceTag | escrowBitDestinationTag | escrowBitOwnerNode | escrowBitDestinationNode | escrowBitTransferRate | escrowBitIssuerNode | escrowBitFlags | escrowBitLedgerIndex | escrowBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

@@ -46,7 +46,7 @@ The promotion tables and CSVs below predate a correction to the timing boundary:
 
 ## Results before the base-branch retry integration
 
-Measured on an Apple M3 Pro, Darwin arm64, Go 1.26.1, with 11 Go scheduler processors. The promotion baseline is `180a35d2` (main `64b730a7` plus the cold-writable prerequisite); the writable-first implementation measured in this section is `3ff8641a`. These measurements precede the integration of #1869; the final-base comparison is recorded separately below. A Go source overlay selects the baseline implementation while keeping the corrected benchmark fixture identical. Each of the 36 cases ran three iterations in each of three independent samples. The following values are medians of the three reported samples; [the complete CSV](shamap-writable-first-results.csv) includes warm cases, cache counts, allocations, worker utilization, and overlapping Put p50/p95/p99.
+Measured on an Apple M3 Pro, Darwin arm64, Go 1.26.1, with 11 Go scheduler processors. The promotion baseline is `180a35d2` (main `64b730a7` plus the cold-writable prerequisite); the writable-first implementation measured in this section is `3ff8641a`. These measurements precede the integration of #1869; the final-base comparison is recorded separately below. A Go source overlay selects the baseline implementation while keeping the corrected benchmark fixture identical. Each of the 36 cases ran three iterations in each of three independent samples. The following values are medians of the three reported samples; [the complete CSV](https://github.com/LeJamon/go-xrpl/blob/main/docs/performance/shamap-writable-first-results.csv) includes warm cases, cache counts, allocations, worker utilization, and overlapping Put p50/p95/p99.
 
 | Writable hits | Workers | SST delay | Archive bytes before → after | Total SST bytes before → after | Refresh ms before → after |
 | --- | ---: | --- | ---: | ---: | ---: |
@@ -65,7 +65,7 @@ Elapsed times do not show a universal speedup: the four-worker, all-writable nor
 
 ### Full refresh and ledger persistence
 
-The end-to-end baseline uses current main `64b730a7`, so this comparison includes the cold-writable and ledger-lock prerequisite. The existing refresh fixture has 16,384 leaves, 256-node/4 MiB batches, and a 256 KiB cold or 8 MiB warm block cache. Each result below is one three-iteration sample; [the full end-to-end CSV](shamap-writable-first-service-results.csv) retains throughput, allocations, cache activity, WAL/materialization, and persistence statistics. These shorter runs are diagnostic comparisons, not statistical confidence intervals.
+The end-to-end baseline uses current main `64b730a7`, so this comparison includes the cold-writable and ledger-lock prerequisite. The existing refresh fixture has 16,384 leaves, 256-node/4 MiB batches, and a 256 KiB cold or 8 MiB warm block cache. Each result below is one three-iteration sample; [the full end-to-end CSV](https://github.com/LeJamon/go-xrpl/blob/main/docs/performance/shamap-writable-first-service-results.csv) retains throughput, allocations, cache activity, WAL/materialization, and persistence statistics. These shorter runs are diagnostic comparisons, not statistical confidence intervals.
 
 | Cache | Workers | Refresh ms before → after | Nodes/s before → after | B/op before → after |
 | --- | ---: | ---: | ---: | ---: |
@@ -123,7 +123,7 @@ For profiles, add `-cpuprofile cpu.pprof -memprofile alloc.pprof` to a single se
 
 ## Final comparison after merging bounded retries
 
-Main advanced to `469f13c2` (#1869) while the original PR checks ran. The final production integration is `d81ef1fb`. The complete 36-case matrix was rerun against that updated base using the same fixture, three iterations per case and one sample per revision. [All results are in the merged-base CSV](shamap-writable-first-merged-results.csv). Unlike the earlier matrix, these are single samples rather than medians of three samples.
+Main advanced to `469f13c2` (#1869) while the original PR checks ran. The final production integration is `d81ef1fb`. The complete 36-case matrix was rerun against that updated base using the same fixture, three iterations per case and one sample per revision. [All results are in the merged-base CSV](https://github.com/LeJamon/go-xrpl/blob/main/docs/performance/shamap-writable-first-merged-results.csv). Unlike the earlier matrix, these are single samples rather than medians of three samples.
 
 The benchmark now accepts the base branch's bounded single-record fallback writes after retry exhaustion, while retaining exact key/value/source/promotion checks and requiring a single write before exhaustion. Both implementations passed all 36 cases.
 
@@ -150,7 +150,7 @@ The slower archive-only one-worker sample was checked with five further three-it
 
 ### Full refresh and persistence after integration
 
-The identical end-to-end workloads were also rerun against main `469f13c2`, with three iterations per case and one sample per revision. [The final service CSV](shamap-writable-first-merged-service-results.csv) retains all metrics.
+The identical end-to-end workloads were also rerun against main `469f13c2`, with three iterations per case and one sample per revision. [The final service CSV](https://github.com/LeJamon/go-xrpl/blob/main/docs/performance/shamap-writable-first-merged-service-results.csv) retains all metrics.
 
 | Cache | Workers | Refresh ms before → after | Nodes/s before → after | B/op before → after |
 | --- | ---: | ---: | ---: | ---: |
@@ -171,7 +171,7 @@ All 32 ledger persists overlapped refresh in each measured case.
 
 The updated-base samples show slower four-worker refresh and 13–16% higher overlapping persistence p95, despite reduced archive work in the all-writable fixture. Consequently these runs do not demonstrate the parent issue's end-to-end latency acceptance criterion. This PR supplies the narrow archive-read reduction and the diagnostics needed to measure the deployed hit distribution; the worker default remains unchanged, and #1853 stays open.
 
-The persistence concern was then checked with three independent three-iteration samples for each worker count and revision. [Raw latency recheck samples](shamap-writable-first-latency-rechecks.csv) include these runs and the five-sample archive-only check. Median overlapping persist p95 was:
+The persistence concern was then checked with three independent three-iteration samples for each worker count and revision. [Raw latency recheck samples](https://github.com/LeJamon/go-xrpl/blob/main/docs/performance/shamap-writable-first-latency-rechecks.csv) include these runs and the five-sample archive-only check. Median overlapping persist p95 was:
 
 | Workers | Before ms | After ms | Change |
 | ---: | ---: | ---: | ---: |

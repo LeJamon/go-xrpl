@@ -43,6 +43,9 @@ func TestHistoryQueriesRaceWithLedgerClose(t *testing.T) {
 					continue
 				}
 				seq := closed.Sequence()
+				if held, ok := svc.HeldLedgerByHash(closed.Hash()); ok && held.Hash() != closed.Hash() {
+					report(errors.New("held ledger hash mismatch"))
+				}
 				if _, err := svc.GetLedgerBySequence(seq); err != nil {
 					report(err)
 				}

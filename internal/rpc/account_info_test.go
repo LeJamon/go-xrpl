@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
@@ -30,7 +29,6 @@ type mockLedgerService struct {
 	currentLedgerIndex   uint32
 	closedLedgerIndex    uint32
 	validatedLedgerIndex uint32
-	validatedLedgerAge   time.Duration
 	standalone           bool
 	serverInfo           types.LedgerServerInfo
 	amendmentBlocked     bool
@@ -46,6 +44,7 @@ func newMockLedgerService() *mockLedgerService {
 			Standalone:         true,
 			OpenLedgerSeq:      3,
 			ClosedLedgerSeq:    2,
+			ClosedLedgerHash:   [32]byte{2},
 			ValidatedLedgerSeq: 2,
 			CompleteLedgers:    "1-2",
 		},
@@ -55,9 +54,6 @@ func newMockLedgerService() *mockLedgerService {
 func (m *mockLedgerService) GetCurrentLedgerIndex() uint32   { return m.currentLedgerIndex }
 func (m *mockLedgerService) GetClosedLedgerIndex() uint32    { return m.closedLedgerIndex }
 func (m *mockLedgerService) GetValidatedLedgerIndex() uint32 { return m.validatedLedgerIndex }
-func (m *mockLedgerService) GetValidatedLedgerAge() time.Duration {
-	return m.validatedLedgerAge
-}
 func (m *mockLedgerService) AcceptLedger(context.Context) (uint32, error) {
 	return m.closedLedgerIndex + 1, nil
 }
@@ -79,6 +75,7 @@ func accountQueryLedgerBySequence(seq, current, validated uint32) (types.LedgerR
 	}
 	return &mockLedgerReader{
 		seq:       seq,
+		hash:      [32]byte{byte(seq)},
 		closed:    seq != current,
 		validated: seq <= validated,
 	}, nil
@@ -613,11 +610,7 @@ func TestAccountInfoResponseFields(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		// Convert to map
@@ -667,11 +660,7 @@ func TestAccountInfoResponseFields(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		// Convert to map
@@ -707,11 +696,7 @@ func TestAccountInfoResponseFields(t *testing.T) {
 			"queue":        true,
 			"ledger_index": "current",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		// Convert to map
@@ -752,11 +737,7 @@ func TestAccountInfoResponseFields(t *testing.T) {
 			"account":      validAccount,
 			"signer_lists": true,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		// Convert to map

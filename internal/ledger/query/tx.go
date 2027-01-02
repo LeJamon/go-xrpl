@@ -17,6 +17,11 @@ type SubmitResult struct {
 	// Kept indicates that submission retained the transaction for retry.
 	Kept bool
 
+	// Relay indicates that the transaction should be sent to peers.
+	Relay bool
+
+	Hash [32]byte
+
 	// Fee is the fee charged (in drops)
 	Fee uint64
 
@@ -53,6 +58,7 @@ type SubmitLedgerState struct {
 // TransactionResult contains a transaction and its metadata
 type TransactionResult struct {
 	TxData      []byte
+	DecodedMeta map[string]any `json:"-"`
 	LedgerIndex uint32
 	LedgerHash  [32]byte
 	Validated   bool

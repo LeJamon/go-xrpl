@@ -540,112 +540,78 @@ func (s *SignerList) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (s *SignerList) emitAll(out map[string]any, skipDefault bool) {
-	if s.present&signerlistBitOwner != 0 && !(skipDefault && s.Owner == "") {
-		out["Owner"] = s.Owner
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (s *SignerList) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*SignerList)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if s.present&signerlistBitOwnerNode != 0 && !(skipDefault && isZeroHexString(s.OwnerNode)) {
-		out["OwnerNode"] = s.OwnerNode
+	var err error
+	if s.present&signerlistBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&signerlistBitFlags == 0 || s.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), s.Flags)
 	}
-	if s.present&signerlistBitSignerQuorum != 0 && !(skipDefault && s.SignerQuorum == 0) {
-		out["SignerQuorum"] = s.SignerQuorum
+	if s.present&signerlistBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), s.PreviousTxnLgrSeq)
 	}
-	if s.present&signerlistBitSignerEntries != 0 && !(skipDefault && len(s.SignerEntries) == 0) {
-		out["SignerEntries"] = s.SignerEntries
+	if s.present&signerlistBitSignerQuorum != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.SignerQuorum == 0)) &&
+		(section != MetaPreviousFields || other.present&signerlistBitSignerQuorum == 0 || s.SignerQuorum != other.SignerQuorum) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x23), s.SignerQuorum)
 	}
-	if s.present&signerlistBitSignerListID != 0 && !(skipDefault && s.SignerListID == 0) {
-		out["SignerListID"] = s.SignerListID
+	if s.present&signerlistBitSignerListID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.SignerListID == 0)) &&
+		(section != MetaPreviousFields || other.present&signerlistBitSignerListID == 0 || s.SignerListID != other.SignerListID) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x26), s.SignerListID)
 	}
-	if s.present&signerlistBitFlags != 0 && !(skipDefault && s.Flags == 0) {
-		out["Flags"] = s.Flags
+	if s.present&signerlistBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(s.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&signerlistBitOwnerNode == 0 || s.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), s.OwnerNode); err != nil {
+			return nil, err
+		}
 	}
-	if s.present&signerlistBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(s.LedgerIndex)) {
-		out["LedgerIndex"] = s.LedgerIndex
+	if s.present&signerlistBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), s.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if s.present&signerlistBitSponsor != 0 && !(skipDefault && s.Sponsor == "") {
-		out["Sponsor"] = s.Sponsor
+	if s.present&signerlistBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(s.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&signerlistBitLedgerIndex == 0 || s.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), s.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
+	if s.present&signerlistBitOwner != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.Owner == "")) &&
+		(section != MetaPreviousFields || other.present&signerlistBitOwner == 0 || s.Owner != other.Owner) {
+		if dst, err = appendAccountID(append(dst, 0x82), s.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&signerlistBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&signerlistBitSponsor == 0 || s.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), s.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&signerlistBitSignerEntries != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(s.SignerEntries) == 0)) &&
+		(section != MetaPreviousFields || other.present&signerlistBitSignerEntries == 0 || !equalDeep(s.SignerEntries, other.SignerEntries)) {
+		if dst, err = appendSTArray(append(dst, 0xF4), s.SignerEntries); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (s *SignerList) EmitNewFields(out map[string]any) {
-	s.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (s *SignerList) EmitFinalFields(out map[string]any) {
-	s.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (s *SignerList) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*SignerList)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "Owner", prv.Owner, s.Owner, prv.present&signerlistBitOwner, s.present&signerlistBitOwner)
-	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, s.OwnerNode, prv.present&signerlistBitOwnerNode, s.present&signerlistBitOwnerNode)
-	emitIfChangedUint32(out, "SignerQuorum", prv.SignerQuorum, s.SignerQuorum, prv.present&signerlistBitSignerQuorum, s.present&signerlistBitSignerQuorum)
-	emitIfChangedDeep(out, "SignerEntries", prv.SignerEntries, s.SignerEntries, prv.present&signerlistBitSignerEntries, s.present&signerlistBitSignerEntries)
-	emitIfChangedUint32(out, "SignerListID", prv.SignerListID, s.SignerListID, prv.present&signerlistBitSignerListID, s.present&signerlistBitSignerListID)
-	emitIfChangedUint32(out, "Flags", prv.Flags, s.Flags, prv.present&signerlistBitFlags, s.present&signerlistBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, s.LedgerIndex, prv.present&signerlistBitLedgerIndex, s.present&signerlistBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, s.Sponsor, prv.present&signerlistBitSponsor, s.present&signerlistBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (s *SignerList) EmitChangeOrigFields(out map[string]any) {
-	if s.present&signerlistBitOwner != 0 {
-		out["Owner"] = s.Owner
-	}
-	if s.present&signerlistBitOwnerNode != 0 {
-		out["OwnerNode"] = s.OwnerNode
-	}
-	if s.present&signerlistBitSignerQuorum != 0 {
-		out["SignerQuorum"] = s.SignerQuorum
-	}
-	if s.present&signerlistBitSignerEntries != 0 {
-		out["SignerEntries"] = s.SignerEntries
-	}
-	if s.present&signerlistBitSignerListID != 0 {
-		out["SignerListID"] = s.SignerListID
-	}
-	if s.present&signerlistBitFlags != 0 {
-		out["Flags"] = s.Flags
-	}
-	if s.present&signerlistBitLedgerIndex != 0 {
-		out["LedgerIndex"] = s.LedgerIndex
-	}
-	if s.present&signerlistBitSponsor != 0 {
-		out["Sponsor"] = s.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (s *SignerList) EmitDeleteFinalFields(out map[string]any) {
-	s.emitAll(out, false)
-	if s.present&signerlistBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = s.PreviousTxnID
-	}
-	if s.present&signerlistBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = s.PreviousTxnLgrSeq
-	}
-}
-
-func (s *SignerList) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	s.EmitPreviousFields(prev, out)
+func (s *SignerList) changeOrigPresent() uint64 {
+	return s.present & (signerlistBitOwner | signerlistBitOwnerNode | signerlistBitSignerQuorum | signerlistBitSignerEntries | signerlistBitSignerListID | signerlistBitFlags | signerlistBitLedgerIndex | signerlistBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

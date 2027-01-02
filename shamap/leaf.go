@@ -76,17 +76,31 @@ type leafNode struct {
 	kind leafKind
 }
 
+const minItemBytes = 12
+
 // newLeafNode is the common constructor.
 func newLeafNode(kind leafKind, item *Item) (*leafNode, error) {
+	return newLeafNodeWithHash(kind, item, nil)
+}
+
+func newLeafNodeWithHash(kind leafKind, item *Item, cachedHash *[32]byte) (*leafNode, error) {
 	if item == nil {
 		return nil, errNilItem
 	}
-	if item.DataSize() < 12 {
+	if item.DataSize() < minItemBytes {
 		return nil, errItemTooSmall
 	}
+	return buildLeafNode(kind, item, cachedHash)
+}
+
+func buildLeafNode(kind leafKind, item *Item, cachedHash *[32]byte) (*leafNode, error) {
 	n := &leafNode{
 		item: item,
 		kind: kind,
+	}
+	if cachedHash != nil && !isZeroHash(*cachedHash) {
+		n.hash = *cachedHash
+		return n, nil
 	}
 	n.SetDirty(true)
 	if err := n.UpdateHash(); err != nil {
@@ -153,11 +167,6 @@ func (n *leafNode) hashPrefix() []byte {
 	return leafKinds[n.kind].hashPrefix
 }
 
-// wireType returns the trailing wire type.
-func (n *leafNode) wireType() protocol.WireType {
-	return leafKinds[n.kind].wireType
-}
-
 // keyOnWire reports whether the wire/prefix format includes the key.
 func (n *leafNode) keyOnWire() bool {
 	return leafKinds[n.kind].keyOnWire
@@ -170,19 +179,22 @@ func (n *leafNode) SerializeForWire() ([]byte, error) {
 	if n.item == nil {
 		return nil, errNilItem
 	}
-	data := n.item.dataBytes()
-	if n.keyOnWire() {
-		key := n.item.Key()
-		result := make([]byte, 0, len(data)+33)
-		result = append(result, data...)
-		result = append(result, key[:]...)
-		result = append(result, byte(n.wireType()))
-		return result, nil
+	return encodeWireLeaf(n.kind, n.item.key, n.item.dataBytes()), nil
+}
+
+func encodeWireLeaf(kind leafKind, key [32]byte, data []byte) []byte {
+	info := leafKinds[kind]
+	size := len(data) + 1
+	if info.keyOnWire {
+		size += len(key)
 	}
-	result := make([]byte, 0, len(data)+1)
-	result = append(result, data...)
-	result = append(result, byte(n.wireType()))
-	return result, nil
+	wire := make([]byte, size)
+	offset := copy(wire, data)
+	if info.keyOnWire {
+		copy(wire[offset:], key[:])
+	}
+	wire[size-1] = byte(info.wireType)
+	return wire
 }
 
 // SerializeWithPrefix returns the leaf prefixed with its hash prefix, in the

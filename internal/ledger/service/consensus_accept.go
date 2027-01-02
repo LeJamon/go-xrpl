@@ -22,8 +22,9 @@ func (s *Service) acceptConsensusResult(
 	txBlobs, disputedBlobs [][]byte,
 	closeTime time.Time,
 	closeTimeCorrect bool,
+	roundTime time.Duration,
 	publicationGuard func(*ledger.Ledger) (func(), error),
-) (uint32, error) {
+) (*ledger.Ledger, error) {
 	started := time.Now()
 	var timings consensusAcceptanceTimings
 	replayBlocked := false
@@ -42,7 +43,7 @@ func (s *Service) acceptConsensusResult(
 	releaseAdmission, admission, err := s.acquireLedgerWorkWithTimings(ctx)
 	timings.admission = admission
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	admissionTransferred := false
 	defer func() {
@@ -51,18 +52,19 @@ func (s *Service) acceptConsensusResult(
 		}
 	}()
 	if observeReplayGate() {
-		return 0, replayfault.ErrBlocked
+		return nil, replayfault.ErrBlocked
 	}
 	lifecycleStarted := time.Now()
 	s.lifecycleMu.Lock()
 	timings.lifecycleWait += time.Since(lifecycleStarted)
 	if s.lifecycleState != serviceRunning {
 		s.lifecycleMu.Unlock()
-		return 0, errServiceNotRunning
+		return nil, errServiceNotRunning
 	}
 	s.consensusWG.Add(1)
 	s.lifecycleMu.Unlock()
 	var notification validatedLedgerNotification
+	var onBlock func()
 	var successor *PreparedPreferredLedger
 	defer func() {
 		s.consensusWG.Done()
@@ -76,11 +78,14 @@ func (s *Service) acceptConsensusResult(
 			timings.relay = time.Since(relayStarted)
 			successor.Release()
 		}
+		if onBlock != nil {
+			onBlock()
+		}
 		notification.notify()
 		timings.callback = time.Since(callbackStarted)
 	}()
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return nil, err
 	}
 	lockStarted := time.Now()
 	s.mu.RLock()
@@ -91,46 +96,44 @@ func (s *Service) acceptConsensusResult(
 	hasQueue := s.txQueue != nil
 	s.mu.RUnlock()
 	if expectedClosed == nil {
-		return 0, svcerr.ErrNoClosedLedger
+		return nil, svcerr.ErrNoClosedLedger
 	}
 	if parent != nil && (parent.Sequence() != expectedClosed.Sequence() || parent.Hash() != expectedClosed.Hash()) {
-		return 0, fmt.Errorf("%w: closed=%d/%x parent=%d/%x", ErrConsensusParentMismatch,
+		return nil, fmt.Errorf("%w: closed=%d/%x parent=%d/%x", ErrConsensusParentMismatch,
 			expectedClosed.Sequence(), expectedClosed.Hash(), parent.Sequence(), parent.Hash())
 	}
 	if expectedOpen == nil {
-		return 0, svcerr.ErrNoOpenLedger
+		return nil, svcerr.ErrNoOpenLedger
 	}
 	timings.sequence = expectedClosed.Sequence() + 1
 	parseStarted := time.Now()
 
 	// Build only the agreed set; speculative ingress must not affect the closed hash.
-	pending := make([]openledger.PendingTx, 0, len(txBlobs))
 	agreedSet := shamap.New(shamap.TypeTransaction)
 	for _, blob := range txBlobs {
 		if err := ctx.Err(); err != nil {
-			return 0, err
+			return nil, err
 		}
 		// Malformed entries still contribute to the agreed set's ordering salt.
 		hash := sha512half.Sum(protocol.HashPrefixTransactionID().Bytes(), blob)
 		if err := agreedSet.PutWithNodeType(hash, blob, shamap.NodeTypeTransactionNoMeta); err != nil {
-			return 0, fmt.Errorf("insert agreed transaction %x: %w", hash, err)
+			return nil, fmt.Errorf("insert agreed transaction %x: %w", hash, err)
 		}
-		ptx, err := openledger.ParsePendingTx(blob)
-		if err != nil {
-			continue
-		}
-		pending = append(pending, ptx)
 	}
 	salt, err := agreedSet.Hash()
 	if err != nil {
-		return 0, fmt.Errorf("hash agreed transaction set: %w", err)
+		return nil, fmt.Errorf("hash agreed transaction set: %w", err)
+	}
+	pending, err := prepareAgreedTransactions(ctx, txBlobs, expectedClosed.Rules(), replay != nil, s.logger)
+	if err != nil {
+		return nil, err
 	}
 	disputed := make([]openledger.PendingTx, 0, len(disputedBlobs))
 	for _, blob := range disputedBlobs {
 		if err := ctx.Err(); err != nil {
-			return 0, err
+			return nil, err
 		}
-		if ptx, err := openledger.ParsePendingTx(blob); err == nil && !ptx.Parsed.TxType().IsPseudoTransaction() {
+		if ptx, err := parsePendingTxSafely(blob, s.logger.Debug); err == nil && !ptx.Parsed.TxType().IsPseudoTransaction() {
 			disputed = append(disputed, ptx)
 		}
 	}
@@ -145,12 +148,12 @@ func (s *Service) acceptConsensusResult(
 			cfg, configErr := s.EngineConfigForReplay(ctx, replayParent)
 			if configErr != nil {
 				s.recordExecutionStateFailure(ctx, expectedClosed, configErr)
-				return 0, configErr
+				return nil, configErr
 			}
 			replayed = true
 			closed, err = s.applyReplay(ctx, replay, cfg, false, false)
 			if err != nil {
-				return 0, fmt.Errorf("apply startup replay: %w", err)
+				return nil, fmt.Errorf("apply startup replay: %w", err)
 			}
 		}
 	}
@@ -160,7 +163,7 @@ func (s *Service) acceptConsensusResult(
 		closed, retriableTxs, err = s.buildClosedLedgerWithOwnership(ctx, expectedClosed, pending, salt, closeTime, false, &timings.apply, true)
 		if err != nil {
 			s.recordExecutionStateFailure(ctx, expectedClosed, err)
-			return 0, err
+			return nil, err
 		}
 	} else {
 		openledger.CanonicalSort(pending, salt)
@@ -182,7 +185,7 @@ func (s *Service) acceptConsensusResult(
 		added := false
 		for _, ptx := range disputed {
 			if err := ctx.Err(); err != nil {
-				return 0, err
+				return nil, err
 			}
 			if _, dup := seen[ptx.Hash]; dup {
 				continue
@@ -210,7 +213,7 @@ func (s *Service) acceptConsensusResult(
 	hashStarted := time.Now()
 	if !replayed {
 		if err := closed.Close(closeTime, closeFlags); err != nil {
-			return 0, fmt.Errorf("failed to close ledger: %w", err)
+			return nil, fmt.Errorf("failed to close ledger: %w", err)
 		}
 		if _, proofErr := s.rememberLocalChildReplayProof(ctx, expectedClosed, closed); proofErr != nil {
 			s.logger.Debug("local child replay provenance unavailable", "sequence", closed.Sequence(), "err", proofErr)
@@ -233,7 +236,7 @@ func (s *Service) acceptConsensusResult(
 	}
 	successor, err = s.prepareSuccessor(ctx, closed, successorOptions{
 		admitted: true, deferSpeculation: true, retries: retriableTxs, retrySalt: &salt, anyDisputes: anyDisputes,
-		feeLevels: feeLevels,
+		feeLevels: feeLevels, roundTime: roundTime,
 		check: func(s *Service) error {
 			if s.closedLedger != expectedClosed || s.openLedger != expectedOpen || s.startupReplay != replay {
 				return fmt.Errorf("%w: ledger ownership changed during build", ErrConsensusParentMismatch)
@@ -242,10 +245,10 @@ func (s *Service) acceptConsensusResult(
 		},
 	})
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if err := successor.Wait(ctx); err != nil {
-		return 0, err
+		return nil, err
 	}
 	timings.nextOpen = time.Since(nextStarted)
 	timings.stage = successor.timings.stageResults
@@ -288,6 +291,7 @@ func (s *Service) acceptConsensusResult(
 			s.closedLedger = closed
 			s.putHistoryLocked(closed)
 		}
+		onBlock = s.recordFeatureActivations(stagedResults)
 		// The closed-frontier assignment linearizes publication. Release before
 		// persistence; s.mu still hides the remaining successor transition.
 		if releasePublication != nil {
@@ -342,12 +346,12 @@ func (s *Service) acceptConsensusResult(
 	}
 	timings.publication = time.Since(publicationStarted)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	admissionTransferred = successor.options.deferSpeculation
 
 	if observeReplayGate() {
-		return 0, replayfault.ErrBlocked
+		return nil, replayfault.ErrBlocked
 	}
 
 	{
@@ -370,7 +374,7 @@ func (s *Service) acceptConsensusResult(
 			"tx_hashes", canonicalTxHashes,
 		)
 	}
-	return closedSeq, nil
+	return closed, nil
 }
 
 type consensusAcceptanceTimings struct {

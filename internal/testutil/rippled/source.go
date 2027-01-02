@@ -23,6 +23,7 @@ var sourceHashes = map[string]string{
 	"include/xrpl/protocol/TER.h":                       "ba315856555ddec5c1b42d623af3c4b6ac18ac168fd446fec5142f2a074e1879",
 	"include/xrpl/protocol/LedgerFormats.h":             "7caad8a1d9906aa4ca39e0430ab19c4ff5745f557d9a37252c2efb70431429bf",
 	"src/libxrpl/protocol/LedgerFormats.cpp":            "6775a368d73f659e81ddef30b742489d7f7bcac96089296e747aaab34b983b28",
+	"src/libxrpl/protocol/TxFormats.cpp":                "fc9eff792853e07214933d6bf0ca6a9a4bf8402e22f682e2636eb78b71112afb",
 }
 
 // File returns an inventory input verified against the pinned rippled release.

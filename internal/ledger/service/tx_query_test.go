@@ -8,6 +8,7 @@ import (
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/account"
 	"github.com/LeJamon/go-xrpl/internal/tx/escrow"
@@ -213,4 +214,54 @@ func TestMulDivU64(t *testing.T) {
 		_, ok := mulDivU64(^uint64(0), 2, 1)
 		assert.False(t, ok, "uint64 max * 2 overflows")
 	})
+}
+
+func TestPrepareCachedTransactionReusesMetadata(t *testing.T) {
+	metaBlob, err := tx.SerializeMetadata(&tx.Metadata{TransactionIndex: 7})
+	require.NoError(t, err)
+	txBlob := []byte{0x12, 0x34}
+	vlTx, err := tx.EncodeWithVL(txBlob)
+	require.NoError(t, err)
+	vlMeta, err := tx.EncodeWithVL(metaBlob)
+	require.NoError(t, err)
+	result := &query.TransactionResult{
+		TxData:      append(vlTx, vlMeta...),
+		LedgerIndex: 1,
+		TxIndex:     invalidTransactionIndex,
+	}
+
+	prepareCachedTransaction(result)
+	require.Equal(t, uint32(7), result.TxIndex)
+	require.NotNil(t, result.DecodedMeta)
+	require.Equal(t, uint32(7), result.DecodedMeta["TransactionIndex"])
+
+	open := &query.TransactionResult{TxData: result.TxData, TxIndex: invalidTransactionIndex}
+	prepareCachedTransaction(open)
+	require.Equal(t, invalidTransactionIndex, open.TxIndex)
+	require.Nil(t, open.DecodedMeta)
+
+	legacy := &query.TransactionResult{
+		LedgerIndex: 1,
+		TxData:      []byte(`{"meta":{"TransactionIndex":9}}`),
+		TxIndex:     invalidTransactionIndex,
+	}
+	prepareCachedTransaction(legacy)
+	require.Equal(t, uint32(9), legacy.TxIndex)
+	require.Nil(t, legacy.DecodedMeta)
+}
+
+func TestPrepareCachedTransactionRejectsTruncatedMetadata(t *testing.T) {
+	vlTx, err := tx.EncodeWithVL([]byte{0x12, 0x34})
+	require.NoError(t, err)
+	vlMeta, err := tx.EncodeWithVL([]byte{0x20, 0x1c, 0, 0, 0})
+	require.NoError(t, err)
+	result := &query.TransactionResult{
+		TxData:      append(vlTx, vlMeta...),
+		LedgerIndex: 1,
+		TxIndex:     invalidTransactionIndex,
+	}
+
+	prepareCachedTransaction(result)
+	require.Equal(t, invalidTransactionIndex, result.TxIndex)
+	require.Nil(t, result.DecodedMeta)
 }

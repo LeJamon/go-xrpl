@@ -9,6 +9,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/ledgertrie"
+	"github.com/LeJamon/go-xrpl/internal/feetrack"
 )
 
 // safeTrieCall runs fn under a deferred recover so a ledgertrie
@@ -117,6 +118,12 @@ type ledgerValidations struct {
 	lastAccess atomic.Int64
 }
 
+type voteSet struct {
+	first   consensus.NodeID
+	touched time.Time
+	byNode  map[consensus.NodeID]*consensus.Validation
+}
+
 type finalityKey struct {
 	ledgerID  consensus.LedgerID
 	ledgerSeq uint32
@@ -163,6 +170,20 @@ type ValidationTracker struct {
 	// validations maps ledger ID to validations for that ledger
 	validations map[consensus.LedgerID]*ledgerValidations
 
+	// Votes share immutable validation records with the retained history.
+	// Their lifetime follows the steady clock, independent of the archive floor.
+	votes           map[consensus.LedgerID]*voteSet
+	steadyNow       func() time.Time
+	nextVoteRefresh time.Time
+
+	// Seed from the installed ledger at startup. Thereafter a live check can
+	// precede a download's handoff or follow archival publication on a trust change.
+	acceptedVoteTip ledgerTiming
+	onFeeSample     func(uint32, []uint32)
+	// Archival publication may install a new disabled list before the
+	// current round has finished checking its own ledger.
+	roundNegUNL map[consensus.NodeID]bool
+
 	// byNode maps node ID to their latest validation
 	byNode map[consensus.NodeID]*consensus.Validation
 
@@ -170,7 +191,7 @@ type ValidationTracker struct {
 	// at that seq — the evidence the Byzantine cross-check runs against
 	// when a node submits a non-monotonic seq, so equivocation is caught
 	// even at seqs the node has already superseded. Buckets age out after
-	// validationSetExpires without access (flushStale sweep).
+	// validationSetExpires without access in the periodic vote sweep.
 	bySequence map[uint32]*seqValidations
 
 	// seqEnforcers holds the per-remote-node monotonic-seq floor with
@@ -216,19 +237,11 @@ type ValidationTracker struct {
 	dispatchingFinality bool
 	finalityDeferrals   int
 
-	// minSeq is the sequence floor for accepting new validations.
-	// Validations with LedgerSeq < minSeq are rejected in Add(). The
-	// gate prevents a flood of far-stale validations from a broken peer
-	// from inflating memory or tripping old-ledger quorum firings.
-	// Caller (the engine) advances minSeq as ledgers accept.
+	// minSeq limits archive and finality work. A fresh vote below this
+	// floor can still belong to the next Negative UNL scoring window.
 	minSeq uint32
 
-	// keepLow, keepHigh pin the sequence range [keepLow, keepHigh) against
-	// ExpireOld: validations in it survive even below the retention floor and
-	// past their access age. The negative-UNL vote sets it via SetSeqToKeep so
-	// a fast-advancing tip (whose floor is anchored at the validated tip, not
-	// the flag ledger) can't prune the flag-ledger scan window mid-vote.
-	// keepLow == keepHigh disables the pin. Mirrors rippled's toKeep_.
+	// The next Negative UNL vote needs [keepLow, keepHigh).
 	keepLow  uint32
 	keepHigh uint32
 
@@ -246,10 +259,8 @@ type ValidationTracker struct {
 	// the trie; the tracker then falls back to flat hash-count support.
 	ancestry LedgerAncestryProvider
 
-	// trie holds branch support for every trusted validator's latest tip,
-	// including validators on the negUNL, so they continue to steer
-	// GetPreferred and proposersFinished. Full-validation quorum counts
-	// exclude negUNL validators separately. nil when ancestry is unset.
+	// trie tracks the last acquired tips for branch selection, including
+	// negative-UNL validators. Quorum counts use the current trusted set.
 	trie *ledgertrie.Trie
 
 	// trieTips records each validator's current trie tip so a newer
@@ -272,6 +283,8 @@ type ValidationTracker struct {
 func NewValidationTracker(quorum int) *ValidationTracker {
 	return &ValidationTracker{
 		now:               time.Now,
+		steadyNow:         time.Now,
+		votes:             make(map[consensus.LedgerID]*voteSet),
 		validations:       make(map[consensus.LedgerID]*ledgerValidations),
 		byNode:            make(map[consensus.NodeID]*consensus.Validation),
 		bySequence:        make(map[uint32]*seqValidations),
@@ -341,11 +354,12 @@ func (vt *ValidationTracker) updateTrustedQuorumAndNegativeUNL(
 }
 
 func (vt *ValidationTracker) setTrustedLocked(nodes []consensus.NodeID) {
-	vt.trusted = make(map[consensus.NodeID]bool)
+	previous := vt.trusted
+	vt.trusted = make(map[consensus.NodeID]bool, len(nodes))
 	for _, node := range nodes {
 		vt.trusted[node] = true
 	}
-	vt.rebuildTrieLocked()
+	vt.trustChangedLocked(previous)
 }
 
 // setQuorumUnavailableFunc installs the live finality safety gate.
@@ -373,14 +387,8 @@ func (vt *ValidationTracker) recheckFinality() {
 	vt.drainFinality()
 }
 
-// SetSeqToKeep pins validations in [low, high) so ExpireOld will not drop
-// them, even once the retention floor advances past them. The negative-UNL
-// vote calls this before scanning the flag-ledger window so a fast-advancing
-// tip can't prune its low end mid-scan. Unlike the seq floor — which is
-// anchored at the validated tip — the pin is anchored at the flag ledger, so
-// it holds regardless of how far the tip has raced ahead or how small the
-// configured retention is. Mirrors rippled's setSeqToKeep; a range with
-// high <= low clears the pin.
+// SetSeqToKeep protects [low, high) on future sweeps. A range with high <= low
+// clears the pin. Moving the range cannot restore votes that already expired.
 func (vt *ValidationTracker) SetSeqToKeep(low, high uint32) {
 	vt.mu.Lock()
 	defer vt.mu.Unlock()
@@ -398,10 +406,7 @@ func (vt *ValidationTracker) setNegativeUNLLocked(nodes []consensus.NodeID) {
 	}
 }
 
-// setMinSeq advances the sequence floor below which incoming
-// validations are rejected. Called by the engine after a ledger is
-// accepted to discard far-stale validations without holding them in
-// memory. Passing a value <= current minSeq is a no-op.
+// setMinSeq advances the archive floor as ledgers are accepted.
 func (vt *ValidationTracker) setMinSeq(seq uint32) {
 	vt.mu.Lock()
 	defer vt.mu.Unlock()
@@ -524,10 +529,7 @@ func (vt *ValidationTracker) Add(validation *consensus.Validation) bool {
 //     already signed a different ledger — or the same ledger with a
 //     different sign time — at that seq, as multiple on a cookie
 //     mismatch, else as badSeq.
-//   - Validations with seq below minSeq are rejected. Once a ledger
-//     accepts, validations for seqs many rounds back are noise that
-//     can never retroactively become quorum; keeping them in memory
-//     wastes work on every checkFullValidation pass.
+//   - Validations below minSeq enter the voting history only.
 //   - The current/by-node tip follows rippled's signing-time rule: a
 //     validation replaces the current tip only when its sign time is newer.
 //     Sequence monotonicity and equivocation remain enforced independently by
@@ -596,13 +598,14 @@ func (vt *ValidationTracker) addStatusWithFinality(validation *consensus.Validat
 	// tracked at that exact seq — catching a double-sign even after the
 	// node's tip moved past it. Runs before the minSeq gate: rippled
 	// classifies anything inside the freshness window.
-	tracked := vt.trackBySequenceLocked(resolvedID, validation, now)
+	steady := vt.steadyNow()
+	tracked := vt.trackBySequenceLocked(resolvedID, validation, steady)
 	enf := vt.seqEnforcers[resolvedID]
 	if enf == nil {
 		enf = &seqEnforcer{}
 		vt.seqEnforcers[resolvedID] = enf
 	}
-	if !enf.advance(now, validation.LedgerSeq) {
+	if !enf.advance(steady, validation.LedgerSeq) {
 		if tracked.LedgerID != validation.LedgerID {
 			return valStatusConflicting
 		}
@@ -615,21 +618,29 @@ func (vt *ValidationTracker) addStatusWithFinality(validation *consensus.Validat
 		return valStatusBadSeq
 	}
 
-	// Reject far-stale validations below the sequence floor.
-	if vt.minSeq > 0 && validation.LedgerSeq < vt.minSeq {
-		return valStatusStale
+	votes := vt.votes[validation.LedgerID]
+	if votes == nil {
+		votes = &voteSet{
+			first:   resolvedID,
+			touched: steady,
+			byNode:  make(map[consensus.NodeID]*consensus.Validation),
+		}
+		vt.votes[validation.LedgerID] = votes
+	}
+	votes.byNode[resolvedID] = validation
+
+	archive := validation.LedgerSeq >= vt.minSeq
+	if archive {
+		ledgerVals := vt.validations[validation.LedgerID]
+		if ledgerVals == nil {
+			ledgerVals = &ledgerValidations{vals: make(map[consensus.NodeID]*consensus.Validation)}
+			ledgerVals.touch(vt.now())
+			vt.validations[validation.LedgerID] = ledgerVals
+		}
+		ledgerVals.vals[resolvedID] = validation
 	}
 
 	existing, hasExisting := vt.byNode[resolvedID]
-
-	// Add to ledger validations
-	ledgerVals, exists := vt.validations[validation.LedgerID]
-	if !exists {
-		ledgerVals = &ledgerValidations{vals: make(map[consensus.NodeID]*consensus.Validation)}
-		ledgerVals.touch(vt.now())
-		vt.validations[validation.LedgerID] = ledgerVals
-	}
-	ledgerVals.vals[resolvedID] = validation
 
 	// Rippled's current_ map is replaced by signing time, not by sequence.
 	// A higher-sequence validation with an older/equal sign time remains in
@@ -657,7 +668,9 @@ func (vt *ValidationTracker) addStatusWithFinality(validation *consensus.Validat
 
 	// Queue the fire-tuple under the lock; the deferred drainer revalidates
 	// eligibility and invokes the callback only after vt.mu is released.
-	vt.checkFullValidationLocked(validation.LedgerID, validation.LedgerSeq, true)
+	if archive {
+		vt.checkFullValidationLocked(validation.LedgerID, validation.LedgerSeq, true)
+	}
 	return valStatusCurrent
 }
 
@@ -674,10 +687,9 @@ func (vt *ValidationTracker) trackBySequenceLocked(
 ) *consensus.Validation {
 	bucket := vt.bySequence[validation.LedgerSeq]
 	if bucket == nil {
-		bucket = &seqValidations{byNode: make(map[consensus.NodeID]*consensus.Validation)}
+		bucket = &seqValidations{touched: now, byNode: make(map[consensus.NodeID]*consensus.Validation)}
 		vt.bySequence[validation.LedgerSeq] = bucket
 	}
-	bucket.touched = now
 	tracked, ok := bucket.byNode[nodeID]
 	if !ok || validation.SignTime.Sub(tracked.SignTime) > validationCurrentWall {
 		bucket.byNode[nodeID] = validation
@@ -918,6 +930,160 @@ func (vt *ValidationTracker) quorumUnavailableLocked() bool {
 	return vt.quorumUnavailable != nil && vt.quorumUnavailable()
 }
 
+// The reported height gates the hash lookup, including reads at the tip
+// and below quorum. Acceptance uses the held ledger's own height.
+func (vt *ValidationTracker) readHashVotes(id consensus.LedgerID, seq uint32) bool {
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
+	tip := vt.acceptedVoteTip.seq
+	if seq < tip {
+		return false
+	}
+	vt.votesLocked(id)
+	return seq > tip
+}
+
+// SetFeeSampleCallback receives fees from trusted full validations of a ledger
+// and its parent after a live acceptance check, outside the tracker lock.
+func (vt *ValidationTracker) SetFeeSampleCallback(fn func(uint32, []uint32)) {
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
+	vt.onFeeSample = fn
+}
+
+// ReadLedgerVotes refreshes the candidate before testing quorum. Only a
+// successful check reads the parent. It reports whether the accepted tip
+// has reached the candidate's height.
+func (vt *ValidationTracker) ReadLedgerVotes(candidate consensus.Ledger, now time.Time) bool {
+	if candidate == nil || candidate.Seq() == 0 {
+		return false
+	}
+	id, parent, seq := candidate.ID(), candidate.ParentID(), candidate.Seq()
+	vt.mu.Lock()
+	if seq <= vt.acceptedVoteTip.seq {
+		vt.mu.Unlock()
+		return true
+	}
+	if !canBeCurrent(candidate, vt.acceptedVoteTip, now) {
+		vt.mu.Unlock()
+		return false
+	}
+	votes := vt.votesLocked(id)
+	if !vt.hasLiveQuorumLocked(id, seq) {
+		vt.mu.Unlock()
+		return false
+	}
+	vt.acceptedVoteTip = timingOf(candidate)
+	previous := vt.votesLocked(parent)
+	callback := vt.onFeeSample
+	var sample []uint32
+	if callback != nil {
+		sample = make([]uint32, 0, len(votes)+len(previous))
+		sample = vt.appendFeesLocked(sample, votes)
+		sample = vt.appendFeesLocked(sample, previous)
+	}
+	vt.mu.Unlock()
+	if callback != nil {
+		callback(seq, sample)
+	}
+	return true
+}
+
+// Fees are selected by hash alone. Quorum additionally checks the sequence
+// and filters validators on the Negative UNL.
+func (vt *ValidationTracker) appendFeesLocked(fees []uint32, votes map[consensus.NodeID]*consensus.Validation) []uint32 {
+	for node, v := range votes {
+		if !v.Full || !vt.trusted[node] {
+			continue
+		}
+		fee := feetrack.LoadBase
+		if v.HasLoadFee() {
+			fee = v.LoadFee
+		}
+		fees = append(fees, fee)
+	}
+	return fees
+}
+
+// An alternative must have strictly more than quorum, even when the
+// directly built ledger would need only quorum.
+func (vt *ValidationTracker) alternativeLedger() (consensus.LedgerID, uint32) {
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
+	if vt.quorumUnavailableLocked() {
+		return consensus.LedgerID{}, 0
+	}
+
+	type tally struct {
+		seq   uint32
+		count int
+	}
+	counts := make(map[consensus.LedgerID]tally)
+	bestSeq := vt.acceptedVoteTip.seq
+	var best consensus.LedgerID
+	negative, quorum := vt.voteConfigLocked()
+	vt.visitCurrentLocked(vt.now(), func(node consensus.NodeID, v *consensus.Validation) {
+		if !v.Full || !vt.trusted[node] || negative[node] {
+			return
+		}
+		t := counts[v.LedgerID]
+		if t.seq == 0 {
+			t.seq = v.LedgerSeq
+		}
+		t.count++
+		counts[v.LedgerID] = t
+		if t.count > quorum && t.seq > bestSeq {
+			best, bestSeq = v.LedgerID, t.seq
+		}
+	})
+	if bestSeq == vt.acceptedVoteTip.seq {
+		return consensus.LedgerID{}, 0
+	}
+	return best, bestSeq
+}
+
+func (vt *ValidationTracker) expireVotes() {
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
+	now := vt.steadyNow()
+	refresh := vt.keepLow < vt.keepHigh && !now.Before(vt.nextVoteRefresh)
+	if refresh {
+		vt.nextVoteRefresh = now.Add(validationSetExpires - validationLaggardFreshness)
+	}
+	for id, set := range vt.votes {
+		seq := set.byNode[set.first].LedgerSeq
+		if refresh && vt.keepLow <= seq && seq < vt.keepHigh {
+			set.touched = now
+		} else if now.Sub(set.touched) >= validationSetExpires {
+			delete(vt.votes, id)
+		}
+	}
+	for seq, bucket := range vt.bySequence {
+		if refresh && vt.keepLow <= seq && seq < vt.keepHigh {
+			bucket.touched = now
+		} else if now.Sub(bucket.touched) >= validationSetExpires {
+			delete(vt.bySequence, seq)
+		}
+	}
+	for nodeID, enf := range vt.seqEnforcers {
+		if now.Sub(enf.when) > validationSetExpires {
+			delete(vt.seqEnforcers, nodeID)
+		}
+	}
+}
+
+func (vt *ValidationTracker) votesLocked(id consensus.LedgerID) map[consensus.NodeID]*consensus.Validation {
+	set := vt.votes[id]
+	if set == nil {
+		return nil
+	}
+	set.touched = vt.steadyNow()
+	if retained := vt.validations[id]; retained != nil {
+		retained.touch(vt.now())
+	}
+	return set.byNode
+}
+
 // GetTrustedFullValidations returns deep-cloned trusted full validations for
 // exactly (ledgerID, ledgerSeq). The sequence filter is deliberately enforced
 // inside the tracker so every protocol voting caller sees the same evidence.
@@ -925,16 +1091,62 @@ func (vt *ValidationTracker) GetTrustedFullValidations(
 	ledgerID consensus.LedgerID,
 	ledgerSeq uint32,
 ) []*consensus.Validation {
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
+
+	return vt.cloneTrustedFullLocked(vt.votesLocked(ledgerID), ledgerSeq)
+}
+
+// ArchivedTrustedFullValidations samples the same evidence as finality
+// without extending the lifetime of any votes.
+func (vt *ValidationTracker) ArchivedTrustedFullValidations(
+	ledgerID consensus.LedgerID,
+	ledgerSeq uint32,
+) []*consensus.Validation {
 	vt.mu.RLock()
 	defer vt.mu.RUnlock()
 
-	ledgerVals, exists := vt.validations[ledgerID]
-	if !exists {
+	set := vt.validations[ledgerID]
+	if set == nil {
 		return nil
 	}
-	ledgerVals.touch(vt.now())
-	result := make([]*consensus.Validation, 0, len(ledgerVals.vals))
-	for nodeID, validation := range ledgerVals.vals {
+	return vt.cloneTrustedFullLocked(set.vals, ledgerSeq)
+}
+
+func (vt *ValidationTracker) voteConfigLocked() (map[consensus.NodeID]bool, int) {
+	if vt.roundNegUNL == nil {
+		return vt.negUNL, vt.quorum
+	}
+	disabled := 0
+	for node := range vt.roundNegUNL {
+		if vt.trusted[node] {
+			disabled++
+		}
+	}
+	return vt.roundNegUNL, consensus.ValidationQuorum(len(vt.trusted), disabled)
+}
+
+func (vt *ValidationTracker) hasLiveQuorumLocked(ledgerID consensus.LedgerID, seq uint32) bool {
+	if vt.quorumUnavailableLocked() {
+		return false
+	}
+	negative, quorum := vt.voteConfigLocked()
+	if quorum == 0 {
+		return true
+	}
+	set := vt.votes[ledgerID]
+	return set != nil && countTrustedAtSeqLocked(set.byNode, vt.trusted, negative, seq) >= quorum
+}
+
+func (vt *ValidationTracker) cloneTrustedFullLocked(
+	votes map[consensus.NodeID]*consensus.Validation,
+	ledgerSeq uint32,
+) []*consensus.Validation {
+	if votes == nil {
+		return nil
+	}
+	result := make([]*consensus.Validation, 0, len(votes))
+	for nodeID, validation := range votes {
 		if validation == nil || !validation.Full || validation.LedgerSeq != ledgerSeq || !vt.trusted[nodeID] {
 			continue
 		}
@@ -1100,7 +1312,7 @@ func countTrustedAtSeqLocked(
 	return countTrustedExcludingNegUNLLocked(ledgerVals, trusted, negUNL, &seq)
 }
 
-// GetPreferred returns the network-preferred ledger ID and sequence as
+// GetPreferred returns the network-preferred ledger and its parent as
 // decided by the ancestry trie. Parked validations whose ledger has been
 // acquired since the last poll are replayed into the trie first, so the
 // trie decides unconditionally (rippled getPreferred via withTrie,
@@ -1109,35 +1321,35 @@ func countTrustedAtSeqLocked(
 // the trie is unwired or both sources are empty. largestIssued is the
 // highest sequence this node has validated; it seeds uncommitted support
 // from earlier seqs.
-func (vt *ValidationTracker) GetPreferred(largestIssued uint32) (consensus.LedgerID, uint32, bool) {
+func (vt *ValidationTracker) GetPreferred(largestIssued uint32) (consensus.PreferredLedger, bool) {
 	vt.checkAcquired()
 
 	vt.mu.Lock()
 	defer vt.mu.Unlock()
 	if vt.trie == nil {
-		return consensus.LedgerID{}, 0, false
+		return consensus.PreferredLedger{}, false
 	}
 	var (
-		tip ledgertrie.SpanTip
+		tip consensus.PreferredLedger
 		ok  bool
 	)
 	if safeTrieCall("GetPreferred", func() {
 		tip, ok = vt.trie.GetPreferred(largestIssued)
 	}) {
 		vt.resetTrieLocked()
-		return consensus.LedgerID{}, 0, false
+		return consensus.PreferredLedger{}, false
 	}
 	if !ok {
 		return vt.acquiringMajorityLocked()
 	}
-	return tip.ID, tip.Seq, true
+	return tip, true
 }
 
 // acquiringMajorityLocked is GetPreferred's fallback when the trie holds
 // no tip: the still-acquiring ledger backed by the most trusted
 // validators, ties broken by greater ledger ID (Validations.h:857-878).
 // Caller must hold vt.mu.
-func (vt *ValidationTracker) acquiringMajorityLocked() (consensus.LedgerID, uint32, bool) {
+func (vt *ValidationTracker) acquiringMajorityLocked() (consensus.PreferredLedger, bool) {
 	var (
 		bestKey acquiringKey
 		bestN   int
@@ -1150,33 +1362,22 @@ func (vt *ValidationTracker) acquiringMajorityLocked() (consensus.LedgerID, uint
 		}
 	}
 	if bestN == 0 {
-		return consensus.LedgerID{}, 0, false
+		return consensus.PreferredLedger{}, false
 	}
-	return bestKey.id, bestKey.seq, true
+	return consensus.PreferredLedger{ID: bestKey.id, Seq: bestKey.seq}, true
 }
 
-// proposersValidated returns the count of trusted validators whose
-// MOST RECENT (highest-seq) full validation points at ledgerID. This
-// is the peer-pressure signal rippled uses in shouldCloseLedger via
-// adaptor_.proposersValidated(prevLedgerID_) at RCLConsensus.cpp:281.
-//
-// Mirrors numTrustedForLedger at Validations.h:1037-1050 — filters on
-// trusted && full and intentionally does NOT filter negUNL (negUNL
-// adjusts quorum, not the count).
+// proposersValidated counts trusted full votes for this hash even if the
+// signer has advanced or is disabled for quorum purposes.
 func (vt *ValidationTracker) proposersValidated(ledgerID consensus.LedgerID) int {
-	vt.mu.RLock()
-	defer vt.mu.RUnlock()
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
 
 	// Per-ledger map, not byNode — byNode overwrites once a validator
 	// advances, but shouldCloseLedger's peer-pressure short-circuit needs
 	// the historical count. Mirrors rippled's byLedger in RCLValidations.
-	perLedger, ok := vt.validations[ledgerID]
-	if !ok {
-		return 0
-	}
-	perLedger.touch(vt.now())
 	count := 0
-	for nodeID, v := range perLedger.vals {
+	for nodeID, v := range vt.votesLocked(ledgerID) {
 		if !vt.trusted[nodeID] {
 			continue
 		}
@@ -1198,6 +1399,10 @@ func (vt *ValidationTracker) proposersFinished(prev consensus.Ledger) int {
 	if prev == nil {
 		return 0
 	}
+	// Support can expire between the pause decision and the successor query.
+	vt.mu.Lock()
+	vt.expireCurrentLocked(vt.now().Truncate(time.Second))
+	vt.mu.Unlock()
 	prevID := prev.ID()
 	prevSeq := prev.Seq()
 	for attempt := 0; attempt < 2; attempt++ {
@@ -1347,54 +1552,39 @@ func (vt *ValidationTracker) currentNodeIDs() []consensus.NodeID {
 	return ids
 }
 
-// flushStale drops non-current validations from the steering indexes (byNode
-// + trie tips), mirroring rippled's current() sweep inside withTrie
-// (Validations.h:509-533): a silent validator must stop steering
-// preferred-ledger selection once its last validation ages past the isCurrent
-// window. Driven from the engine heartbeat because ExpireOld only runs on
-// full-validation progress — during a stall it never fires. Per-ledger
-// history (vt.validations) still ages via ExpireOld.
-func (vt *ValidationTracker) flushStale() {
-	vt.mu.Lock()
-	defer vt.mu.Unlock()
-	now := vt.now()
+func (vt *ValidationTracker) expireCurrentLocked(now time.Time) {
+	vt.visitCurrentLocked(now, nil)
+}
+
+func (vt *ValidationTracker) visitCurrentLocked(now time.Time, visit func(consensus.NodeID, *consensus.Validation)) {
 	for nodeID, v := range vt.byNode {
 		if IsCurrent(now, v.SignTime, v.SeenTime) {
+			if visit != nil {
+				visit(nodeID, v)
+			}
 			continue
 		}
 		delete(vt.byNode, nodeID)
-		vt.unparkLocked(acquiringKey{seq: v.LedgerSeq, id: v.LedgerID}, nodeID)
-		vt.removeTipLocked(nodeID)
-	}
-
-	// Age out by-seq evidence and idle enforcer floors — rippled's
-	// beast::expire(bySequence_) sweep. An enforcer idle past the window
-	// would self-reset on next use, so deleting it is equivalent.
-	for seq, bucket := range vt.bySequence {
-		if now.Sub(bucket.touched) > validationSetExpires {
-			delete(vt.bySequence, seq)
-		}
-	}
-	for nodeID, enf := range vt.seqEnforcers {
-		if now.Sub(enf.when) > validationSetExpires {
-			delete(vt.seqEnforcers, nodeID)
-		}
+		vt.removeTrieValidationLocked(nodeID, acquiringKey{seq: v.LedgerSeq, id: v.LedgerID})
 	}
 }
 
-// ExpireOld drops validations below minSeq from every index and fires
-// onStale outside the mutex. Trie tips for dropped validators are also
-// removed so phantom branchSupport doesn't linger on stale ancestors.
+// flushStale removes stale current validations and their matching trie tips.
+// The engine heartbeat runs this even when finality stalls and ExpireOld stops.
+func (vt *ValidationTracker) flushStale() {
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
+	vt.expireCurrentLocked(vt.now())
+}
+
+// ExpireOld drops old validation sets below minSeq and fires onStale
+// outside the mutex.
 //
 // A set created or read within validationSetExpires is retained even
 // below the sequence floor — rippled's access-age expiry
 // (validationSET_EXPIRES with byLedger touch) — so hot ledgers stay
-// queryable for RPC and late peers. Memory stays bounded: Add rejects
-// below the engine's minSeq gate, so a below-floor set cannot reheat
-// from the network, and it drops on the first ExpireOld after going
-// cold. The seq floor coarsely protects the recent (negative-UNL voting)
-// window, but is anchored at the validated tip; SetSeqToKeep pins the exact
-// flag-ledger window so a fast-advancing tip can't outrun the vote's read.
+// queryable for RPC and late peers. Voting history expires separately
+// during the periodic sweep.
 func (vt *ValidationTracker) ExpireOld(minSeq uint32) {
 	vt.mu.Lock()
 
@@ -1423,8 +1613,7 @@ func (vt *ValidationTracker) ExpireOld(minSeq uint32) {
 			stale = append(stale, v)
 			if latest, ok := vt.byNode[nodeID]; ok && latest == v {
 				delete(vt.byNode, nodeID)
-				vt.unparkLocked(acquiringKey{seq: v.LedgerSeq, id: v.LedgerID}, nodeID)
-				vt.removeTipLocked(nodeID)
+				vt.removeTrieValidationLocked(nodeID, acquiringKey{seq: v.LedgerSeq, id: v.LedgerID})
 			}
 		}
 		delete(vt.validations, ledgerID)
@@ -1459,6 +1648,10 @@ func (vt *ValidationTracker) flush() {
 	defer vt.mu.Unlock()
 
 	vt.validations = make(map[consensus.LedgerID]*ledgerValidations)
+	clear(vt.votes)
+	vt.acceptedVoteTip = ledgerTiming{}
+	vt.nextVoteRefresh = time.Time{}
+	vt.keepLow, vt.keepHigh = 0, 0
 	vt.byNode = make(map[consensus.NodeID]*consensus.Validation)
 	vt.bySequence = make(map[uint32]*seqValidations)
 	vt.seqEnforcers = make(map[consensus.NodeID]*seqEnforcer)

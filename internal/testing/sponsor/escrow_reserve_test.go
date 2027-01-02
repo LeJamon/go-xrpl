@@ -163,7 +163,7 @@ func requireFeeSequenceOnlyMetadata(t *testing.T, result jtx.TxResult, source *j
 	for _, node := range result.Metadata.AffectedNodes {
 		require.Equal(t, "ModifiedNode", node.NodeType)
 		require.Equal(t, "AccountRoot", node.LedgerEntryType)
-		account, ok := node.FinalFields["Account"].(string)
+		account, ok := node.FinalFields()["Account"].(string)
 		require.True(t, ok)
 		entry, ok := allowed[account]
 		require.True(t, ok, "unexpected metadata account %s", account)
@@ -177,9 +177,9 @@ func requireFeeSequenceOnlyMetadata(t *testing.T, result jtx.TxResult, source *j
 				fields = append(fields, "Balance")
 			}
 		}
-		require.Len(t, node.PreviousFields, len(fields))
+		require.Len(t, node.PreviousFields(), len(fields))
 		for _, field := range fields {
-			require.Contains(t, node.PreviousFields, field)
+			require.Contains(t, node.PreviousFields(), field)
 		}
 	}
 	require.Contains(t, seen, source.Address)
@@ -223,7 +223,7 @@ func requireDeletedEscrowMetadata(t *testing.T, result jtx.TxResult, sponsor str
 	require.NotNil(t, result.Metadata)
 	for _, node := range result.Metadata.AffectedNodes {
 		if node.NodeType == "DeletedNode" && node.LedgerEntryType == "Escrow" {
-			require.Equal(t, sponsor, node.FinalFields["Sponsor"])
+			require.Equal(t, sponsor, node.FinalFields()["Sponsor"])
 			return
 		}
 	}

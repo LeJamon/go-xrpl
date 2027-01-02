@@ -33,7 +33,8 @@ func TestProjectJSONVersionShapeAndInputIsolation(t *testing.T) {
 
 func TestProjectRawAndDeliverMaxRules(t *testing.T) {
 	raw := json.RawMessage(`{"TransactionType":"Payment","Amount":"10"}`)
-	projected, err := ProjectRaw(raw, "", 2)
+	project := RawProjector(raw, "abcdef")
+	projected, err := project(2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +47,10 @@ func TestProjectRawAndDeliverMaxRules(t *testing.T) {
 	}
 	if _, ok := got["Amount"]; ok {
 		t.Fatalf("API v2 projection retained Amount: %#v", got)
+	}
+	v1, err := project(1)
+	if err != nil || string(v1) != `{"Amount":"10","DeliverMax":"10","TransactionType":"Payment","hash":"ABCDEF"}` {
+		t.Fatalf("v1 after v2: %s, %v", v1, err)
 	}
 	if string(raw) != `{"TransactionType":"Payment","Amount":"10"}` {
 		t.Fatalf("raw input changed: %s", raw)

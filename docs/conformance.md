@@ -2,7 +2,7 @@
 
 The release oracle is the private **XRPLF/xrpld-private** tag and commit named
 by `ORACLE_TAG` and `ORACLE_COMMIT` in
-[`pin.env`](../internal/testutil/rippled/pin.env); `ORACLE_CHECKOUT` is its
+[`pin.env`](https://github.com/LeJamon/go-xrpl/blob/main/internal/testutil/rippled/pin.env); `ORACLE_CHECKOUT` is its
 clean local checkout. A public corpus or a version string alone cannot
 establish parity with that source. Release sign-off, recorded in
 `docs/release-<tag>.md`, remains a separate gate.
@@ -114,4 +114,4 @@ it cannot silently exclude Batch, Vault or other v4 cases.
 
 - [Architecture](architecture.md) describes the transaction pipeline.
 - [Upgrading rippled](upgrading-rippled.md) is the runbook for moving to the next release.
-- [Contributing](../CONTRIBUTING.md) describes the oracle-based implementation workflow.
+- [Contributing](https://github.com/LeJamon/go-xrpl/blob/main/CONTRIBUTING.md) describes the oracle-based implementation workflow.

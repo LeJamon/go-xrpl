@@ -157,6 +157,55 @@ func TestMessageSuppression_PeerAssociationsExpireAsOneEntry(t *testing.T) {
 	assert.True(t, s.peerHasHash(hash, 22))
 }
 
+func TestMessageSuppression_LocalValidationSurvivesPeerTurnover(t *testing.T) {
+	router := &Router{
+		messageSeen:    newMessageSuppression(time.Minute, 2),
+		ownValidations: newMessageSuppression(messageDedupTTL, messageDedupMaxEntries),
+		gossip:         &noopSender{},
+	}
+	validation := buildTestValidation()
+	msg, err := validationToMessageChecked(validation)
+	require.NoError(t, err)
+	hash := hashValidationSuppression(msg.Validation)
+
+	router.suppressOwnValidation(validation)
+	router.messageSeen.observe([32]byte{1})
+	router.messageSeen.observe([32]byte{2})
+	router.messageSeen.observe([32]byte{3})
+
+	firstSeen, bad := router.observeValidation(hash, 7)
+	require.False(t, firstSeen, "a current own validation must stay suppressed after peer-cache turnover")
+	require.False(t, bad)
+	require.Len(t, router.messageSeen.entries, 2, "peer traffic remains bounded independently")
+}
+
+func TestMessageSuppression_LocalValidationExpires(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	router := &Router{
+		messageSeen:    newMessageSuppression(messageDedupTTL, messageDedupMaxEntries),
+		ownValidations: newMessageSuppression(messageDedupTTL, messageDedupMaxEntries),
+		gossip:         &noopSender{},
+	}
+	clock := func() time.Time { return now }
+	router.messageSeen.now = clock
+	router.ownValidations.now = clock
+	validation := buildTestValidation()
+	msg, err := validationToMessageChecked(validation)
+	require.NoError(t, err)
+	hash := hashValidationSuppression(msg.Validation)
+
+	router.suppressOwnValidation(validation)
+	firstSeen, bad := router.observeValidation(hash, 7)
+	require.False(t, firstSeen)
+	require.False(t, bad)
+
+	now = now.Add(messageDedupTTL)
+	firstSeen, bad = router.observeValidation(hash, 7)
+	require.True(t, firstSeen, "an expired own validation must be eligible for normal ingress handling")
+	require.False(t, bad)
+	require.NotContains(t, router.ownValidations.entries, hash)
+}
+
 func TestMessageSuppression_AllowRetryRemovesWholeEntry(t *testing.T) {
 	s := newMessageSuppression(time.Minute, 4)
 	hash := [32]byte{1}
@@ -228,45 +277,64 @@ func TestTransactionSuppressionClaimIsAtomic(t *testing.T) {
 	close(start)
 	workers.Wait()
 	require.Equal(t, int32(1), processed.Load())
-	require.Len(t, cache.releasePeers(hash), 64)
+	peers, ok := cache.shouldRelay(hash, 0)
+	require.True(t, ok)
+	require.Len(t, peers, 64)
 }
 
-func TestTransactionSuppressionReleasePeersMovesSet(t *testing.T) {
+func TestTransactionSuppressionRelaysOncePerInterval(t *testing.T) {
+	now := time.Unix(1_000, 0)
 	cache := newTransactionSuppression(5*time.Minute, 64)
-	var hash [32]byte
-	hash[0] = 1
+	cache.now = func() time.Time { return now }
+	hash := [32]byte{1}
 
 	cache.claim(hash, 11)
 	cache.claim(hash, 12)
-	first := cache.releasePeers(hash)
-	require.Equal(t, map[uint64]struct{}{11: {}, 12: {}}, first)
-	require.Empty(t, cache.releasePeers(hash))
+	first, ok := cache.shouldRelay(hash, 13)
+	require.True(t, ok)
+	require.Equal(t, map[uint64]struct{}{11: {}, 12: {}, 13: {}}, first)
 
-	cache.claim(hash, 13)
-	second := cache.releasePeers(hash)
-	require.Equal(t, map[uint64]struct{}{13: {}}, second)
-	require.Equal(t, map[uint64]struct{}{11: {}, 12: {}}, first)
+	cache.claim(hash, 14)
+	now = now.Add(transactionRelayInterval - time.Second)
+	_, ok = cache.shouldRelay(hash, 15)
+	require.False(t, ok)
+
+	now = now.Add(time.Second)
+	second, ok := cache.shouldRelay(hash, 0)
+	require.True(t, ok)
+	require.Equal(t, map[uint64]struct{}{14: {}, 15: {}}, second)
+	require.Equal(t, map[uint64]struct{}{11: {}, 12: {}, 13: {}}, first)
+
+	unseen, ok := cache.shouldRelay([32]byte{2}, 0)
+	require.True(t, ok)
+	require.Empty(t, unseen)
+	_, ok = cache.shouldRelay([32]byte{2}, 0)
+	require.False(t, ok)
 }
 
-func TestTransactionRelaySkipIncludesDuplicateSources(t *testing.T) {
-	cache := newTransactionSuppression(5*time.Minute, 64)
-	router := &Router{txSeen: cache}
-	var hash [32]byte
-	hash[0] = 1
-
-	cache.claim(hash, 3)
-	cache.claim(hash, 4)
-	require.Equal(t,
-		map[peermanagement.PeerID]struct{}{3: {}, 4: {}},
-		router.transactionRelaySkip(hash, 3),
-	)
-
-	var missing [32]byte
-	missing[0] = 2
-	require.Equal(t,
-		map[peermanagement.PeerID]struct{}{3: {}},
-		router.transactionRelaySkip(missing, 3),
-	)
+func TestTransactionRelaySurvivesProcessCacheEviction(t *testing.T) {
+	now := time.Unix(1_000, 0)
+	cache := newTransactionSuppression(5*time.Minute, 1)
+	cache.now = func() time.Time { return now }
+	first, second := [32]byte{1}, [32]byte{2}
+	_, ok := cache.shouldRelay(first, 1)
+	require.True(t, ok)
+	now = now.Add(time.Second)
+	_, ok = cache.shouldRelay(second, 2)
+	require.True(t, ok)
+	require.NotContains(t, cache.entries, first)
+	_, ok = cache.shouldRelay(first, 3)
+	require.False(t, ok)
+	now = now.Add(transactionRelayInterval - time.Second)
+	peers, ok := cache.shouldRelay(first, 0)
+	require.True(t, ok)
+	require.Contains(t, peers, uint64(3))
+	_, ok = cache.shouldRelay(second, 0)
+	require.False(t, ok)
+	now = now.Add(transactionRelayInterval)
+	_, ok = cache.shouldRelay(second, 0)
+	require.True(t, ok)
+	require.Len(t, cache.relayed, 1)
 }
 
 func TestTransactionSuppressionVerdictAndIntervals(t *testing.T) {
@@ -291,6 +359,12 @@ func TestTransactionSuppressionVerdictAndIntervals(t *testing.T) {
 	require.True(t, bad)
 
 	now = now.Add(5 * time.Minute)
+	shouldProcess, bad = cache.claim(hash, 0)
+	require.True(t, shouldProcess)
+	require.True(t, bad)
+
+	now = now.Add(5 * time.Minute)
+	cache.claim([32]byte{2}, 0)
 	shouldProcess, bad = cache.claim(hash, 0)
 	require.True(t, shouldProcess)
 	require.False(t, bad)

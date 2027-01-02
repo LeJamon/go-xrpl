@@ -458,98 +458,68 @@ func (n *NFTokenPage) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (n *NFTokenPage) emitAll(out map[string]any, skipDefault bool) {
-	if n.present&nftokenpageBitPreviousPageMin != 0 && !(skipDefault && isZeroHexString(n.PreviousPageMin)) {
-		out["PreviousPageMin"] = n.PreviousPageMin
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (n *NFTokenPage) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*NFTokenPage)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if n.present&nftokenpageBitNextPageMin != 0 && !(skipDefault && isZeroHexString(n.NextPageMin)) {
-		out["NextPageMin"] = n.NextPageMin
+	var err error
+	if n.present&nftokenpageBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&nftokenpageBitFlags == 0 || n.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), n.Flags)
 	}
-	if n.present&nftokenpageBitNFTokens != 0 && !(skipDefault && len(n.NFTokens) == 0) {
-		out["NFTokens"] = nftokensToAny(n.NFTokens)
+	if n.present&nftokenpageBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), n.PreviousTxnLgrSeq)
 	}
-	if n.present&nftokenpageBitFlags != 0 && !(skipDefault && n.Flags == 0) {
-		out["Flags"] = n.Flags
+	if n.present&nftokenpageBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), n.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if n.present&nftokenpageBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(n.LedgerIndex)) {
-		out["LedgerIndex"] = n.LedgerIndex
+	if n.present&nftokenpageBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(n.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&nftokenpageBitLedgerIndex == 0 || n.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), n.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if n.present&nftokenpageBitSponsor != 0 && !(skipDefault && n.Sponsor == "") {
-		out["Sponsor"] = n.Sponsor
+	if n.present&nftokenpageBitPreviousPageMin != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(n.PreviousPageMin))) &&
+		(section != MetaPreviousFields || other.present&nftokenpageBitPreviousPageMin == 0 || n.PreviousPageMin != other.PreviousPageMin) {
+		if dst, err = appendHash(append(dst, 0x50, 0x1A), n.PreviousPageMin, 32); err != nil {
+			return nil, err
+		}
 	}
+	if n.present&nftokenpageBitNextPageMin != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(n.NextPageMin))) &&
+		(section != MetaPreviousFields || other.present&nftokenpageBitNextPageMin == 0 || n.NextPageMin != other.NextPageMin) {
+		if dst, err = appendHash(append(dst, 0x50, 0x1B), n.NextPageMin, 32); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&nftokenpageBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&nftokenpageBitSponsor == 0 || n.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), n.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&nftokenpageBitNFTokens != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(n.NFTokens) == 0)) &&
+		(section != MetaPreviousFields || other.present&nftokenpageBitNFTokens == 0 || !equalNFTokens(n.NFTokens, other.NFTokens)) {
+		if dst, err = appendNFTokens(append(dst, 0xFA), n.NFTokens); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (n *NFTokenPage) EmitNewFields(out map[string]any) {
-	n.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (n *NFTokenPage) EmitFinalFields(out map[string]any) {
-	n.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (n *NFTokenPage) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*NFTokenPage)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "PreviousPageMin", prv.PreviousPageMin, n.PreviousPageMin, prv.present&nftokenpageBitPreviousPageMin, n.present&nftokenpageBitPreviousPageMin)
-	emitIfChangedString(out, "NextPageMin", prv.NextPageMin, n.NextPageMin, prv.present&nftokenpageBitNextPageMin, n.present&nftokenpageBitNextPageMin)
-	emitIfChangedNFTokens(out, "NFTokens", prv.NFTokens, n.NFTokens, prv.present&nftokenpageBitNFTokens, n.present&nftokenpageBitNFTokens)
-	emitIfChangedUint32(out, "Flags", prv.Flags, n.Flags, prv.present&nftokenpageBitFlags, n.present&nftokenpageBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, n.LedgerIndex, prv.present&nftokenpageBitLedgerIndex, n.present&nftokenpageBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, n.Sponsor, prv.present&nftokenpageBitSponsor, n.present&nftokenpageBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (n *NFTokenPage) EmitChangeOrigFields(out map[string]any) {
-	if n.present&nftokenpageBitPreviousPageMin != 0 {
-		out["PreviousPageMin"] = n.PreviousPageMin
-	}
-	if n.present&nftokenpageBitNextPageMin != 0 {
-		out["NextPageMin"] = n.NextPageMin
-	}
-	if n.present&nftokenpageBitNFTokens != 0 {
-		out["NFTokens"] = nftokensToAny(n.NFTokens)
-	}
-	if n.present&nftokenpageBitFlags != 0 {
-		out["Flags"] = n.Flags
-	}
-	if n.present&nftokenpageBitLedgerIndex != 0 {
-		out["LedgerIndex"] = n.LedgerIndex
-	}
-	if n.present&nftokenpageBitSponsor != 0 {
-		out["Sponsor"] = n.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (n *NFTokenPage) EmitDeleteFinalFields(out map[string]any) {
-	n.emitAll(out, false)
-	if n.present&nftokenpageBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = n.PreviousTxnID
-	}
-	if n.present&nftokenpageBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = n.PreviousTxnLgrSeq
-	}
-}
-
-func (n *NFTokenPage) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	n.EmitPreviousFields(prev, out)
+func (n *NFTokenPage) changeOrigPresent() uint64 {
+	return n.present & (nftokenpageBitPreviousPageMin | nftokenpageBitNextPageMin | nftokenpageBitNFTokens | nftokenpageBitFlags | nftokenpageBitLedgerIndex | nftokenpageBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

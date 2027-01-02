@@ -188,15 +188,15 @@ func requireAccountMetadata(t *testing.T, result jtx.TxResult, beforeBalance uin
 		}
 	}
 	require.NotNil(t, accountNode)
-	require.Equal(t, account.Address, accountNode.FinalFields["Account"])
+	require.Equal(t, account.Address, accountNode.FinalFields()["Account"])
 	require.Equal(t, beforeBalance, env.Balance(account)+env.BaseFee())
 	require.Equal(t, beforeSequence+1, env.Seq(account))
 	require.Equal(t, beforeOwnerCount, env.OwnerCount(account))
-	require.Equal(t, fmt.Sprintf("%d", beforeBalance), accountNode.PreviousFields["Balance"])
-	require.Equal(t, beforeSequence, accountNode.PreviousFields["Sequence"])
-	require.Equal(t, fmt.Sprintf("%d", env.Balance(account)), accountNode.FinalFields["Balance"])
-	require.Equal(t, beforeSequence+1, accountNode.FinalFields["Sequence"])
-	require.Equal(t, beforeOwnerCount, accountNode.FinalFields["OwnerCount"])
+	require.Equal(t, fmt.Sprintf("%d", beforeBalance), accountNode.PreviousFields()["Balance"])
+	require.Equal(t, beforeSequence, accountNode.PreviousFields()["Sequence"])
+	require.Equal(t, fmt.Sprintf("%d", env.Balance(account)), accountNode.FinalFields()["Balance"])
+	require.Equal(t, beforeSequence+1, accountNode.FinalFields()["Sequence"])
+	require.Equal(t, beforeOwnerCount, accountNode.FinalFields()["OwnerCount"])
 }
 
 func TestVaultWithdrawMPTHoldingCreateAndShareDelete(t *testing.T) {
@@ -258,31 +258,31 @@ func TestVaultWithdrawMPTHoldingCreateAndShareDelete(t *testing.T) {
 								"Account":           f.depositor.Address,
 								"MPTAmount":         "1000",
 								"MPTokenIssuanceID": mptutil.EncodeID(f.assetID),
-							}, created.NewFields)
+							}, created.NewFields())
 
 							deleted := metadataNode(t, result.Metadata, "DeletedNode", "MPToken", keyIndex(f.shareHold))
 							require.NotNil(t, deleted)
-							require.Equal(t, f.depositor.Address, deleted.FinalFields["Account"])
-							require.Equal(t, mptutil.EncodeID(f.shareID), deleted.FinalFields["MPTokenIssuanceID"])
-							require.Equal(t, "1000", deleted.PreviousFields["MPTAmount"])
+							require.Equal(t, f.depositor.Address, deleted.FinalFields()["Account"])
+							require.Equal(t, mptutil.EncodeID(f.shareID), deleted.FinalFields()["MPTokenIssuanceID"])
+							require.Equal(t, "1000", deleted.PreviousFields()["MPTAmount"])
 
 							pseudoHold := keylet.MPTokenByID(f.assetID, f.vaultAcct)
 							modifiedHold := metadataNode(t, result.Metadata, "ModifiedNode", "MPToken", keyIndex(pseudoHold))
 							require.NotNil(t, modifiedHold)
-							require.Equal(t, "1000", modifiedHold.PreviousFields["MPTAmount"])
-							require.NotContains(t, modifiedHold.FinalFields, "MPTAmount")
+							require.Equal(t, "1000", modifiedHold.PreviousFields()["MPTAmount"])
+							require.NotContains(t, modifiedHold.FinalFields(), "MPTAmount")
 
 							shareIssuance := metadataNode(t, result.Metadata, "ModifiedNode", "MPTokenIssuance", keyIndex(keylet.MPTIssuance(f.shareID)))
 							require.NotNil(t, shareIssuance)
-							require.Equal(t, "1000", shareIssuance.PreviousFields["OutstandingAmount"])
-							require.Equal(t, "0", shareIssuance.FinalFields["OutstandingAmount"])
+							require.Equal(t, "1000", shareIssuance.PreviousFields()["OutstandingAmount"])
+							require.Equal(t, "0", shareIssuance.FinalFields()["OutstandingAmount"])
 
 							vaultNode := metadataNode(t, result.Metadata, "ModifiedNode", "Vault", keyIndex(f.vaultKey))
 							require.NotNil(t, vaultNode)
-							require.Equal(t, "1000", vaultNode.PreviousFields["AssetsTotal"])
-							require.Equal(t, "1000", vaultNode.PreviousFields["AssetsAvailable"])
-							require.NotContains(t, vaultNode.FinalFields, "AssetsTotal")
-							require.NotContains(t, vaultNode.FinalFields, "AssetsAvailable")
+							require.Equal(t, "1000", vaultNode.PreviousFields()["AssetsTotal"])
+							require.Equal(t, "1000", vaultNode.PreviousFields()["AssetsAvailable"])
+							require.NotContains(t, vaultNode.FinalFields(), "AssetsTotal")
+							require.NotContains(t, vaultNode.FinalFields(), "AssetsAvailable")
 
 							var directoryNode *tx.AffectedNode
 							for i := range result.Metadata.AffectedNodes {
@@ -292,9 +292,9 @@ func TestVaultWithdrawMPTHoldingCreateAndShareDelete(t *testing.T) {
 								}
 							}
 							require.NotNil(t, directoryNode)
-							require.Equal(t, f.depositor.Address, directoryNode.FinalFields["Owner"])
-							require.Equal(t, directoryNode.LedgerIndex, directoryNode.FinalFields["RootIndex"])
-							require.EqualValues(t, 0, directoryNode.FinalFields["Flags"])
+							require.Equal(t, f.depositor.Address, directoryNode.FinalFields()["Owner"])
+							require.Equal(t, directoryNode.LedgerIndex, directoryNode.FinalFields()["RootIndex"])
+							require.EqualValues(t, 0, directoryNode.FinalFields()["Flags"])
 
 							require.Equal(t, beforeBalance-f.env.BaseFee(), f.env.Balance(f.depositor))
 							require.Equal(t, beforeSequence+1, f.env.Seq(f.depositor))

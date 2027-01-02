@@ -76,7 +76,7 @@ func applyModify(t *testing.T, bookKey [32]byte, orig, cur []byte, txHash [32]by
 		out = append(out, affectedView{
 			idx:       an.LedgerIndex,
 			nodeType:  an.NodeType,
-			prevTxnID: an.PreviousTxnID,
+			prevTxnID: an.PreviousTxnID(),
 		})
 	}
 	return out

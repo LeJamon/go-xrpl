@@ -115,8 +115,9 @@ func TestRelayTransactionSkippingMultiplePeersReducePath(t *testing.T) {
 	require.NoError(t, err)
 
 	o := &Overlay{
-		cfg:   Config{EnableTxReduceRelay: true, TxReduceRelayMinPeers: 2, TxRelayPercentage: 50},
-		peers: make(map[PeerID]*Peer),
+		cfg:              Config{EnableTxReduceRelay: true, TxReduceRelayMinPeers: 2, TxRelayPercentage: 50},
+		peers:            make(map[PeerID]*Peer),
+		txRecordProvider: func([32]byte) (TxRecord, bool) { return TxRecord{RawTransaction: []byte{0xAA}}, true },
 	}
 	for id := PeerID(1); id <= 5; id++ {
 		o.peers[id] = relayTestPeer(t, ident, id, true)
@@ -158,8 +159,9 @@ func TestRelayTransaction_ReducePathSelectsSubset(t *testing.T) {
 	require.NoError(t, err)
 
 	o := &Overlay{
-		cfg:   Config{EnableTxReduceRelay: true, TxReduceRelayMinPeers: 2, TxRelayPercentage: 50},
-		peers: make(map[PeerID]*Peer),
+		cfg:              Config{EnableTxReduceRelay: true, TxReduceRelayMinPeers: 2, TxRelayPercentage: 50},
+		peers:            make(map[PeerID]*Peer),
+		txRecordProvider: func([32]byte) (TxRecord, bool) { return TxRecord{RawTransaction: []byte{0xAA}}, true },
 	}
 	o.peers[1] = relayTestPeer(t, ident, 1, true) // origin, enabled → enabledInSkip
 	enabled := []PeerID{2, 3, 4, 5}
@@ -198,9 +200,14 @@ func TestRelayTransaction_ReducePathSelectsSubset(t *testing.T) {
 func TestRelayTransaction_DerivesHashForSuppressedPeers(t *testing.T) {
 	ident, err := NewIdentity()
 	require.NoError(t, err)
+	providerCalls := 0
 	o := &Overlay{
 		cfg:   Config{EnableTxReduceRelay: true, TxReduceRelayMinPeers: 1, TxRelayPercentage: 0},
 		peers: make(map[PeerID]*Peer),
+		txRecordProvider: func([32]byte) (TxRecord, bool) {
+			providerCalls++
+			return TxRecord{RawTransaction: []byte{0xAA}}, true
+		},
 	}
 	o.peers[1] = relayTestPeer(t, ident, 1, true)
 	for id := PeerID(2); id <= 3; id++ {
@@ -221,6 +228,37 @@ func TestRelayTransaction_DerivesHashForSuppressedPeers(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 2, queued, "the suppressed peers must retain the derived tx hash")
+	assert.Equal(t, 1, providerCalls, "the transaction provider is checked once for all suppressed peers")
+}
+
+func TestRelayTransaction_UnavailableBlobFallsBackToFullRelay(t *testing.T) {
+	ident, err := NewIdentity()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name     string
+		provider func([32]byte) (TxRecord, bool)
+	}{
+		{"no provider", nil},
+		{"cache admission declined", func([32]byte) (TxRecord, bool) { return TxRecord{}, false }},
+		{"empty record", func([32]byte) (TxRecord, bool) { return TxRecord{}, true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := &Overlay{
+				cfg:              Config{EnableTxReduceRelay: true, TxReduceRelayMinPeers: 1},
+				peers:            make(map[PeerID]*Peer),
+				txRecordProvider: tc.provider,
+			}
+			for id := PeerID(1); id <= 3; id++ {
+				o.peers[id] = relayTestPeer(t, ident, id, true)
+			}
+			o.RelayTransaction(1, relayTestFrame(t))
+			require.False(t, gotFrame(o.peers[1]))
+			for id := PeerID(2); id <= 3; id++ {
+				assert.True(t, gotFrame(o.peers[id]), "peer %d needs the full frame", id)
+				assert.Zero(t, o.peers[id].txQueueLen())
+			}
+		})
+	}
 }
 
 func TestRelayTransaction_InvalidFrameFallsBackToFullRelay(t *testing.T) {
@@ -245,8 +283,9 @@ func TestRelayTransaction_FullQueueSendFailureRetainsBoundedQueue(t *testing.T) 
 	ident, err := NewIdentity()
 	require.NoError(t, err)
 	o := &Overlay{
-		cfg:   Config{EnableTxReduceRelay: true, TxReduceRelayMinPeers: 1, TxRelayPercentage: 0},
-		peers: make(map[PeerID]*Peer),
+		cfg:              Config{EnableTxReduceRelay: true, TxReduceRelayMinPeers: 1, TxRelayPercentage: 0},
+		peers:            make(map[PeerID]*Peer),
+		txRecordProvider: func([32]byte) (TxRecord, bool) { return TxRecord{RawTransaction: []byte{0xAA}}, true },
 	}
 	origin := relayTestPeer(t, ident, 1, true)
 	suppressed := relayTestPeer(t, ident, 2, true)

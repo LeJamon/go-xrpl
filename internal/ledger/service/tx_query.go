@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/bits"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -15,6 +17,7 @@ import (
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/localtxs"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
@@ -182,11 +185,19 @@ func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, 
 		}
 		return nil, submitErr
 	}
+	relay := outcome.Applied || (!failHard && outcome.Result == ter.TerQUEUED)
+	// While the node is behind, the failure may only come from its stale ledger.
+	if !relay && !failHard && signatureEligible && !s.isFull() {
+		relay = true
+		s.rememberRelayTransaction(ptx.Hash, blob, false)
+	}
 	currentSeq := current.Sequence()
 	result := &query.SubmitResult{
 		Result:        outcome.Result,
 		Applied:       outcome.Applied,
 		Kept:          kept || outcome.Result == ter.TerQUEUED,
+		Relay:         relay,
+		Hash:          ptx.Hash,
 		Fee:           outcome.Fee,
 		Metadata:      outcome.Metadata,
 		Message:       outcome.Message,
@@ -201,6 +212,20 @@ func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, 
 	}
 
 	return result, nil
+}
+
+func (s *Service) isFull() bool {
+	s.mu.RLock()
+	serverStateFunc := s.serverStateFunc
+	s.mu.RUnlock()
+	if serverStateFunc == nil {
+		return true
+	}
+	switch serverStateFunc() {
+	case "full", "proposing", "validating":
+		return true
+	}
+	return false
 }
 
 // submitLedgerState derives the four submit-state fields from the same
@@ -612,7 +637,7 @@ func (s *Service) GetTransaction(txHash [32]byte) (*query.TransactionResult, err
 	return result, err
 }
 
-func (s *Service) getCachedTransaction(txHash [32]byte) (*query.TransactionResult, error) {
+func (s *Service) getCachedTransaction(ctx context.Context, txHash [32]byte) (*query.TransactionResult, error) {
 	s.mu.RLock()
 	openResult, found, openErr := s.getOpenTransactionLocked(txHash)
 	queue := s.txQueue
@@ -624,7 +649,7 @@ func (s *Service) getCachedTransaction(txHash [32]byte) (*query.TransactionResul
 		return openResult, nil
 	}
 
-	historyResult, historyErr := s.getHistoricalTransaction(txHash)
+	historyResult, historyErr := s.getHistoricalTransaction(ctx, txHash)
 	if historyErr == nil {
 		return historyResult, nil
 	}
@@ -650,67 +675,202 @@ func (s *Service) getCachedTransaction(txHash [32]byte) (*query.TransactionResul
 	return nil, svcerr.ErrTxnNotFound
 }
 
-func (s *Service) getHistoricalTransaction(txHash [32]byte) (*query.TransactionResult, error) {
+func (s *Service) getHistoricalTransaction(ctx context.Context, txHash [32]byte) (*query.TransactionResult, error) {
 	s.historyComponent.mu.RLock()
-	defer s.historyComponent.mu.RUnlock()
-
 	// Look up which ledger contains this transaction
 	ledgerSeq, found := s.txIndex[txHash]
 	if !found {
+		s.historyComponent.mu.RUnlock()
 		return nil, svcerr.ErrTxnNotFound
 	}
 
 	// Get the ledger
 	l, ok := s.ledgerHistory[ledgerSeq]
+	s.historyComponent.mu.RUnlock()
 	if !ok {
 		return nil, svcerr.ErrLedgerNotFound
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	validated := l.IsValidated()
+	if tip := s.GetValidatedLedger(); tip != nil && tip.IsValidated() && ledgerSeq <= tip.Sequence() {
+		canonical, known, err := s.canonicalValidatedLedgerHash(ctx, tip, ledgerSeq)
+		if err != nil {
+			return nil, err
+		}
+		if known {
+			if canonical != l.Hash() {
+				return nil, svcerr.ErrTxnNotFound
+			}
+			validated = true
+		} else if !validated {
+			return nil, svcerr.ErrTxnNotFound
+		}
+	}
 
 	// Get the transaction data
-	txData, found, err := l.GetTransaction(txHash)
+	txData, found, err := l.GetTransactionContext(ctx, txHash)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get transaction: %w", err)
 	}
 	if !found {
 		return nil, fmt.Errorf("%w: not found in ledger", svcerr.ErrTxnNotFound)
 	}
-	txIndex, ok := tx.TransactionIndexFromTxWithMetaBlob(txData)
-	if !ok {
-		txIndex = invalidTransactionIndex
-	}
-
+	// Validated hits still go through SQL. Decode only the result we return.
 	return &query.TransactionResult{
 		TxData:      txData,
+		TxIndex:     invalidTransactionIndex,
 		LedgerIndex: ledgerSeq,
 		LedgerHash:  l.Hash(),
-		Validated:   l.IsValidated(),
-		TxIndex:     txIndex,
+		Validated:   validated,
 		CloseTime:   protocol.RippleSeconds(l.CloseTime()),
 	}, nil
 }
 
+func prepareCachedTransaction(result *query.TransactionResult) {
+	if result.LedgerIndex == 0 {
+		return
+	}
+	if json.Valid(result.TxData) {
+		if index, ok := tx.TransactionIndexFromTxWithMetaBlob(result.TxData); ok {
+			result.TxIndex = index
+		}
+		return
+	}
+	_, meta, err := tx.SplitTxWithMetaBlob(result.TxData)
+	if err != nil {
+		return
+	}
+	result.DecodedMeta, result.TxIndex = transactionMetadata(meta)
+}
+
+func transactionMetadata(data []byte) (map[string]any, uint32) {
+	fields, index, ok := tx.DecodeMetadataWithIndex(data)
+	if !ok {
+		index = invalidTransactionIndex
+	}
+	return fields, index
+}
+
 func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*query.LedgerContext, error) {
-	if l, err := s.GetLedgerBySequence(sequence); err == nil && l != nil {
-		return &query.LedgerContext{Hash: l.Hash(), CloseTime: protocol.RippleSeconds(l.CloseTime())}, nil
+	history, _, expectedHash, complete, err := s.lookupLedgerBySequenceContext(ctx, sequence)
+	if err != nil {
+		return nil, err
+	}
+	canonical, known, err := s.canonicalValidatedLedgerHash(ctx, s.GetValidatedLedger(), sequence)
+	if err != nil {
+		return nil, err
+	}
+	if known {
+		expectedHash = canonical
+	}
+	haveHash := complete || known
+	if history != nil && (haveHash || history.IsValidated()) {
+		if context, ok := ledgerContextFromLedger(history, sequence, haveHash, expectedHash); ok {
+			return context, nil
+		}
+	}
+
+	if haveHash {
+		s.historyComponent.mu.RLock()
+		cached := s.persistedLedgers[expectedHash]
+		s.historyComponent.mu.RUnlock()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if cached != nil {
+			if context, ok := ledgerContextFromLedger(cached, sequence, true, expectedHash); ok {
+				return context, nil
+			}
+		}
 	}
 
 	s.mu.RLock()
 	db := s.relationalDB
+	nodeStore := s.nodeStore
 	s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// NodeStore writes precede relational publication. When completion state
+	// supplies the exact canonical hash, a header-only fetch closes that lag
+	// without constructing either SHAMap root.
+	if haveHash && nodeStore != nil {
+		stored, err := s.loadStoredLedgerHeaderByHash(ctx, expectedHash)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err == nil && stored != nil && stored.LedgerIndex == sequence && stored.Hash == expectedHash {
+			stillCurrent, err := s.ledgerContextCompletionCurrent(ctx, sequence, complete, stored.Hash)
+			if err != nil {
+				return nil, err
+			}
+			if stillCurrent {
+				return ledgerContextFromHeader(*stored), nil
+			}
+		}
+	}
+
 	if db == nil {
 		return nil, svcerr.ErrLedgerNotFound
 	}
-	info, err := db.Ledger().GetLedgerInfoBySeq(ctx, relationaldb.LedgerIndex(sequence))
+	ledgerRepo := db.Ledger()
+	if ledgerRepo == nil {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	info, err := ledgerRepo.GetLedgerInfoBySeq(ctx, relationaldb.LedgerIndex(sequence))
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if err != nil {
 		return nil, err
 	}
-	if info == nil {
+	if info == nil || uint32(info.Sequence) != sequence || (haveHash && [32]byte(info.Hash) != expectedHash) {
+		return nil, svcerr.ErrLedgerNotFound
+	}
+	stillCurrent, err := s.ledgerContextCompletionCurrent(ctx, sequence, complete, [32]byte(info.Hash))
+	if err != nil {
+		return nil, err
+	}
+	if !stillCurrent {
 		return nil, svcerr.ErrLedgerNotFound
 	}
 	return &query.LedgerContext{
 		Hash:      [32]byte(info.Hash),
 		CloseTime: protocol.RippleSeconds(info.CloseTime),
 	}, nil
+}
+
+func ledgerContextFromHeader(h header.LedgerHeader) *query.LedgerContext {
+	return &query.LedgerContext{Hash: h.Hash, CloseTime: protocol.RippleSeconds(h.CloseTime)}
+}
+
+func ledgerContextFromLedger(l *ledger.Ledger, sequence uint32, complete bool, expectedHash [32]byte) (*query.LedgerContext, bool) {
+	h := l.Header()
+	if h.LedgerIndex != sequence || (complete && h.Hash != expectedHash) {
+		return nil, false
+	}
+	return ledgerContextFromHeader(h), true
+}
+
+func (s *Service) ledgerContextCompletionCurrent(ctx context.Context, sequence uint32, wasComplete bool, hash [32]byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.completeMu.RLock()
+	currentHash, currentComplete := s.completeLedgerHashes[sequence]
+	currentComplete = currentComplete && s.completedLedgers != nil && s.completedLedgers.contains(sequence)
+	s.completeMu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if wasComplete && !currentComplete {
+		return false, nil
+	}
+	return !currentComplete || currentHash == hash, nil
 }
 
 // GetTransactionWithRange returns an unvalidated in-memory transaction before
@@ -723,7 +883,7 @@ func (s *Service) GetTransactionWithRange(ctx context.Context, txHash [32]byte, 
 }
 
 func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRange *relationaldb.LedgerRange) (*query.TransactionResult, relationaldb.TxSearchResult, error) {
-	cached, cacheErr := s.getCachedTransaction(txHash)
+	cached, cacheErr := s.getCachedTransaction(ctx, txHash)
 	if cacheErr != nil && !errors.Is(cacheErr, svcerr.ErrTxnNotFound) {
 		return nil, relationaldb.TxSearchUnknown, cacheErr
 	}
@@ -731,9 +891,13 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 	db := s.relationalDB
 	s.mu.RUnlock()
 	if cacheErr == nil && !cached.Validated {
+		prepareCachedTransaction(cached)
 		return cached, relationaldb.TxSearchAll, nil
 	}
 	if db == nil || db.Transaction() == nil {
+		if cacheErr == nil {
+			prepareCachedTransaction(cached)
+		}
 		return cached, relationaldb.TxSearchUnknown, cacheErr
 	}
 
@@ -752,6 +916,10 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 		}
 	}
 	if dbResult == nil {
+		if cacheErr == nil && s.cachedCanonicalResident(cached) {
+			prepareCachedTransaction(cached)
+			return cached, searched, nil
+		}
 		return nil, searched, svcerr.ErrTxnNotFound
 	}
 
@@ -767,11 +935,7 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 	txData = append(txData, vlTx...)
 	txData = append(txData, vlMeta...)
 
-	txIndex, ok := tx.TransactionIndexFromMetadata(dbResult.TxnMeta)
-	if !ok {
-		txIndex = invalidTransactionIndex
-	}
-
+	decodedMeta, txIndex := transactionMetadata(dbResult.TxnMeta)
 	var ledgerHash [32]byte
 	var closeTime int64
 	validated := false
@@ -786,16 +950,35 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 		ledgerHash = [32]byte(ledgerInfo.Hash)
 		closeTime = protocol.RippleSeconds(ledgerInfo.CloseTime)
 		validated = dbResult.Status == "validated"
+		tip := s.GetValidatedLedger()
+		canonical, known, canonicalErr := s.canonicalValidatedLedgerHash(ctx, tip, uint32(dbResult.LedgerSeq))
+		if canonicalErr != nil {
+			return nil, searched, canonicalErr
+		}
+		if known && canonical != ledgerHash {
+			return nil, searched, svcerr.ErrTxnNotFound
+		}
 	}
 
 	return &query.TransactionResult{
 		TxData:      txData,
+		DecodedMeta: decodedMeta,
 		LedgerIndex: uint32(dbResult.LedgerSeq),
 		LedgerHash:  ledgerHash,
 		Validated:   validated,
 		TxIndex:     txIndex,
 		CloseTime:   closeTime,
 	}, searched, nil
+}
+
+func (s *Service) cachedCanonicalResident(result *query.TransactionResult) bool {
+	if result == nil || !result.Validated || result.LedgerIndex == 0 {
+		return false
+	}
+	s.historyComponent.mu.RLock()
+	l := s.ledgerHistory[result.LedgerIndex]
+	s.historyComponent.mu.RUnlock()
+	return l != nil && !l.IsValidated() && l.Hash() == result.LedgerHash
 }
 
 // SimulateTransaction runs a transaction against a snapshot of the open ledger
@@ -894,31 +1077,15 @@ func (s *Service) UseTxTables() bool {
 	return s.relationalDB != nil
 }
 
-// GetAccountTransactionsWithDelegate retrieves delegated transaction history
-// for an account.
+// GetAccountTransactionsWithDelegate queries the inclusive range resolved by account_tx.
 func (s *Service) GetAccountTransactionsWithDelegate(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *relationaldb.AccountTxMarker, forward bool, delegate *relationaldb.AccountTxDelegateFilter) (*query.AccountTxResult, error) {
-	return s.getAccountTransactions(ctx, account, ledgerMin, ledgerMax, limit, marker, forward, delegate)
-}
-
-func (s *Service) getAccountTransactions(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *relationaldb.AccountTxMarker, forward bool, delegate *relationaldb.AccountTxDelegateFilter) (*query.AccountTxResult, error) {
-	// Snapshot the validated-seq bound under the lock, then release it before
-	// the DB pages: relationalDB is immutable and the query needs no other
-	// service state, so holding s.mu across the I/O would block consensus close
-	// on a slow page. A slightly-stale validated bound is acceptable here.
-	s.mu.RLock()
-	hasValidated := s.validatedLedger != nil
-	var validatedSeq uint32
-	if hasValidated {
-		validatedSeq = s.validatedLedger.Sequence()
-	}
-	s.mu.RUnlock()
-
-	// If no RelationalDB, return error
 	if s.relationalDB == nil {
 		return nil, svcerr.ErrTxHistoryUnavailable
 	}
+	if ledgerMin < 0 || ledgerMax < ledgerMin || ledgerMax > math.MaxUint32 {
+		return nil, fmt.Errorf("account_tx: invalid resolved ledger range %d-%d", ledgerMin, ledgerMax)
+	}
 
-	// Decode account address
 	_, accountIDBytes, err := addresscodec.DecodeClassicAddressToAccountID(account)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", svcerr.ErrAccountMalformed, err)
@@ -926,40 +1093,29 @@ func (s *Service) getAccountTransactions(ctx context.Context, account string, le
 	var accountID relationaldb.AccountID
 	copy(accountID[:], accountIDBytes)
 
-	// Set defaults
 	if limit == 0 {
 		limit = 200
 	}
 
-	// Determine ledger range.
-	// When ledgerMin <= 0, use 1 (earliest possible ledger).
-	// When ledgerMax <= 0, use the validated ledger sequence.
-	minLedger := relationaldb.LedgerIndex(1)
-	if ledgerMin > 0 {
-		minLedger = relationaldb.LedgerIndex(ledgerMin)
-	}
-
-	var maxLedger relationaldb.LedgerIndex
-	if ledgerMax > 0 {
-		maxLedger = relationaldb.LedgerIndex(ledgerMax)
-	} else if hasValidated {
-		maxLedger = relationaldb.LedgerIndex(validatedSeq)
-	} else {
-		maxLedger = relationaldb.LedgerIndex(0xFFFFFFFF)
-	}
-
-	// Clamp max to validated ledger
-	if hasValidated && maxLedger > relationaldb.LedgerIndex(validatedSeq) {
-		maxLedger = relationaldb.LedgerIndex(validatedSeq)
-	}
-
-	options := relationaldb.AccountTxPageOptions{
-		Account:   accountID,
-		MinLedger: minLedger,
-		MaxLedger: maxLedger,
-		Marker:    marker,
+	result := &query.AccountTxResult{
+		Account:   account,
+		LedgerMin: uint32(ledgerMin),
+		LedgerMax: uint32(ledgerMax),
 		Limit:     limit,
-		Delegate:  delegate,
+		Validated: true,
+	}
+	options := relationaldb.AccountTxPageOptions{
+		Account:         accountID,
+		MinLedger:       relationaldb.LedgerIndex(ledgerMin),
+		MaxLedger:       relationaldb.LedgerIndex(ledgerMax),
+		Marker:          marker,
+		InclusiveMarker: true,
+		Limit:           limit,
+		Delegate:        delegate,
+	}
+	// Zero is not a ledger. Without a cursor the repository treats zero as unbounded.
+	if (marker != nil && marker.LedgerSeq == 0) || (marker == nil && ledgerMax == 0) {
+		return result, nil
 	}
 
 	var txResult *relationaldb.AccountTxResult
@@ -972,17 +1128,8 @@ func (s *Service) getAccountTransactions(ctx context.Context, account string, le
 		return nil, err
 	}
 
-	// Convert to result
-	result := &query.AccountTxResult{
-		Account:      account,
-		LedgerMin:    uint32(txResult.LedgerRange.Min),
-		LedgerMax:    uint32(txResult.LedgerRange.Max),
-		Limit:        txResult.Limit,
-		Marker:       txResult.Marker,
-		Transactions: make([]query.AccountTransaction, 0, len(txResult.Transactions)),
-		Validated:    true,
-	}
-
+	result.Marker = txResult.Marker
+	result.Transactions = make([]query.AccountTransaction, 0, len(txResult.Transactions))
 	for _, txInfo := range txResult.Transactions {
 		result.Transactions = append(result.Transactions, query.AccountTransaction{
 			Hash:        [32]byte(txInfo.Hash),

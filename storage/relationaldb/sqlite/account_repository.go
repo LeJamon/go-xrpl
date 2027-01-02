@@ -45,7 +45,11 @@ func (r *accountTransactionRepository) queryAccountTxsPage(ctx context.Context, 
 
 	args := []any{options.Account.String()}
 
-	if options.Marker == nil {
+	if options.Marker != nil && options.InclusiveMarker {
+		adjacent := options.MarkerRange(markerCmp == ">")
+		args = append(args, adjacent.Min, adjacent.Max, options.Marker.LedgerSeq, options.Marker.TxnSeq)
+		query += " AND (at.ledger_seq BETWEEN ? AND ? OR (at.ledger_seq = ? AND at.txn_seq " + markerCmp + "= ?))"
+	} else {
 		if options.MinLedger > 0 {
 			query += " AND at.ledger_seq >= ?"
 			args = append(args, options.MinLedger)
@@ -54,20 +58,15 @@ func (r *accountTransactionRepository) queryAccountTxsPage(ctx context.Context, 
 			query += " AND at.ledger_seq <= ?"
 			args = append(args, options.MaxLedger)
 		}
-	} else {
-		// Match rippled's continuation UNION: preserve the inclusive marker
-		// ledger while applying only the bound on rows after the marker.
-		query += " AND ((at.ledger_seq " + markerCmp + " ?"
-		args = append(args, options.Marker.LedgerSeq)
-		if markerCmp == ">" && options.MaxLedger > 0 {
-			query += " AND at.ledger_seq <= ?"
-			args = append(args, options.MaxLedger)
-		} else if markerCmp == "<" && options.MinLedger > 0 {
-			query += " AND at.ledger_seq >= ?"
-			args = append(args, options.MinLedger)
+
+		if options.Marker != nil {
+			sequenceCmp := markerCmp
+			if options.Delegate != nil {
+				sequenceCmp += "="
+			}
+			query += " AND (at.ledger_seq " + markerCmp + " ? OR (at.ledger_seq = ? AND at.txn_seq " + sequenceCmp + " ?))"
+			args = append(args, options.Marker.LedgerSeq, options.Marker.LedgerSeq, options.Marker.TxnSeq)
 		}
-		query += ") OR (at.ledger_seq = ? AND at.txn_seq " + markerCmp + "= ?))"
-		args = append(args, options.Marker.LedgerSeq, options.Marker.TxnSeq)
 	}
 
 	query += " ORDER BY at.ledger_seq " + orderDir + ", at.txn_seq " + orderDir

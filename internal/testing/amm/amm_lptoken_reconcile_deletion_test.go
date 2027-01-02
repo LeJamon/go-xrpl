@@ -114,7 +114,7 @@ func TestAMMWithdraw_LastLPDeletionRecordsReconciledLPTokenBalance(t *testing.T)
 	}
 	finalLPT, ok := metadata.GetFinalField(node, "LPTokenBalance").(map[string]any)
 	if !ok {
-		t.Fatalf("AMM DeletedNode has no FinalFields.LPTokenBalance: %+v", node.FinalFields)
+		t.Fatalf("AMM DeletedNode has no FinalFields.LPTokenBalance: %+v", node.FinalFields())
 	}
 	got, _ := finalLPT["value"].(string)
 	if got != reconciled {

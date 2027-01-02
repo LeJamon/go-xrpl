@@ -10,14 +10,18 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
+	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/stretchr/testify/require"
 )
 
 func TestBroadcastValidationRejectsAuthenticatedConflictBeforeIssuingSequence(t *testing.T) {
-	a := newTestAdaptor(t)
-	t.Cleanup(a.realService().Stop)
+	a, svc := newTestAdaptorWithService(t)
+	t.Cleanup(svc.Stop)
 	net := &fakeNetwork{}
 	a.sender = net
 	tracker := rcl.NewValidationTracker(2)
@@ -77,10 +81,11 @@ func (a *blockedBuildAdaptor) BuildLedger(
 	closeTime time.Time,
 	closeTimeCorrect bool,
 	disputedTxs [][]byte,
+	roundTime time.Duration,
 ) (consensus.Ledger, error) {
 	a.enteredOnce.Do(func() { close(a.entered) })
 	<-a.release
-	ledger, err := a.Adaptor.BuildLedger(ctx, parent, txSet, closeTime, closeTimeCorrect, disputedTxs)
+	ledger, err := a.Adaptor.BuildLedger(ctx, parent, txSet, closeTime, closeTimeCorrect, disputedTxs, roundTime)
 	a.completedOnce.Do(func() { close(a.completed) })
 	return ledger, err
 }
@@ -90,8 +95,8 @@ func (a *blockedBuildAdaptor) releaseBuild() {
 }
 
 func TestProductionAdaptorAcceptanceKeepsTimerResponsiveDuringBlockedBuild(t *testing.T) {
-	base := newTestAdaptor(t)
-	t.Cleanup(base.realService().Stop)
+	base, svc := newTestAdaptorWithService(t)
+	t.Cleanup(svc.Stop)
 	net := &fakeNetwork{}
 	emitted := make(chan struct{})
 	var emittedOnce sync.Once
@@ -195,14 +200,145 @@ func TestProductionAdaptorAcceptanceKeepsTimerResponsiveDuringBlockedBuild(t *te
 	require.Equal(t, consensus.LedgerID(accepted.Hash()), validations[0].LedgerID)
 }
 
+type validationEvents chan *consensus.ValidationReceivedEvent
+
+func (events validationEvents) OnEvent(event consensus.Event) {
+	if validation, ok := event.(*consensus.ValidationReceivedEvent); ok {
+		events <- validation
+	}
+}
+
+func TestOwnValidationReachesSubscribersOnceWhenEchoedByPeer(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		broadcastErr error
+	}{
+		{name: "every peer reached"},
+		{name: "slow peer", broadcastErr: &peermanagement.FanoutError{
+			Attempted: 2, Failed: 1, Err: peermanagement.ErrSendBufferFull,
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, svc := newTestAdaptorWithService(t)
+			net := &fakeNetwork{broadcastValidation: func(*consensus.Validation) error { return test.broadcastErr }}
+			a.sender = net
+			a.SetOperatingMode(consensus.OpModeFull)
+			a.closeOffsetNs.Store(int64(2 * time.Minute))
+
+			clock := jtx.NewManualClock()
+			config := rcl.DefaultConfig()
+			config.ManualTick = true
+			config.Clock = clock.Now
+			engine := rcl.NewEngine(a, config)
+			events := make(validationEvents, 8)
+			engine.Subscribe(events)
+			router := newRouterFixture(t, withService(svc), withAdaptor(a), withEngine(engine)).router
+			require.NoError(t, engine.Start(t.Context()))
+			t.Cleanup(func() { _ = engine.Stop() })
+
+			closed := svc.GetClosedLedger()
+			require.NoError(t, engine.StartRound(consensus.RoundID{
+				Seq: closed.Sequence() + 1, ParentHash: consensus.LedgerID(closed.Hash()),
+			}, true))
+			for range 2 {
+				clock.Advance(time.Minute)
+				engine.TimerEntry()
+			}
+
+			var own *consensus.Validation
+			select {
+			case event := <-events:
+				own = event.Validation
+				require.True(t, event.Trusted)
+			case <-time.After(progressTimeout):
+				t.Fatal("own validation was not published")
+			}
+			sent := broadcastValidations(net)
+			require.Len(t, sent, 1)
+			require.Same(t, sent[0], own)
+
+			echo, err := validationToMessageChecked(own)
+			require.NoError(t, err)
+			router.handleMessage(&peermanagement.InboundMessage{
+				PeerID: 7, Type: message.TypeValidation, Payload: encodePayload(t, echo),
+			})
+			require.NoError(t, engine.Stop())
+			require.Empty(t, events)
+			require.Empty(t, net.calls("RelayValidation"))
+		})
+	}
+}
+
+func TestAcceptedLedgerFeeMetricsUseItsOwnRoundTime(t *testing.T) {
+	const txsPerLedger = 10
+	queue := txq.DefaultConfig()
+	queue.Standalone = true
+	queue.MinimumTxnInLedgerStandalone = 5
+	queue.TargetTxnInLedger = 5
+	base, svc := newTestAdaptorWithService(t, func(cfg *service.Config) { cfg.TxQ = &queue })
+	base.sender = &fakeNetwork{}
+	base.SetOperatingMode(consensus.OpModeFull)
+
+	config := rcl.DefaultConfig()
+	config.ManualTick = true
+	clock := jtx.NewManualClock()
+	clock.Set(time.Now())
+	config.Clock = clock.Now
+	config.Timing.LedgerMinClose = 0
+	config.Timing.LedgerIdleInterval = 0
+	config.Timing.LedgerMinConsensus = 0
+	config.Timing.LedgerMaxConsensus = time.Millisecond
+	engine := rcl.NewEngine(base, config)
+	require.NoError(t, engine.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, engine.Stop()) })
+	parent := svc.GetClosedLedger()
+	require.NoError(t, engine.StartRound(consensus.RoundID{
+		Seq:        parent.Sequence() + 1,
+		ParentHash: consensus.LedgerID(parent.Hash()),
+	}, true))
+
+	env := jtx.NewTestEnv(t)
+	destination := jtx.NewAccount("round-time-destination")
+	sequence := uint32(1)
+	for _, round := range []struct {
+		name            string
+		duration        time.Duration
+		wantTxPerLedger uint64
+	}{
+		{name: "fast", duration: 2 * time.Second, wantTxPerLedger: 12},
+		{name: "slow", duration: 10 * time.Second, wantTxPerLedger: 5},
+	} {
+		for range txsPerLedger {
+			blob := routerSignedPaymentWithFee(t, env, jtx.MasterAccount(), destination, 1_000_000, sequence)
+			result, err := svc.SubmitOpenLedgerTx(blob, false)
+			require.NoError(t, err)
+			require.Equal(t, openledger.ResultSuccess, result)
+			sequence++
+		}
+		require.Eventually(t, func() bool {
+			engine.TimerEntry()
+			return engine.Phase() == consensus.PhaseEstablish
+		}, progressTimeout, time.Millisecond)
+		wantSeq := svc.GetClosedLedgerIndex() + 1
+		clock.Advance(round.duration)
+		engine.TimerEntry()
+		require.Eventually(t, func() bool {
+			return svc.GetClosedLedgerIndex() == wantSeq && engine.BuildingLedgerSeq() == 0
+		}, progressTimeout, time.Millisecond)
+
+		require.Equal(t, uint32(txsPerLedger), svc.GetClosedLedger().TxCount())
+		require.Equal(t, round.wantTxPerLedger, svc.TxQMetrics().TxPerLedger, "expected ledger size after the %s round", round.name)
+	}
+}
+
 func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *testing.T) {
-	base := newTestAdaptor(t)
+	base, svc := newTestAdaptorWithService(t)
 	var requests atomic.Int32
 	base.events.ledgerRequested = func(consensus.LedgerID) error {
 		requests.Add(1)
 		return nil
 	}
-	t.Cleanup(base.realService().Stop)
+	t.Cleanup(svc.Stop)
 	secondIdentity, err := NewValidatorIdentity("sn3nxiW7v8KXzPzAqzyHXbSSKNuN9")
 	require.NoError(t, err)
 	base.SetTrustedValidators(
@@ -224,7 +360,7 @@ func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *tes
 	txMap, err := canonical.TxMapSnapshot()
 	require.NoError(t, err)
 	header := canonical.Header()
-	require.NoError(t, base.realService().StoreLedgerWithState(t.Context(), &header, stateMap, txMap))
+	require.NoError(t, svc.StoreLedgerWithState(t.Context(), &header, stateMap, txMap))
 	_, held := base.ledgerService.GetCachedLedgerByHash(canonical.Hash())
 	require.True(t, held, "canonical recovery ledger was not held locally")
 	require.Equal(t, parent.Hash(), base.ledgerService.GetClosedLedger().Hash())
@@ -274,7 +410,7 @@ func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *tes
 	case <-time.After(progressTimeout):
 		t.Fatal("production acceptance did not enter the blocked build")
 	}
-	base.realService().PromoteStoredValidatedLedgerAt(canonical.Sequence(), canonical.Hash(), canonical.CloseTime())
+	svc.PromoteStoredValidatedLedgerAt(canonical.Sequence(), canonical.Hash(), canonical.CloseTime())
 	require.Equal(t, canonical.Hash(), base.ledgerService.GetValidatedLedger().Hash())
 
 	// A recovery request made while the production build is still running must

@@ -86,8 +86,14 @@ func (e *Engine) run() {
 // timerEntry is the single heartbeat dispatch; runs each
 // ledgerGRANULARITY and dispatches on current phase.
 func (e *Engine) timerEntry() {
+	// Lock contention and ledger checks must not advance this tick's proposal cutoff.
+	networkNow := e.adaptor.Now()
 	tickStart := e.heartbeatNow()
 	e.mu.Lock()
+	if tracker := e.validationTracker; tracker != nil && !tracker.steadyNow().Before(e.nextSweep) {
+		tracker.expireVotes()
+		e.nextSweep = tracker.steadyNow().Add(e.sweepInterval)
+	}
 	// The accepted round stays immutable while its callback runs without e.mu.
 	if e.buildInProgress {
 		e.mu.Unlock()
@@ -164,7 +170,7 @@ func (e *Engine) timerEntry() {
 	}
 	if e.mode == consensus.ModeProposing &&
 		e.adaptor.GetOperatingMode() != consensus.OpModeFull {
-		e.leaveConsensusLocked()
+		e.leaveConsensusAtLocked(networkNow)
 	}
 	slowStages = e.finishHeartbeatStage(slowStages, stage)
 
@@ -182,7 +188,7 @@ func (e *Engine) timerEntry() {
 	// demotion.
 	if e.phase != consensus.PhaseAccepted {
 		stage = e.startHeartbeatStageLocked("check-ledger")
-		e.checkLedger()
+		e.checkLedgerAt(networkNow)
 		slowStages = e.finishHeartbeatStage(slowStages, stage)
 	}
 
@@ -201,20 +207,20 @@ func (e *Engine) timerEntry() {
 	switch e.phase {
 	case consensus.PhaseOpen:
 		stage = e.startHeartbeatStageLocked("phase-open")
-		e.phaseOpen()
+		e.phaseOpen(networkNow)
 		slowStages = e.finishHeartbeatStage(slowStages, stage)
 	case consensus.PhaseEstablish:
 		stage = e.startHeartbeatStageLocked("phase-establish")
-		e.phaseEstablish(&slowStages)
+		e.phaseEstablish(networkNow, &slowStages)
 		slowStages = e.finishHeartbeatStage(slowStages, stage)
 	case consensus.PhaseAccepted:
 		stage = e.startHeartbeatStageLocked("round-start")
-		e.checkAndStartRoundInner()
+		e.checkAndStartRoundInner(networkNow)
 		slowStages = e.finishHeartbeatStage(slowStages, stage)
 		// Evaluate the new phase in the same tick after starting a round.
 		if e.phase == consensus.PhaseOpen {
 			stage = e.startHeartbeatStageLocked("phase-open")
-			e.phaseOpen()
+			e.phaseOpen(networkNow)
 			slowStages = e.finishHeartbeatStage(slowStages, stage)
 		}
 	}
@@ -359,7 +365,7 @@ func recordSlowHeartbeatStage(
 
 // checkAndStartRoundInner is the fallback round-start when acceptLedger's
 // auto-advance didn't fire (e.g. first round). Caller must hold e.mu.
-func (e *Engine) checkAndStartRoundInner() {
+func (e *Engine) checkAndStartRoundInner(networkNow time.Time) {
 	if e.phase != consensus.PhaseAccepted {
 		return
 	}
@@ -378,7 +384,7 @@ func (e *Engine) checkAndStartRoundInner() {
 	hasBufferedProposals := e.proposalTracker.hasBufferedFor(ledgerID)
 
 	if !hasBufferedProposals {
-		timeSinceClose := e.adaptor.Now().Sub(ledger.CloseTime())
+		timeSinceClose := networkNow.Sub(ledger.CloseTime())
 		if timeSinceClose < e.timing.LedgerIdleInterval {
 			return
 		}
@@ -394,12 +400,16 @@ func (e *Engine) checkAndStartRoundInner() {
 		Seq:        ledger.Seq() + 1,
 		ParentHash: ledger.ID(),
 	}
-	e.startRoundLocked(round, proposing, false)
+	e.startRoundLockedWithPreferredNotification(round, proposing, false, false, nil, networkNow)
 }
 
 // checkLedger compares prevLedger against the network-preferred ledger
 // and calls handleWrongLedger on a mismatch.
 func (e *Engine) checkLedger() {
+	e.checkLedgerAt(e.adaptor.Now())
+}
+
+func (e *Engine) checkLedgerAt(networkNow time.Time) {
 	if e.prevLedger == nil {
 		return
 	}
@@ -425,7 +435,7 @@ func (e *Engine) checkLedger() {
 					"closed", fmt.Sprintf("%x", closedID[:8]),
 				)
 				e.demoteForLedgerChange()
-				e.handleWrongLedger(closedID, closed)
+				e.handleWrongLedgerAt(closedID, closed, networkNow)
 				return
 			}
 		}
@@ -443,7 +453,7 @@ func (e *Engine) checkLedger() {
 					"hash", fmt.Sprintf("%x", validatedID[:8]),
 				)
 				e.demoteForLedgerChange()
-				e.handleWrongLedger(validatedID, validated)
+				e.handleWrongLedgerAt(validatedID, validated, networkNow)
 				return
 			}
 		}
@@ -474,7 +484,7 @@ func (e *Engine) checkLedger() {
 			"net", fmt.Sprintf("%x", netLgr[:8]),
 		)
 		e.demoteForLedgerChange()
-		e.handleWrongLedger(netLgr, target)
+		e.handleWrongLedgerAt(netLgr, target, networkNow)
 	}
 }
 
@@ -485,10 +495,8 @@ func (e *Engine) demoteForLedgerChange() {
 	}
 }
 
-// getNetworkLedger returns the network-preferred prevLedger. Trusted
-// validations decide first. Without a validation preference, every connected
-// peer's reported LCL is counted independently, with the larger ledger ID
-// breaking equal-count ties.
+// Peer status can guide recovery, but only trusted validations can displace
+// a live proposal through ledger preference.
 func (e *Engine) getNetworkLedger() consensus.LedgerID {
 	if e.prevLedger == nil {
 		return consensus.LedgerID{}
@@ -500,6 +508,9 @@ func (e *Engine) getNetworkLedger() consensus.LedgerID {
 
 	if id, ok := e.validationPreferredLocked(); ok {
 		return id
+	}
+	if e.phase == consensus.PhaseEstablish && e.mode == consensus.ModeProposing {
+		return ourID
 	}
 
 	counts := map[consensus.LedgerID]uint32{ourID: 0}
@@ -536,23 +547,22 @@ func (e *Engine) validationPreferredForLedgerLocked(ledger consensus.Ledger) (co
 		return consensus.LedgerID{}, false
 	}
 	minSeq := e.validatedSeqLocked()
-	id, seq, ok := e.validationTracker.GetPreferred(e.ourLastValidatedSeq)
+	pref, ok := e.validationTracker.GetPreferred(e.ourLastValidatedSeq)
 	if !ok {
-		id, seq, ok = e.validationTracker.PreferredFromValidations(minSeq)
+		pref.ID, pref.Seq, ok = e.validationTracker.PreferredFromValidations(minSeq)
 	}
 	if !ok {
 		return consensus.LedgerID{}, false
 	}
+	id, seq := pref.ID, pref.Seq
 
 	ourID := ledger.ID()
 	ourSeq := ledger.Seq()
 	if id == ourID {
 		return ourID, true
 	}
-	if seq == ourSeq+1 {
-		if l, err := e.adaptor.GetLedger(id); err == nil && l != nil && l.ParentID() == ourID {
-			return ourID, true
-		}
+	if pref.IsChildOf(ledger, e.adaptor.GetLedger) {
+		return ourID, true
 	}
 	if seq < minSeq {
 		return ourID, true
@@ -629,6 +639,10 @@ func (e *Engine) enqueueLedgerRequestLocked(id consensus.LedgerID) {
 // handleWrongLedger switches to the network's preferred ledger. target is
 // an already-resolved ledger (nil to resolve here).
 func (e *Engine) handleWrongLedger(netLedgerID consensus.LedgerID, target consensus.Ledger) {
+	e.handleWrongLedgerAt(netLedgerID, target, e.adaptor.Now())
+}
+
+func (e *Engine) handleWrongLedgerAt(netLedgerID consensus.LedgerID, target consensus.Ledger, networkNow time.Time) {
 	// Resolve and verify BEFORE mutating any round state, so a refused
 	// switch leaves the in-progress round untouched (rippled verifies with
 	// canBeCurrent/isCompatible before switching, NetworkOPs.cpp:1948-1962).
@@ -665,85 +679,31 @@ func (e *Engine) handleWrongLedger(netLedgerID consensus.LedgerID, target consen
 		e.preparePreferredSwitchLocked(netLedgerID, newLedger, true) {
 		// The worker will reset round-scoped proposals and adopt the engine
 		// parent only after the service publication fence succeeds.
-		if e.mode == consensus.ModeProposing {
-			e.setMode(consensus.ModeObserving)
-		}
+		e.leaveConsensusAtLocked(networkNow)
 		return
 	}
 
-	// Stop proposing.
-	e.purgePendingTrustLocked()
-	if e.mode == consensus.ModeProposing {
-		e.setMode(consensus.ModeObserving)
+	if newLedger != nil && e.switchToLedgerStateLocked(netLedgerID, newLedger, networkNow) {
+		return
 	}
 
-	// Clear consensus state and replay (only for a new target ledger).
-	if e.prevLedger == nil || netLedgerID != e.prevLedger.ID() {
-		e.proposalTracker.resetProposals()
-		e.disputeTracker = newDisputeTracker()
-		e.acquiredTxSets = make(map[consensus.TxSetID]consensus.TxSet)
-		e.comparesTxSets = make(map[consensus.TxSetID]struct{})
-		e.peerUnchangedCounter = 0
-		e.establishCounter = 0
-		e.closeTime.haveConsensus = false
-		if e.state != nil {
-			e.state.CloseTimes.Peers = make(map[time.Time]int)
-		}
-
-		// Replay proposals for the new ledger; close-time votes only if a
-		// round state exists.
-		replayTrusted := e.trustedPredicate()
-		closeTimes, _, relay := e.proposalTracker.replay(netLedgerID, replayTrusted)
-		e.unvoteDeadProposalsLocked()
-		e.pruneUntrustedProposalsLocked()
-		e.appendReplayCloseTimesLocked(closeTimes)
-
-		relayTrusted := e.trustedPredicate()
-		for _, p := range relay {
-			if !relayTrusted(p.NodeID) {
-				continue
-			}
-			e.adaptor.RelayProposal(p, 0)
-		}
-	}
-
-	if newLedger != nil {
-		// Found — restart with recovering=true so we enter switchedLedger for
-		// one round (suppress our proposal/validation to avoid poisoning
-		// convergence with a stale view); the next round promotes back normally.
-		slog.Info("Switching to network ledger",
-			"t", "consensus",
-			"event", "switch-lcl",
-			"seq", newLedger.Seq(),
-			"hash", fmt.Sprintf("%x", netLedgerID[:8]),
-		)
-		e.prevLedger = newLedger
-		e.wrongLedgerID = consensus.LedgerID{}
-		if e.state != nil {
-			e.state.HaveCorrectLCL = true
-		}
-		nextRound := consensus.RoundID{
-			Seq:        newLedger.Seq() + 1,
-			ParentHash: newLedger.ID(),
-		}
-		proposing := e.adaptor.IsValidator() &&
-			e.adaptor.GetOperatingMode() == consensus.OpModeFull
-		e.startRoundLocked(nextRound, proposing, true)
-	} else {
-		// Not found — request from peers and remain pinned until the preferred
-		// ledger is acquired or a topology change invalidates the request.
+	// The network view has changed even if publishing the held ledger failed.
+	// Pin the target so this tick cannot accept on the abandoned parent.
+	e.leaveConsensusAtLocked(networkNow)
+	e.resetWrongLedgerStateLocked(netLedgerID)
+	if newLedger == nil {
 		e.enqueueLedgerRequestLocked(netLedgerID)
-		slog.Info("Cannot acquire network ledger, entering wrongLedger mode",
-			"t", "consensus",
-			"event", "wrong-lcl",
-			"hash", fmt.Sprintf("%x", netLedgerID[:8]),
-		)
-		if e.state != nil {
-			e.state.HaveCorrectLCL = false
-		}
-		e.wrongLedgerID = netLedgerID
-		e.setMode(consensus.ModeWrongLedger)
 	}
+	slog.Info("Cannot adopt network ledger, entering wrongLedger mode",
+		"t", "consensus",
+		"event", "wrong-lcl",
+		"hash", fmt.Sprintf("%x", netLedgerID[:8]),
+	)
+	if e.state != nil {
+		e.state.HaveCorrectLCL = false
+	}
+	e.wrongLedgerID = netLedgerID
+	e.setMode(consensus.ModeWrongLedger)
 }
 
 // OnLedgerAcquireFailed reports that an acquisition was invalidated by a

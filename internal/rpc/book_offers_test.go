@@ -36,6 +36,9 @@ func (m *bookOffersMock) GetLedgerByHash(hash [32]byte) (types.LedgerReader, err
 	if m.getLedgerByHashFn != nil {
 		return m.getLedgerByHashFn(hash)
 	}
+	if hash == m.serverInfo.ClosedLedgerHash {
+		return m.mockLedgerService.GetLedgerByHash(hash)
+	}
 	return nil, errors.New("ledger not found")
 }
 
@@ -1180,11 +1183,7 @@ func TestBookOffersResponseStructure(t *testing.T) {
 		},
 		"ledger_index": "validated",
 	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	result, rpcErr := method.Handle(ctx, paramsJSON)
-	require.Nil(t, rpcErr)
+	result := handleSuccess(t, method, ctx, params)
 	require.NotNil(t, result)
 
 	resultJSON, err := json.Marshal(result)
@@ -1268,11 +1267,7 @@ func TestBookOffersOfferFields(t *testing.T) {
 			"issuer":   "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
 		},
 	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	result, rpcErr := method.Handle(ctx, paramsJSON)
-	require.Nil(t, rpcErr)
+	result := handleSuccess(t, method, ctx, params)
 	require.NotNil(t, result)
 
 	resultJSON, err := json.Marshal(result)
@@ -1552,10 +1547,7 @@ func TestBookOffersMarkerValuesIgnored(t *testing.T) {
 				"taker_gets": map[string]any{"currency": "USD", "issuer": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"},
 				"marker":     tc.marker,
 			}
-			paramsJSON, err := json.Marshal(params)
-			require.NoError(t, err)
-			result, rpcErr := method.Handle(ctx, paramsJSON)
-			require.Nil(t, rpcErr)
+			result := handleSuccess(t, method, ctx, params)
 			require.NotNil(t, result)
 			assert.Empty(t, capturedMarker)
 		})
@@ -1602,6 +1594,7 @@ func TestBookOffersLedgerIndexPassthrough(t *testing.T) {
 		}, nil
 	}
 
+	ledgerHash := handlers.FormatLedgerHash([32]byte{2})
 	tests := []struct {
 		name          string
 		ledgerIndex   any
@@ -1610,22 +1603,22 @@ func TestBookOffersLedgerIndexPassthrough(t *testing.T) {
 		{
 			name:          "validated",
 			ledgerIndex:   "validated",
-			expectedIndex: "2",
+			expectedIndex: ledgerHash,
 		},
 		{
 			name:          "current (default)",
 			ledgerIndex:   nil,
-			expectedIndex: "3",
+			expectedIndex: "current",
 		},
 		{
 			name:          "closed",
 			ledgerIndex:   "closed",
-			expectedIndex: "2",
+			expectedIndex: ledgerHash,
 		},
 		{
 			name:          "numeric sequence",
 			ledgerIndex:   2,
-			expectedIndex: "2",
+			expectedIndex: ledgerHash,
 		},
 	}
 
@@ -1687,11 +1680,7 @@ func TestBookOffersNilOffersArray(t *testing.T) {
 			"issuer":   "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
 		},
 	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	result, rpcErr := method.Handle(ctx, paramsJSON)
-	require.Nil(t, rpcErr)
+	result := handleSuccess(t, method, ctx, params)
 	require.NotNil(t, result)
 
 	// The response should still contain offers key (even if null or empty array)

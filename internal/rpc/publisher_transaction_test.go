@@ -103,16 +103,28 @@ func TestPublishOrderBookChangeUsesSubscriberAPIVersion(t *testing.T) {
 		require.Nil(t, manager.HandleSubscribe(testRegistration(t, manager, tc.conn), types.SubscriptionRequest{Books: []types.BookRequest{book}, ApiVersion: tc.apiVersion}, true))
 	}
 
-	NewPublisher(manager).PublishOrderBookChange(
-		publisherTestTransactionEvent(),
-		[]types.OrderBookSpec{{
-			TakerGets: types.CurrencySpec{Currency: "XRP"},
-			TakerPays: types.CurrencySpec{Currency: "USD", Issuer: issuer},
-		}},
-	)
+	books := []types.OrderBookSpec{{
+		TakerGets: types.CurrencySpec{Currency: "XRP"},
+		TakerPays: types.CurrencySpec{Currency: "USD", Issuer: issuer},
+	}}
+	publisher := NewPublisher(manager)
+	event := publisherTestTransactionEvent()
+	publisher.PublishOrderBookChange(event, books)
 
-	assertPublishedTransactionVersion(t, readPublisherTestEvent(t, bookV1), types.ApiVersion1)
-	assertPublishedTransactionVersion(t, readPublisherTestEvent(t, bookV2), types.ApiVersion2)
+	v1 := readPublisherTestEvent(t, bookV1)
+	v2 := readPublisherTestEvent(t, bookV2)
+	assertPublishedTransactionVersion(t, v1, types.ApiVersion1)
+	assertPublishedTransactionVersion(t, v2, types.ApiVersion2)
+
+	stream := addPublisherTestConnection(t, manager, "stream")
+	require.Nil(t, manager.HandleSubscribe(testRegistration(t, manager, stream), types.SubscriptionRequest{
+		Streams:    []types.SubscriptionType{types.SubTransactions},
+		ApiVersion: types.ApiVersion2,
+	}, true))
+	publisher.PublishTransactionWithBooks(event, nil, books)
+	require.Equal(t, v1, readPublisherTestEvent(t, bookV1))
+	require.Equal(t, v2, readPublisherTestEvent(t, bookV2))
+	require.Equal(t, v2, readPublisherTestEvent(t, stream))
 }
 
 func TestPublishValidationUsesSubscriberAPIVersion(t *testing.T) {
@@ -260,7 +272,7 @@ func TestMarshalTransactionEventHandlesNullTransaction(t *testing.T) {
 	event := publisherTestTransactionEvent()
 	event.Transaction = json.RawMessage("null")
 
-	data, err := marshalTransactionEvent(event, types.ApiVersion1)
+	data, err := transactionEncoder(event)(types.ApiVersion1)
 	require.NoError(t, err)
 
 	var payload map[string]any

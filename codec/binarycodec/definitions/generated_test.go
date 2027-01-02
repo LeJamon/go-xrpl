@@ -190,6 +190,7 @@ func generateDefinitionsJSON(oracle oracleDefinitionSet, prev layout) ([]byte, e
 			"isSerialized":   info.IsSerialized,
 			"isSigningField": info.IsSigningField,
 			"isVLEncoded":    info.IsVLEncoded,
+			"meta":           info.Meta,
 			"nth":            info.Nth,
 			"type":           info.Type,
 		}

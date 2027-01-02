@@ -2,6 +2,7 @@ package adaptor
 
 import (
 	"bytes"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"testing"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/negativeunlvote"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -56,8 +59,7 @@ type stubHistorian struct {
 	preferredSeq uint32
 	preferredOK  bool
 
-	// keepLow/keepHigh record the last SetSeqToKeep call so tests can
-	// assert the negative-UNL vote pins its scan window before reading.
+	// The range protects the upcoming voting window.
 	keepLow  uint32
 	keepHigh uint32
 }
@@ -76,8 +78,8 @@ func (s *stubHistorian) GetTrustedFullValidations(id consensus.LedgerID, seq uin
 	return out
 }
 
-func (s *stubHistorian) GetPreferred(largestIssued uint32) (consensus.LedgerID, uint32, bool) {
-	return s.preferredID, s.preferredSeq, s.preferredOK
+func (s *stubHistorian) GetPreferred(largestIssued uint32) (consensus.PreferredLedger, bool) {
+	return consensus.PreferredLedger{ID: s.preferredID, Seq: s.preferredSeq}, s.preferredOK
 }
 
 func (s *stubHistorian) PreferredFromValidations(minSeq uint32) (consensus.LedgerID, uint32, bool) {
@@ -130,6 +132,61 @@ func TestAdaptor_GenerateNegativeUNLPseudoTx_EmitsNothing(t *testing.T) {
 	}
 }
 
+func TestAdaptor_GenerateNegativeUNLPseudoTx_LeavesOutRevokedValidator(t *testing.T) {
+	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
+	require.NoError(t, err)
+	revocation := revokedManifest(t, 0x43)
+	silent := revocation.MasterKey()
+	masters := [][33]byte{identity.MasterKey, make33Byte(0x02), make33Byte(0x03), silent}
+	nodes := make([]consensus.NodeID, len(masters))
+	for i, master := range masters {
+		nodes[i] = consensus.CalcNodeID(master)
+	}
+
+	svc := newTestService(t)
+	prev := svc.GetClosedLedger()
+	historian := &stubHistorian{byLedger: make(map[consensus.LedgerID][]*consensus.Validation)}
+	for range protocol.FlagLedgerInterval {
+		id := consensus.LedgerID(prev.Hash())
+		for _, node := range nodes[:3] {
+			historian.byLedger[id] = append(historian.byLedger[id], &consensus.Validation{
+				NodeID: node, LedgerID: id, LedgerSeq: prev.Sequence(), Full: true,
+			})
+		}
+		next, err := ledger.NewOpen(prev, prev.CloseTime().Add(10*time.Second))
+		require.NoError(t, err)
+		require.NoError(t, next.Close(next.CloseTime(), 0))
+		prev = next
+	}
+
+	for _, revoked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("revoked=%t", revoked), func(t *testing.T) {
+			cache := manifest.NewCache()
+			if revoked {
+				require.Equal(t, manifest.Accepted, cache.ApplyManifest(revocation, manifest.Uncapped))
+			}
+			a := New(Config{
+				LedgerService:       svc,
+				Identity:            identity,
+				ValidatorManifests:  cache,
+				Validators:          nodes,
+				ValidatorMasterKeys: masters,
+			})
+			a.SetValidationHistorian(historian)
+
+			blobs := a.GenerateNegativeUNLPseudoTx(WrapLedger(prev))
+			if revoked {
+				require.Empty(t, blobs)
+				return
+			}
+			require.Len(t, blobs, 1)
+			stx := decodeTx(t, blobs[0])
+			require.Equal(t, hex.EncodeToString(silent[:]), stringFold(stx["UNLModifyValidator"]))
+			require.EqualValues(t, 1, asUint(stx["UNLModifyDisabling"]))
+		})
+	}
+}
+
 func TestAdaptor_NegativeUNL_ExactThresholdLogsError(t *testing.T) {
 	a := newTestAdaptor(t)
 	var output bytes.Buffer
@@ -178,11 +235,6 @@ func TestNegativeUNLState(t *testing.T) {
 	}
 }
 
-// Scoring pins the historian's keep-range before reading so a concurrent
-// ExpireOld cannot prune the window [prevSeq-interval, prevSeq+1+interval).
-// The pin is set before the skip-list length check, as rippled calls
-// setSeqToKeep before its ancestor-count gate, and its low end saturates at 0
-// near the first flag ledger instead of wrapping.
 func TestBuildScoreTable_IncompleteSkipList(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -203,7 +255,7 @@ func TestBuildScoreTable_IncompleteSkipList(t *testing.T) {
 			)
 			require.False(t, ok, "an incomplete skip-list cannot build a table")
 			assert.Nil(t, scoreTable)
-			assert.Zero(t, hist.keepLow, "pin low saturates to 0, not a uint32 underflow")
+			assert.Equal(t, tc.prevSeq, hist.keepLow)
 			assert.Equal(t, tc.wantHigh, hist.keepHigh)
 		})
 	}
@@ -248,7 +300,7 @@ func TestBuildScoreTable_TalliesAcrossAncestors(t *testing.T) {
 			for node, count := range tc.validated {
 				assert.Equal(t, count, scoreTable[node])
 			}
-			assert.Equal(t, prevSeq-protocol.FlagLedgerInterval, hist.keepLow, "keep-range low pins the oldest scanned ledger")
+			assert.Equal(t, prevSeq, hist.keepLow, "keep-range low pins the next vote's oldest ancestor")
 			assert.Equal(t, prevSeq+1+protocol.FlagLedgerInterval, hist.keepHigh, "keep-range high mirrors rippled's forward window")
 		})
 	}
@@ -339,7 +391,7 @@ func makeRawMasterKey(tag byte) [33]byte {
 // path execute without the no-voter / no-master short-circuit.
 func newTestAdaptorWithMasters(t *testing.T) *Adaptor {
 	t.Helper()
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
 	require.NoError(t, err)
 	return New(Config{

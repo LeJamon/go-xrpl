@@ -525,3 +525,15 @@ func TestPathFindRefreshCancellationStress(t *testing.T) {
 		t.Fatal("stress loop did not admit any refresh")
 	}
 }
+
+func TestCurrentPathFindViewUsesOpenLedger(t *testing.T) {
+	open, historical := &ownerFundsView{}, &ownerFundsView{}
+	services := types.NewTestServiceGraph(&types.ServiceContainer{Ledger: &ownerFundsLedgerMock{
+		ledgerMock: &ledgerMock{mockLedgerService: newMockLedgerService()},
+		view:       historical,
+		openView:   open,
+	}})
+	view, err := currentPathFindView(services)()
+	require.NoError(t, err)
+	require.Same(t, open, view)
+}

@@ -145,10 +145,10 @@ func TestVaultWithdrawPrecisionLossClaimsFeeAndRollsBack(t *testing.T) {
 	accountNode := result.Metadata.AffectedNodes[0]
 	require.Equal(t, "ModifiedNode", accountNode.NodeType)
 	require.Equal(t, "AccountRoot", accountNode.LedgerEntryType)
-	require.Equal(t, strconv.FormatUint(balanceBefore, 10), accountNode.PreviousFields["Balance"])
-	require.Equal(t, strconv.FormatUint(balanceBefore-env.BaseFee(), 10), accountNode.FinalFields["Balance"])
-	require.Equal(t, sequenceBefore, accountNode.PreviousFields["Sequence"])
-	require.Equal(t, sequenceBefore+1, accountNode.FinalFields["Sequence"])
+	require.Equal(t, strconv.FormatUint(balanceBefore, 10), accountNode.PreviousFields()["Balance"])
+	require.Equal(t, strconv.FormatUint(balanceBefore-env.BaseFee(), 10), accountNode.FinalFields()["Balance"])
+	require.Equal(t, sequenceBefore, accountNode.PreviousFields()["Sequence"])
+	require.Equal(t, sequenceBefore+1, accountNode.FinalFields()["Sequence"])
 	require.Equal(t, sequenceBefore+1, env.Seq(holder))
 	require.Equal(t, balanceBefore-env.BaseFee(), env.Balance(holder))
 	for key, before := range snapshots {

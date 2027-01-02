@@ -602,14 +602,14 @@ func TestGeneratedSLE_RoundTripAndAccessors(t *testing.T) {
 				prevWrong = NewByName("Offer")
 			}
 
-			cur.EmitNewFields(map[string]any{})
-			cur.EmitFinalFields(map[string]any{})
-			cur.EmitDeleteFinalFields(map[string]any{})
-			cur.EmitChangeOrigFields(map[string]any{})
-			cur.EmitPreviousFields(prevEqual, map[string]any{})
-			cur.EmitPreviousFields(prevEmpty, map[string]any{})
-			cur.EmitPreviousFields(prevWrong, map[string]any{})
-			cur.EmitDeletePreviousFields(prevEqual, map[string]any{})
+			for _, section := range metaSections {
+				for _, prev := range []Entry{prevEqual, prevEmpty, prevWrong} {
+					if _, err := cur.AppendMetaFields(nil, section, prev); err != nil {
+						t.Fatalf("AppendMetaFields(%#x, %s): %v", section, prev.Type(), err)
+					}
+				}
+			}
+			AddsChangeOrigField(prevEmpty, cur)
 			cur.PreviousTxn()
 
 			// Hash must equal sha512Half(HashPrefixLeafNode || data || index).

@@ -115,9 +115,8 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 	var view types.LedgerStateView
 	var meta *pathFindLedgerMeta
 	var rpcErr *rpcerrors.RpcError
-	standalone := ctx != nil && ctx.Services != nil && ctx.Services.Ledger() != nil &&
-		ctx.Services.Ledger().GetServerInfo().Standalone
-	usesLookup := hasLedgerSelector || standalone
+	info := ctx.Services.Ledger().GetServerInfo()
+	usesLookup := hasLedgerSelector || info.Standalone
 	if usesLookup {
 		view, meta, rpcErr = resolvePathFindLedger(ctx, ledgerSpec, true)
 		if rpcErr != nil {
@@ -129,7 +128,7 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 		}
 		defer release()
 	} else {
-		if ctx.Services.Ledger().GetValidatedLedgerAge() > types.MaxValidatedLedgerAge {
+		if types.ValidatedLedgerStale(ctx.Services.Ledger(), info) {
 			if ctx.ApiVersion == types.ApiVersion1 {
 				return nil, rpcerrors.RpcErrorNoNetwork("")
 			}
@@ -505,7 +504,20 @@ func resolvePathFindLedger(
 		selected := selectedPathFindLedger{view: view, reader: reader}
 		return selected, view != nil && reader != nil, err
 	}
+	current := func() (selectedPathFindLedger, bool, error) {
+		view, reader, err := source.GetOpenLedgerView()
+		selected := selectedPathFindLedger{view: view, reader: reader}
+		return selected, view != nil && reader != nil, err
+	}
+	shortcuts, _ := source.(types.LedgerShortcutSource)
+	shortcut := func(name string) (selectedPathFindLedger, bool, error) {
+		view, reader, err := shortcuts.GetLedgerViewByShortcut(ctx.Context, name)
+		return selectedPathFindLedger{view: view, reader: reader}, view != nil && reader != nil, err
+	}
 	validated := func() (selectedPathFindLedger, bool, error) {
+		if shortcuts != nil {
+			return shortcut("validated")
+		}
 		sequence := ctx.Services.Ledger().GetValidatedLedgerIndex()
 		if sequence == 0 {
 			return selectedPathFindLedger{}, false, nil
@@ -513,11 +525,12 @@ func resolvePathFindLedger(
 		return bySequence(sequence)
 	}
 	resolved, rpcErr := resolveRPCSelection(ctx, selection, ledgerselector.Callbacks[selectedPathFindLedger]{
-		Current: func() (selectedPathFindLedger, bool, error) {
-			return bySequence(ctx.Services.Ledger().GetCurrentLedgerIndex())
-		},
+		Current: current,
 		Closed: func() (selectedPathFindLedger, bool, error) {
-			return bySequence(ctx.Services.Ledger().GetClosedLedgerIndex())
+			if shortcuts != nil {
+				return shortcut("closed")
+			}
+			return byHash(ctx.Services.Ledger().GetServerInfo().ClosedLedgerHash)
 		},
 		Validated:  validated,
 		BySequence: bySequence,

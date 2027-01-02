@@ -11,6 +11,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
+	accountresult "github.com/LeJamon/go-xrpl/internal/ledger/query/result"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
@@ -427,7 +428,9 @@ type ServiceContainer struct {
 	// sequence (or hash) whose values report have_header/have_state/
 	// have_transactions/peers and the needed_state_hashes/needed_transaction_hashes
 	// for in-flight acquisitions, and the same fields with failed:true for recent
-	// failures. Without an acquisition subsystem the handler returns an empty object.
+	// failures. Nil in standalone / RPC-only mode (no acquisition subsystem) —
+	// the handler then returns an empty object, matching rippled's empty result
+	// on a node that isn't acquiring.
 	FetchInfo func() map[string]any
 
 	// FetchInfoClear resets the inbound-ledger acquisition counters and
@@ -435,8 +438,19 @@ type ServiceContainer struct {
 	// NetworkOPs::clearLedgerFetch → InboundLedgers::clearFailures). Nil-safe.
 	FetchInfoClear func()
 
-	// RequestLedger starts or joins acquisition, even while disconnected.
-	// A reference snapshot describes a ledger needed to resolve the target hash.
+	// RequestLedger triggers (or joins) a generic acquisition of a ledger from
+	// peers, backing the ledger_request RPC (rippled
+	// InboundLedgers::acquire(..., Reason::GENERIC)). The target is identified
+	// by hash, or by seq when hash is zero (resolved against the validated
+	// ledger). It returns the per-acquisition progress snapshot (rippled
+	// InboundLedger::getJson shape) and started=true while an acquisition is in
+	// flight, or (nil,false,false) when the target can't be resolved or no peer
+	// is available. reference is true when the snapshot describes a 256-aligned
+	// reference ledger being fetched only to resolve a deep target's hash —
+	// rippled wraps that case as lgrNotFound + acquiring, versus the bare
+	// snapshot it returns when acquiring the target itself. Nil in standalone /
+	// RPC-only mode (no acquisition subsystem) — the handler then reports the
+	// ledger as not found without acquiring.
 	RequestLedger func(ledgerHash [32]byte, ledgerSeq uint32) (acquiring map[string]any, started, reference bool)
 
 	// LedgerCleanerConfigure configures and starts the background
@@ -449,9 +463,10 @@ type ServiceContainer struct {
 	// the cleaner, so the wiring in cmd/server translates between the two.
 	LedgerCleanerConfigure func(LedgerCleanerParams) LedgerCleanerStatus
 
-	// UNLBlocked reports whether the node's UNL is blocked (the configured
-	// validator list has expired), driving the rpcEXPIRED_VALIDATOR_LIST
-	// branch of conditionMet (mirrors rippled NetworkOPs::isUNLBlocked).
+	// UNLBlocked reports whether the node's UNL is blocked (the validator
+	// list expired or lost every trusted key), driving the
+	// rpcEXPIRED_VALIDATOR_LIST branch of conditionMet (mirrors rippled
+	// NetworkOPs::isUNLBlocked).
 	// Nil in standalone / RPC-only configurations (no validator list) — the
 	// gate then treats the node as not blocked.
 	UNLBlocked func() bool
@@ -851,7 +866,6 @@ type LedgerSelectionReader interface {
 	GetCurrentLedgerIndex() uint32
 	GetClosedLedgerIndex() uint32
 	GetValidatedLedgerIndex() uint32
-	GetValidatedLedgerAge() time.Duration
 	IsStandalone() bool
 }
 
@@ -880,6 +894,12 @@ type LedgerDataReader interface {
 
 type ClosedLedgerViewSource interface {
 	GetClosedLedgerView() (LedgerStateView, error)
+}
+
+// LedgerShortcutSource resolves closed and validated directly, even when
+// the sequence index points to a different fork.
+type LedgerShortcutSource interface {
+	GetLedgerViewByShortcut(ctx context.Context, shortcut string) (LedgerStateView, LedgerReader, error)
 }
 
 // LedgerAccessor is the construction compatibility aggregate.
@@ -1090,18 +1110,8 @@ type LedgerService interface {
 type LedgerViewSource interface {
 	GetLedgerViewBySeq(seq uint32) (LedgerStateView, LedgerReader, error)
 	GetLedgerViewByHash(hash [32]byte) (LedgerStateView, LedgerReader, error)
-}
-
-// ValidatedLedgerViewSource returns the latest validated state, or nil before validation.
-type ValidatedLedgerViewSource interface {
-	GetValidatedLedgerView() LedgerStateReader
-}
-
-// OpenLedgerViewSource provides an immutable snapshot of the current
-// open-ledger state for operations such as transaction path construction.
-// It is optional so lightweight RPC mocks can continue to omit the view.
-type OpenLedgerViewSource interface {
-	GetOpenLedgerView() (LedgerStateView, error)
+	// GetOpenLedgerView returns an immutable snapshot of the current open ledger.
+	GetOpenLedgerView() (LedgerStateView, LedgerReader, error)
 }
 
 // LedgerStateReader provides low-level read access to ledger state.
@@ -1325,16 +1335,16 @@ type FastSyncMetrics struct {
 	ReplayPipelineApplyUs                uint64
 	ReplayPipelinePersistUs              uint64
 	ReplayPipelineWindow                 uint32
+	ReplayPipelinePreparedLimit          uint32
 	ReplayPipelineDepth                  uint32
 	ReplayPipelineReadyDepth             uint32
-	ReplayPipelineHeadSeq                uint32
-	ReplayPipelineTargetSeq              uint32
-	ReplayPipelinePreparedLimit          uint32
 	ReplayPipelinePivotSeq               uint32
 	ReplayPipelinePreparedTailSeq        uint32
 	ReplayPipelineTrustedHeadSeq         uint32
 	ReplayPipelineGeneration             uint64
 	ReplayPipelinePivotStateNodesPerSec  uint64
+	ReplayPipelineHeadSeq                uint32
+	ReplayPipelineTargetSeq              uint32
 	ReplayPipelineHeadBlockedUs          uint64
 }
 
@@ -1412,6 +1422,9 @@ type TransactionInfo struct {
 	// TxData is the raw transaction data with metadata
 	TxData []byte
 
+	// DecodedMeta comes from TxData and still requires RPC validation.
+	DecodedMeta map[string]any `json:"-"`
+
 	// LedgerIndex is the ledger sequence containing this transaction
 	LedgerIndex uint32
 
@@ -1443,54 +1456,16 @@ func (a Amount) IsNative() bool {
 func (a Amount) IsMPT() bool { return a.MPTIssuanceID != "" }
 
 // TrustLine represents a trust line from account_lines RPC
-type TrustLine struct {
-	Account        string `json:"account"`
-	Balance        string `json:"balance"`
-	Currency       string `json:"currency"`
-	Limit          string `json:"limit"`
-	LimitPeer      string `json:"limit_peer"`
-	QualityIn      uint32 `json:"quality_in,omitempty"`
-	QualityOut     uint32 `json:"quality_out,omitempty"`
-	NoRipple       bool   `json:"no_ripple,omitempty"`
-	NoRipplePeer   bool   `json:"no_ripple_peer,omitempty"`
-	Authorized     bool   `json:"authorized,omitempty"`
-	PeerAuthorized bool   `json:"peer_authorized,omitempty"`
-	Freeze         bool   `json:"freeze,omitempty"`
-	FreezePeer     bool   `json:"freeze_peer,omitempty"`
-	DeepFreeze     bool   `json:"deep_freeze,omitempty"`
-	DeepFreezePeer bool   `json:"deep_freeze_peer,omitempty"`
-	HasReserve     bool   `json:"-"`
-}
+type TrustLine = accountresult.TrustLine
 
 // AccountLinesResult contains the result of account_lines RPC
-type AccountLinesResult struct {
-	Account     string      `json:"account"`
-	Lines       []TrustLine `json:"lines"`
-	LedgerIndex uint32      `json:"ledger_index"`
-	LedgerHash  [32]byte    `json:"ledger_hash"`
-	Validated   bool        `json:"validated"`
-	Marker      string      `json:"marker,omitempty"`
-}
+type AccountLinesResult = accountresult.AccountLinesResult
 
 // AccountOffer represents an offer from account_offers RPC
-type AccountOffer struct {
-	Flags      uint32 `json:"flags"`
-	Seq        uint32 `json:"seq"`
-	TakerGets  any    `json:"taker_gets"`
-	TakerPays  any    `json:"taker_pays"`
-	Quality    string `json:"quality"`
-	Expiration uint32 `json:"expiration,omitempty"`
-}
+type AccountOffer = accountresult.AccountOffer
 
 // AccountOffersResult contains the result of account_offers RPC
-type AccountOffersResult struct {
-	Account     string         `json:"account"`
-	Offers      []AccountOffer `json:"offers"`
-	LedgerIndex uint32         `json:"ledger_index"`
-	LedgerHash  [32]byte       `json:"ledger_hash"`
-	Validated   bool           `json:"validated"`
-	Marker      string         `json:"marker,omitempty"`
-}
+type AccountOffersResult = accountresult.AccountOffersResult
 
 // BookOffer represents an offer in an order book. The wire shape mirrors
 // rippled's sleOffer->getJson(JsonOptions::none) output plus the per-offer
@@ -1625,11 +1600,7 @@ type LedgerDataResult struct {
 }
 
 // AccountObjectItem represents an account object
-type AccountObjectItem struct {
-	Index           string `json:"index"`
-	LedgerEntryType string `json:"LedgerEntryType"`
-	Data            []byte `json:"data"`
-}
+type AccountObjectItem = accountresult.AccountObjectItem
 
 // OwnerInfoResult groups an account's owner-directory contents the way
 // rippled's NetworkOPsImp::getOwnerInfo does (NetworkOPs.cpp:1753): offers
@@ -1652,44 +1623,13 @@ type OwnerDirectoryReader interface {
 }
 
 // AccountObjectsResult contains account objects
-type AccountObjectsResult struct {
-	Account        string              `json:"account"`
-	AccountObjects []AccountObjectItem `json:"account_objects"`
-	LedgerIndex    uint32              `json:"ledger_index"`
-	LedgerHash     [32]byte            `json:"ledger_hash"`
-	Validated      bool                `json:"validated"`
-	Marker         string              `json:"marker,omitempty"`
-}
+type AccountObjectsResult = accountresult.AccountObjectsResult
 
 // AccountChannel represents a payment channel for account_channels RPC
-type AccountChannel struct {
-	ChannelID          string `json:"channel_id"`
-	Account            string `json:"account"`
-	DestinationAccount string `json:"destination_account"`
-	Amount             string `json:"amount"`
-	Balance            string `json:"balance"`
-	SettleDelay        uint32 `json:"settle_delay"`
-	PublicKey          string `json:"public_key,omitempty"`
-	PublicKeyHex       string `json:"public_key_hex,omitempty"`
-	Expiration         uint32 `json:"expiration,omitempty"`
-	CancelAfter        uint32 `json:"cancel_after,omitempty"`
-	SourceTag          uint32 `json:"source_tag,omitempty"`
-	DestinationTag     uint32 `json:"destination_tag,omitempty"`
-	HasCancelAfter     bool   `json:"-"` // Internal flag, not serialized
-	HasSourceTag       bool   `json:"-"` // Internal flag, not serialized
-	HasDestTag         bool   `json:"-"` // Internal flag, not serialized
-}
+type AccountChannel = accountresult.AccountChannel
 
 // AccountChannelsResult contains the result of account_channels RPC
-type AccountChannelsResult struct {
-	Account     string           `json:"account"`
-	Channels    []AccountChannel `json:"channels"`
-	LedgerIndex uint32           `json:"ledger_index"`
-	LedgerHash  [32]byte         `json:"ledger_hash"`
-	Validated   bool             `json:"validated"`
-	Marker      string           `json:"marker,omitempty"`
-	Limit       uint32           `json:"limit,omitempty"`
-}
+type AccountChannelsResult = accountresult.AccountChannelsResult
 
 // AccountCurrenciesResult contains the result of account_currencies RPC
 type AccountCurrenciesResult struct {
@@ -1850,9 +1790,16 @@ func (b *ServiceGraphBuilder) buildProfile(profile serviceGraphProfile) (*Servic
 	}
 
 	snapshot := cloneServiceContainer(b.ServiceContainer)
-	// These dependencies belong to the transport/request layer, not the
-	// application graph. They are deliberately absent from ServiceContainer.
-	return &ServiceGraph{snapshot: snapshot}, nil
+	graph := &ServiceGraph{snapshot: snapshot}
+	// The signing-to-master mapping disappears on rotation or revocation.
+	// Server status retains the local identity resolved at startup.
+	if len(snapshot.ValidatorPublicKey) == 33 {
+		graph.validatorMasterKey = [33]byte(snapshot.ValidatorPublicKey)
+		if snapshot.Manifests != nil {
+			graph.validatorMasterKey = snapshot.Manifests.GetMasterKey(graph.validatorMasterKey)
+		}
+	}
+	return graph, nil
 }
 
 func serviceCapabilityNil(capability any) bool {
@@ -1900,7 +1847,8 @@ func NewTestServiceGraphFrom(graph *ServiceGraph, configure func(*ServiceContain
 // expose their own synchronized operations, but the graph topology cannot be
 // changed after Build returns.
 type ServiceGraph struct {
-	snapshot ServiceContainer
+	snapshot           ServiceContainer
+	validatorMasterKey [33]byte
 }
 
 func (g *ServiceGraph) services() *ServiceContainer {
@@ -2000,6 +1948,13 @@ func (g *ServiceGraph) ValidatorPublicKey() []byte {
 		return append([]byte(nil), s.ValidatorPublicKey...)
 	}
 	return nil
+}
+
+func (g *ServiceGraph) ValidatorMasterKey() ([33]byte, bool) {
+	if g == nil || len(g.snapshot.ValidatorPublicKey) != 33 {
+		return [33]byte{}, false
+	}
+	return g.validatorMasterKey, true
 }
 
 func (g *ServiceGraph) ValidationQuorum() func() int {

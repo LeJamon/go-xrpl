@@ -477,98 +477,68 @@ func (n *NegativeUNL) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (n *NegativeUNL) emitAll(out map[string]any, skipDefault bool) {
-	if n.present&negativeunlBitFlags != 0 && !(skipDefault && n.Flags == 0) {
-		out["Flags"] = n.Flags
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (n *NegativeUNL) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*NegativeUNL)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if n.present&negativeunlBitDisabledValidators != 0 && !(skipDefault && len(n.DisabledValidators) == 0) {
-		out["DisabledValidators"] = n.DisabledValidators
+	var err error
+	if n.present&negativeunlBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&negativeunlBitFlags == 0 || n.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), n.Flags)
 	}
-	if n.present&negativeunlBitValidatorToDisable != 0 && !(skipDefault && n.ValidatorToDisable == "") {
-		out["ValidatorToDisable"] = n.ValidatorToDisable
+	if n.present&negativeunlBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), n.PreviousTxnLgrSeq)
 	}
-	if n.present&negativeunlBitValidatorToReEnable != 0 && !(skipDefault && n.ValidatorToReEnable == "") {
-		out["ValidatorToReEnable"] = n.ValidatorToReEnable
+	if n.present&negativeunlBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), n.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if n.present&negativeunlBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(n.LedgerIndex)) {
-		out["LedgerIndex"] = n.LedgerIndex
+	if n.present&negativeunlBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(n.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&negativeunlBitLedgerIndex == 0 || n.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), n.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if n.present&negativeunlBitSponsor != 0 && !(skipDefault && n.Sponsor == "") {
-		out["Sponsor"] = n.Sponsor
+	if n.present&negativeunlBitValidatorToDisable != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.ValidatorToDisable == "")) &&
+		(section != MetaPreviousFields || other.present&negativeunlBitValidatorToDisable == 0 || n.ValidatorToDisable != other.ValidatorToDisable) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x14), n.ValidatorToDisable); err != nil {
+			return nil, err
+		}
 	}
+	if n.present&negativeunlBitValidatorToReEnable != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.ValidatorToReEnable == "")) &&
+		(section != MetaPreviousFields || other.present&negativeunlBitValidatorToReEnable == 0 || n.ValidatorToReEnable != other.ValidatorToReEnable) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x15), n.ValidatorToReEnable); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&negativeunlBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&negativeunlBitSponsor == 0 || n.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), n.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&negativeunlBitDisabledValidators != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(n.DisabledValidators) == 0)) &&
+		(section != MetaPreviousFields || other.present&negativeunlBitDisabledValidators == 0 || !equalDeep(n.DisabledValidators, other.DisabledValidators)) {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x11), n.DisabledValidators); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (n *NegativeUNL) EmitNewFields(out map[string]any) {
-	n.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (n *NegativeUNL) EmitFinalFields(out map[string]any) {
-	n.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (n *NegativeUNL) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*NegativeUNL)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedUint32(out, "Flags", prv.Flags, n.Flags, prv.present&negativeunlBitFlags, n.present&negativeunlBitFlags)
-	emitIfChangedDeep(out, "DisabledValidators", prv.DisabledValidators, n.DisabledValidators, prv.present&negativeunlBitDisabledValidators, n.present&negativeunlBitDisabledValidators)
-	emitIfChangedString(out, "ValidatorToDisable", prv.ValidatorToDisable, n.ValidatorToDisable, prv.present&negativeunlBitValidatorToDisable, n.present&negativeunlBitValidatorToDisable)
-	emitIfChangedString(out, "ValidatorToReEnable", prv.ValidatorToReEnable, n.ValidatorToReEnable, prv.present&negativeunlBitValidatorToReEnable, n.present&negativeunlBitValidatorToReEnable)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, n.LedgerIndex, prv.present&negativeunlBitLedgerIndex, n.present&negativeunlBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, n.Sponsor, prv.present&negativeunlBitSponsor, n.present&negativeunlBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (n *NegativeUNL) EmitChangeOrigFields(out map[string]any) {
-	if n.present&negativeunlBitFlags != 0 {
-		out["Flags"] = n.Flags
-	}
-	if n.present&negativeunlBitDisabledValidators != 0 {
-		out["DisabledValidators"] = n.DisabledValidators
-	}
-	if n.present&negativeunlBitValidatorToDisable != 0 {
-		out["ValidatorToDisable"] = n.ValidatorToDisable
-	}
-	if n.present&negativeunlBitValidatorToReEnable != 0 {
-		out["ValidatorToReEnable"] = n.ValidatorToReEnable
-	}
-	if n.present&negativeunlBitLedgerIndex != 0 {
-		out["LedgerIndex"] = n.LedgerIndex
-	}
-	if n.present&negativeunlBitSponsor != 0 {
-		out["Sponsor"] = n.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (n *NegativeUNL) EmitDeleteFinalFields(out map[string]any) {
-	n.emitAll(out, false)
-	if n.present&negativeunlBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = n.PreviousTxnID
-	}
-	if n.present&negativeunlBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = n.PreviousTxnLgrSeq
-	}
-}
-
-func (n *NegativeUNL) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	n.EmitPreviousFields(prev, out)
+func (n *NegativeUNL) changeOrigPresent() uint64 {
+	return n.present & (negativeunlBitFlags | negativeunlBitDisabledValidators | negativeunlBitValidatorToDisable | negativeunlBitValidatorToReEnable | negativeunlBitLedgerIndex | negativeunlBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

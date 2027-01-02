@@ -197,9 +197,9 @@ func TestAccountTxSyntheticMetadata(t *testing.T) {
 
 			result, rpcErr := (&handlers.AccountTxMethod{}).Handle(ctx, json.RawMessage(`{"account":"`+account+`"}`))
 			require.Nil(t, rpcErr)
-			response := result.(map[string]any)
-			transactions := response["transactions"].([]map[string]any)
-			responseMeta := transactions[0]["meta"].(map[string]any)
+			response := resultToMapData(t, result)
+			transactions := response["transactions"].([]any)
+			responseMeta := transactions[0].(map[string]any)["meta"].(map[string]any)
 			require.Equal(t, want, responseMeta["mpt_issuance_id"])
 		})
 	}
@@ -254,9 +254,9 @@ func TestTxAndAccountTxSyntheticNFTMetadata(t *testing.T) {
 			}
 			result, rpcErr := (&handlers.AccountTxMethod{}).Handle(ctx, json.RawMessage(`{"account":"`+account+`"}`))
 			require.Nil(t, rpcErr)
-			response := result.(map[string]any)
-			transactions := response["transactions"].([]map[string]any)
-			assert.Equal(t, want, transactions[0]["meta"].(map[string]any)["nftoken_id"])
+			response := resultToMapData(t, result)
+			transactions := response["transactions"].([]any)
+			assert.Equal(t, want, transactions[0].(map[string]any)["meta"].(map[string]any)["nftoken_id"])
 		})
 	}
 }
@@ -299,8 +299,8 @@ func TestAccountTxDeliveredAmountUsesSourceTransaction(t *testing.T) {
 
 	result, rpcErr := (&handlers.AccountTxMethod{}).Handle(ctx, json.RawMessage(`{"account":"`+account+`"}`))
 	require.Nil(t, rpcErr)
-	response := result.(map[string]any)
-	entry := response["transactions"].([]map[string]any)[0]
+	response := resultToMapData(t, result)
+	entry := response["transactions"].([]any)[0].(map[string]any)
 	txJSON := entry["tx_json"].(map[string]any)
 	require.Equal(t, "100", txJSON["DeliverMax"])
 	require.NotContains(t, txJSON, "Amount")

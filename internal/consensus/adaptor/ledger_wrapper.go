@@ -5,6 +5,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 )
 
 // LedgerWrapper wraps a *ledger.Ledger to implement consensus.Ledger.
@@ -72,4 +73,19 @@ func (w *LedgerWrapper) Bytes() []byte {
 // Unwrap returns the underlying *ledger.Ledger.
 func (w *LedgerWrapper) Unwrap() *ledger.Ledger {
 	return w.ledger
+}
+
+// Vote checks need only the verified header, even when ledger state is cold.
+type voteLedger struct{ h header.LedgerHeader }
+
+func (l voteLedger) ID() consensus.LedgerID       { return l.h.Hash }
+func (l voteLedger) Seq() uint32                  { return l.h.LedgerIndex }
+func (l voteLedger) ParentID() consensus.LedgerID { return l.h.ParentHash }
+func (l voteLedger) CloseTime() time.Time         { return l.h.CloseTime }
+func (l voteLedger) ParentCloseTime() time.Time   { return l.h.ParentCloseTime }
+func (l voteLedger) TxSetID() consensus.TxSetID   { return l.h.TxHash }
+func (l voteLedger) Bytes() []byte                { return header.AddRaw(l.h, true) }
+
+func (l voteLedger) CloseTimeResolution() time.Duration {
+	return time.Duration(l.h.CloseTimeResolution) * time.Second
 }

@@ -165,6 +165,7 @@ func TestFieldInstanceByName(t *testing.T) {
 					IsSerialized:   true,
 					IsSigningField: true,
 					Type:           "UInt32",
+					Meta:           MetaDefault,
 				},
 				FieldHeader: &FieldHeader{
 					TypeCode:  2,

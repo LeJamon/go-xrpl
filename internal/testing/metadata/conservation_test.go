@@ -123,11 +123,11 @@ func TestMetadata_TecHasProperFields(t *testing.T) {
 	acctNode := metadata.FindNodeByAccount(meta, alice.Address)
 	require.NotNil(t, acctNode, "AccountRoot should be in metadata")
 	require.Equal(t, "ModifiedNode", acctNode.NodeType)
-	require.NotNil(t, acctNode.FinalFields, "FinalFields should be present")
-	require.NotNil(t, acctNode.PreviousFields, "PreviousFields should be present")
+	require.NotNil(t, acctNode.FinalFields(), "FinalFields should be present")
+	require.NotNil(t, acctNode.PreviousFields(), "PreviousFields should be present")
 
 	// Verify sequence changed
-	_, hasSeq := acctNode.PreviousFields["Sequence"]
+	_, hasSeq := acctNode.PreviousFields()["Sequence"]
 	require.True(t, hasSeq, "Sequence should be in PreviousFields")
 }
 
@@ -174,22 +174,22 @@ func TestMetadata_CreatedNode(t *testing.T) {
 	// Find bob's created node specifically
 	var bobNode *tx.AffectedNode
 	for _, n := range createdNodes {
-		if acct, ok := n.NewFields["Account"].(string); ok && acct == bob.Address {
+		if acct, ok := n.NewFields()["Account"].(string); ok && acct == bob.Address {
 			bobNode = n
 			break
 		}
 	}
 	require.NotNil(t, bobNode, "Bob's CreatedNode should exist")
-	require.NotNil(t, bobNode.NewFields, "NewFields should be present on CreatedNode")
-	require.Nil(t, bobNode.PreviousFields, "PreviousFields should be nil on CreatedNode")
-	require.Nil(t, bobNode.FinalFields, "FinalFields should be nil on CreatedNode")
+	require.NotNil(t, bobNode.NewFields(), "NewFields should be present on CreatedNode")
+	require.Nil(t, bobNode.PreviousFields(), "PreviousFields should be nil on CreatedNode")
+	require.Nil(t, bobNode.FinalFields(), "FinalFields should be nil on CreatedNode")
 
 	// Verify key fields are in NewFields
-	_, hasAccount := bobNode.NewFields["Account"]
+	_, hasAccount := bobNode.NewFields()["Account"]
 	require.True(t, hasAccount, "Account should be in NewFields")
-	_, hasBalance := bobNode.NewFields["Balance"]
+	_, hasBalance := bobNode.NewFields()["Balance"]
 	require.True(t, hasBalance, "Balance should be in NewFields")
-	_, hasSequence := bobNode.NewFields["Sequence"]
+	_, hasSequence := bobNode.NewFields()["Sequence"]
 	require.True(t, hasSequence, "Sequence should be in NewFields")
 }
 
@@ -214,8 +214,8 @@ func TestMetadata_DeletedNode(t *testing.T) {
 	require.True(t, len(ticketNodes) >= 1, "TicketCreate should create a Ticket node")
 
 	ticketNode := ticketNodes[0]
-	require.NotNil(t, ticketNode.NewFields, "Ticket NewFields should be present")
-	ticketSeq := metadata.ToUint32(ticketNode.NewFields["TicketSequence"])
+	require.NotNil(t, ticketNode.NewFields(), "Ticket NewFields should be present")
+	ticketSeq := metadata.ToUint32(ticketNode.NewFields()["TicketSequence"])
 	require.True(t, ticketSeq > 0, "TicketSequence should be > 0")
 
 	// Now consume the ticket with a payment
@@ -230,7 +230,7 @@ func TestMetadata_DeletedNode(t *testing.T) {
 	require.Equal(t, 1, len(deletedTickets), "One Ticket should be deleted")
 
 	deleted := deletedTickets[0]
-	require.NotNil(t, deleted.FinalFields, "DeletedNode should have FinalFields")
+	require.NotNil(t, deleted.FinalFields(), "DeletedNode should have FinalFields")
 }
 
 // TestMetadata_ModifiedNode_FieldDiff verifies that PreviousFields only contains
@@ -254,21 +254,21 @@ func TestMetadata_ModifiedNode_FieldDiff(t *testing.T) {
 	require.Equal(t, "ModifiedNode", senderNode.NodeType)
 
 	// PreviousFields should have Balance (changed by payment + fee) and Sequence (incremented)
-	require.NotNil(t, senderNode.PreviousFields, "PreviousFields should exist")
-	_, hasBalance := senderNode.PreviousFields["Balance"]
+	require.NotNil(t, senderNode.PreviousFields(), "PreviousFields should exist")
+	_, hasBalance := senderNode.PreviousFields()["Balance"]
 	require.True(t, hasBalance, "Balance should be in PreviousFields (it changed)")
-	_, hasSeq := senderNode.PreviousFields["Sequence"]
+	_, hasSeq := senderNode.PreviousFields()["Sequence"]
 	require.True(t, hasSeq, "Sequence should be in PreviousFields (it changed)")
 
 	// Account field should NOT be in PreviousFields (it didn't change)
-	_, hasAccount := senderNode.PreviousFields["Account"]
+	_, hasAccount := senderNode.PreviousFields()["Account"]
 	require.False(t, hasAccount, "Account should NOT be in PreviousFields (unchanged)")
 
 	// FinalFields should have the current Balance and Sequence
-	require.NotNil(t, senderNode.FinalFields, "FinalFields should exist")
-	_, hasFinalBal := senderNode.FinalFields["Balance"]
+	require.NotNil(t, senderNode.FinalFields(), "FinalFields should exist")
+	_, hasFinalBal := senderNode.FinalFields()["Balance"]
 	require.True(t, hasFinalBal, "Balance should be in FinalFields")
-	_, hasFinalSeq := senderNode.FinalFields["Sequence"]
+	_, hasFinalSeq := senderNode.FinalFields()["Sequence"]
 	require.True(t, hasFinalSeq, "Sequence should be in FinalFields")
 }
 
@@ -321,10 +321,10 @@ func TestMetadata_TicketCreate_CreatedNodes(t *testing.T) {
 
 	// Each ticket should have NewFields with Account and TicketSequence
 	for _, tn := range ticketNodes {
-		require.NotNil(t, tn.NewFields, "Ticket NewFields should exist")
-		_, hasAcct := tn.NewFields["Account"]
+		require.NotNil(t, tn.NewFields(), "Ticket NewFields should exist")
+		_, hasAcct := tn.NewFields()["Account"]
 		require.True(t, hasAcct, "Ticket NewFields should have Account")
-		_, hasTicketSeq := tn.NewFields["TicketSequence"]
+		_, hasTicketSeq := tn.NewFields()["TicketSequence"]
 		require.True(t, hasTicketSeq, "Ticket NewFields should have TicketSequence")
 	}
 
@@ -334,9 +334,9 @@ func TestMetadata_TicketCreate_CreatedNodes(t *testing.T) {
 	require.Equal(t, "ModifiedNode", acctNode.NodeType)
 
 	// PreviousFields should contain Sequence (consumed), OwnerCount (increased)
-	_, hasSeq := acctNode.PreviousFields["Sequence"]
+	_, hasSeq := acctNode.PreviousFields()["Sequence"]
 	require.True(t, hasSeq, "Sequence should be in PreviousFields")
-	_, hasOwnerCount := acctNode.PreviousFields["OwnerCount"]
+	_, hasOwnerCount := acctNode.PreviousFields()["OwnerCount"]
 	require.True(t, hasOwnerCount, "OwnerCount should be in PreviousFields")
 
 	// XRP conservation
@@ -361,19 +361,19 @@ func TestMetadata_sMD_Never_Fields(t *testing.T) {
 	// Check every ModifiedNode — LedgerEntryType should not appear in PreviousFields or FinalFields
 	for _, node := range result.Metadata.AffectedNodes {
 		if node.NodeType == "ModifiedNode" {
-			if node.PreviousFields != nil {
-				_, has := node.PreviousFields["LedgerEntryType"]
+			if node.PreviousFields() != nil {
+				_, has := node.PreviousFields()["LedgerEntryType"]
 				require.False(t, has,
 					"LedgerEntryType (sMD_Never) should not be in PreviousFields for %s", node.LedgerEntryType)
 			}
-			if node.FinalFields != nil {
-				_, has := node.FinalFields["LedgerEntryType"]
+			if node.FinalFields() != nil {
+				_, has := node.FinalFields()["LedgerEntryType"]
 				require.False(t, has,
 					"LedgerEntryType (sMD_Never) should not be in FinalFields for %s", node.LedgerEntryType)
 			}
 		}
-		if node.NodeType == "CreatedNode" && node.NewFields != nil {
-			_, has := node.NewFields["LedgerEntryType"]
+		if node.NodeType == "CreatedNode" && node.NewFields() != nil {
+			_, has := node.NewFields()["LedgerEntryType"]
 			require.False(t, has,
 				"LedgerEntryType (sMD_Never) should not be in NewFields for %s", node.LedgerEntryType)
 		}
@@ -406,17 +406,17 @@ func TestMetadata_TrustLine_FreezeFlags(t *testing.T) {
 	require.True(t, len(rsNodes) >= 1, "Freeze should modify a RippleState node")
 
 	rsNode := rsNodes[0]
-	require.NotNil(t, rsNode.FinalFields, "FinalFields should exist on modified RippleState")
+	require.NotNil(t, rsNode.FinalFields(), "FinalFields should exist on modified RippleState")
 
 	// Verify freeze flag is set in FinalFields.Flags
-	flags := metadata.ToUint32(rsNode.FinalFields["Flags"])
+	flags := metadata.ToUint32(rsNode.FinalFields()["Flags"])
 	// Gateway is the issuer — freeze is on the low or high side depending on sort order
 	isFrozen := (flags&state.LsfLowFreeze != 0) || (flags&state.LsfHighFreeze != 0)
 	require.True(t, isFrozen, "Freeze flag should be set in FinalFields.Flags (0x%08x)", flags)
 
 	// PreviousFields should contain Flags (since it changed)
-	require.NotNil(t, rsNode.PreviousFields, "PreviousFields should exist (flags changed)")
-	_, hasFlags := rsNode.PreviousFields["Flags"]
+	require.NotNil(t, rsNode.PreviousFields(), "PreviousFields should exist (flags changed)")
+	_, hasFlags := rsNode.PreviousFields()["Flags"]
 	require.True(t, hasFlags, "Flags should be in PreviousFields (it changed)")
 
 	// Clear freeze
@@ -428,7 +428,7 @@ func TestMetadata_TrustLine_FreezeFlags(t *testing.T) {
 	rsNodes = metadata.FindNodes(result.Metadata, "ModifiedNode", "RippleState")
 	require.True(t, len(rsNodes) >= 1, "ClearFreeze should modify a RippleState node")
 	rsNode = rsNodes[0]
-	flags = metadata.ToUint32(rsNode.FinalFields["Flags"])
+	flags = metadata.ToUint32(rsNode.FinalFields()["Flags"])
 	isUnfrozen := (flags&state.LsfLowFreeze == 0) && (flags&state.LsfHighFreeze == 0)
 	require.True(t, isUnfrozen, "Freeze flags should be cleared (0x%08x)", flags)
 }
@@ -453,14 +453,14 @@ func TestMetadata_TrustLine_CreatedNode(t *testing.T) {
 	require.Equal(t, 1, len(rsCreated), "TrustSet should create one RippleState node")
 
 	rsNode := rsCreated[0]
-	require.NotNil(t, rsNode.NewFields, "NewFields should be present on CreatedNode RippleState")
-	require.Nil(t, rsNode.PreviousFields, "PreviousFields should be nil on CreatedNode")
-	require.Nil(t, rsNode.FinalFields, "FinalFields should be nil on CreatedNode")
+	require.NotNil(t, rsNode.NewFields(), "NewFields should be present on CreatedNode RippleState")
+	require.Nil(t, rsNode.PreviousFields(), "PreviousFields should be nil on CreatedNode")
+	require.Nil(t, rsNode.FinalFields(), "FinalFields should be nil on CreatedNode")
 
 	// Verify key fields
-	_, hasFlags := rsNode.NewFields["Flags"]
+	_, hasFlags := rsNode.NewFields()["Flags"]
 	require.True(t, hasFlags, "Flags should be in NewFields")
 	// Balance should be zero (no payments yet)
-	_, hasBalance := rsNode.NewFields["Balance"]
+	_, hasBalance := rsNode.NewFields()["Balance"]
 	require.True(t, hasBalance, "Balance should be in NewFields")
 }

@@ -266,6 +266,33 @@ func newVaultDepositIOUFixture(t *testing.T) vaultDepositIOUFixture {
 	}
 }
 
+func TestVaultDepositChecksMaximumAfterRoundingAvailable(t *testing.T) {
+	f := newVaultDepositIOUFixture(t)
+	key := keylet.VaultByID(f.vaultID)
+	vd, err := parseVault(f.view.data[key.Key])
+	if err != nil {
+		t.Fatal(err)
+	}
+	vd.LEVersion = VaultVersionFixedPrecision
+	vd.Scale = 10
+	vd.AssetsAvailable = "2000000000000001e-25"
+	vd.AssetsTotal = vd.AssetsAvailable
+	vd.AssetsMaximum = "22e-10"
+	f.view.data[key.Key] = mustVault(t, vd)
+
+	// Adding 2e-9 puts the exact sum 1e-25 above the cap. The IOU balance rounds to the cap.
+	if got := f.deposit.Apply(f.ctx); got != ter.TesSUCCESS {
+		t.Fatalf("Apply() = %v, want tesSUCCESS", got)
+	}
+	updated, err := ReadVaultLending(f.view, key)
+	if err != nil || updated == nil {
+		t.Fatalf("read updated vault: %v", err)
+	}
+	if got := updated.AssetsTotalNumber(f.rules); !got.Equal(mustVaultNumber(vd.AssetsMaximum, f.rules)) {
+		t.Fatalf("total = %s, want %s", got, vd.AssetsMaximum)
+	}
+}
+
 func TestVaultDepositApplyIOUClampPreservesMintedShares(t *testing.T) {
 	f := newVaultDepositIOUFixture(t)
 	view, rules, issuerAddr := f.view, f.rules, f.issuerAddr
@@ -507,5 +534,59 @@ func TestCreditToPosteriorVaultScaleTruncatesIntegralAsset(t *testing.T) {
 		if got := CreditToPosteriorVaultScale(v, raw, rules); got.Cmp(want) != 0 {
 			t.Errorf("vault credit for %+v = %s, want %s", asset, got, want)
 		}
+	}
+}
+
+func TestCreditToPosteriorVaultScaleFloorsTheExactSum(t *testing.T) {
+	rules := precisionRules(true)
+	asset := tx.Asset{Currency: "USD", Issuer: "r3KMm9e9mW6Y4J6Yv8qQ8F5wF7s6fP4eTQ"}
+	cases := []struct {
+		name      string
+		available string
+		raw       string
+		want      string
+		scale     uint8
+	}{
+		{
+			name:      "just under power of ten",
+			available: "9999999999999999e-10",
+			raw:       "9970000001e-20",
+			want:      "0",
+			scale:     10,
+		},
+		{
+			name:      "difference is rounded to sixteen digits",
+			available: "9e-6",
+			raw:       "12345678901234561e-6",
+			want:      "1234567890123456e-5",
+			scale:     6,
+		},
+		{
+			name:      "downward rounding preserves the precise balance",
+			available: "4218667505995833e-10",
+			raw:       "4004426170440612e-8",
+			want:      "4004426170440611e-8",
+			scale:     7,
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			v := &VaultLending{
+				VaultInfo:       VaultInfo{Asset: asset},
+				LEVersion:       VaultVersionFixedPrecision,
+				AssetsTotal:     test.available,
+				AssetsAvailable: test.available,
+				Scale:           test.scale,
+			}
+			raw := mustVaultNumber(test.raw, rules)
+			got := CreditToPosteriorVaultScale(v, raw, rules)
+			want := mustVaultNumber(test.want, rules)
+			if !got.Equal(want) {
+				t.Fatalf("CreditToPosteriorVaultScale() = %s, want %s", got, want)
+			}
+			if got.Cmp(raw) > 0 {
+				t.Fatalf("credit %s exceeds raw %s", got, raw)
+			}
+		})
 	}
 }

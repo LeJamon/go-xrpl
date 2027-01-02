@@ -34,6 +34,11 @@ var _ relationaldb.RepositoryManager = (*RepositoryManager)(nil)
 
 // NewRepositoryManager opens and migrates a PostgreSQL repository.
 func NewRepositoryManager(ctx context.Context, config *relationaldb.Config) (*RepositoryManager, error) {
+	return NewRepositoryManagerWithVotes(ctx, config, nil)
+}
+
+// NewRepositoryManagerWithVotes seeds initial votes only when creating the amendment vote table.
+func NewRepositoryManagerWithVotes(ctx context.Context, config *relationaldb.Config, initialVotes []relationaldb.AmendmentVoteRecord) (*RepositoryManager, error) {
 	if config == nil {
 		return nil, relationaldb.NewConfigurationError("new_repository_manager", "configuration is required", nil)
 	}
@@ -58,7 +63,7 @@ func NewRepositoryManager(ctx context.Context, config *relationaldb.Config) (*Re
 		_ = raw.Close()
 		return nil, relationaldb.NewConnectionError("new_repository_manager", "ping database", err)
 	}
-	if err := migrate(ctx, raw); err != nil {
+	if err := migrate(ctx, raw, initialVotes...); err != nil {
 		_ = raw.Close()
 		return nil, relationaldb.NewSchemaError("new_repository_manager", "migrate database", err)
 	}

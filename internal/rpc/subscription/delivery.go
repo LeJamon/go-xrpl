@@ -1,6 +1,10 @@
 package subscription
 
-import "github.com/LeJamon/go-xrpl/internal/rpc/types"
+import (
+	"errors"
+
+	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+)
 
 func (sm *Manager) BroadcastToStream(stream types.SubscriptionType, data []byte) int {
 	targets := sm.collectStreamTargets(stream)
@@ -10,6 +14,120 @@ func (sm *Manager) BroadcastToStream(stream types.SubscriptionType, data []byte)
 
 func (sm *Manager) BroadcastToStreamVersioned(stream types.SubscriptionType, v1, v2 []byte) {
 	sm.deliverVersioned(sm.collectStreamTargets(stream), v1, v2)
+}
+
+func (sm *Manager) BroadcastAcceptedTransaction(
+	encode func(int) ([]byte, error),
+	accounts []string,
+	issuances func() []string,
+	books []types.OrderBookSpec,
+) error {
+	var ids []string
+	return sm.deliverTransaction(encode, func() [][]*connectionRecord {
+		if issuances != nil && sm.HasMPTIssuanceSubscribers() {
+			ids = issuances()
+			issuances = nil
+		}
+		return [][]*connectionRecord{
+			sm.collectStreamTargets(types.SubTransactions),
+			sm.collectStreamTargets(types.SubTransactionsProposed),
+			sm.collectAccountTargetsForStreams([]types.SubscriptionType{types.SubAccounts, types.SubAccountsProposed}, accounts),
+			sm.collectAccountTargets(types.SubMPTIssuances, ids),
+			sm.collectOrderBookTargets(books),
+		}
+	})
+}
+
+func (sm *Manager) BroadcastProposedTransaction(encode func(int) ([]byte, error), accounts []string) error {
+	return sm.deliverTransaction(encode, func() [][]*connectionRecord {
+		return [][]*connectionRecord{
+			sm.collectStreamTargets(types.SubTransactionsProposed),
+			sm.collectAccountTargets(types.SubAccountsProposed, accounts),
+		}
+	})
+}
+
+func (sm *Manager) BroadcastBookTransaction(encode func(int) ([]byte, error), books []types.OrderBookSpec) error {
+	return sm.deliverTransaction(encode, func() [][]*connectionRecord {
+		return [][]*connectionRecord{sm.collectOrderBookTargets(books)}
+	})
+}
+
+func (r *connectionRecord) transactionVersion() int {
+	if r.conn.APIVersion() == types.ApiVersion1 {
+		return types.ApiVersion1
+	}
+	return types.ApiVersion2
+}
+
+func (sm *Manager) deliverTransaction(encode func(int) ([]byte, error), collect func() [][]*connectionRecord) error {
+	var payloads [types.ApiVersion2 + 1][]byte
+	prepare := func(version int) error {
+		data, err := encode(version)
+		if err != nil {
+			return err
+		}
+		if data == nil {
+			return errors.New("empty transaction payload")
+		}
+		payloads[version] = data
+		return nil
+	}
+
+	revision := sm.subscriptionRevision.Load()
+	groups := collect()
+	missingVersion := func() int {
+		for _, group := range groups {
+			for _, record := range group {
+				version := record.transactionVersion()
+				if payloads[version] == nil {
+					return version
+				}
+			}
+		}
+		return 0
+	}
+	// A connection can change its version during encoding even when the
+	// subscription indexes stay the same. At most two payloads are needed.
+	for payloads[types.ApiVersion1] == nil || payloads[types.ApiVersion2] == nil {
+		version := missingVersion()
+		if version == 0 {
+			break
+		}
+		if err := prepare(version); err != nil {
+			return err
+		}
+		if current := sm.subscriptionRevision.Load(); current != revision {
+			revision = current
+			groups = collect()
+		}
+	}
+
+	for _, group := range groups {
+		for _, record := range group {
+			for {
+				record.deliveryMu.RLock()
+				if !record.active {
+					record.deliveryMu.RUnlock()
+					break
+				}
+				version := record.transactionVersion()
+				if data := payloads[version]; data != nil {
+					sm.recordDelivery(record.conn.trySend(data))
+					record.deliveryMu.RUnlock()
+					break
+				}
+				record.deliveryMu.RUnlock()
+
+				// A resubscription changed the API version during preparation.
+				// Encode outside the lock, then check the connection again.
+				if err := prepare(version); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (sm *Manager) collectStreamTargets(stream types.SubscriptionType) []*connectionRecord {
@@ -103,6 +221,9 @@ func (sm *Manager) BroadcastToOrderBooksVersioned(v1, v2 []byte, books []types.O
 }
 
 func (sm *Manager) collectOrderBookTargets(books []types.OrderBookSpec) []*connectionRecord {
+	if len(books) == 0 {
+		return nil
+	}
 	canonical := make([]book, 0, len(books))
 	for _, spec := range books {
 		if book, ok := bookFromSpec(spec); ok {

@@ -3,6 +3,7 @@ package rcl
 import (
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 )
@@ -18,7 +19,8 @@ func (e *Engine) OnProposal(proposal *consensus.Proposal, originPeer uint64) err
 	}
 
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.deferPostUnlock++
+	defer e.unlockAndRunPending()
 	e.purgePendingTrustLocked()
 
 	// A proposal carrying our own validator identity — a duplicate-key
@@ -56,7 +58,8 @@ func (e *Engine) OnProposal(proposal *consensus.Proposal, originPeer uint64) err
 	// the trust gate was being evaluated. Apply it again immediately before
 	// admitting this proposal, then re-check trust after the destructive purge.
 	e.purgePendingTrustLocked()
-	if !e.adaptor.IsTrusted(proposal.NodeID) {
+	trusted := e.trustedPredicate()
+	if !trusted(proposal.NodeID) {
 		return nil
 	}
 
@@ -111,20 +114,23 @@ func (e *Engine) OnProposal(proposal *consensus.Proposal, originPeer uint64) err
 		Timestamp: e.adaptor.Now(),
 	})
 
-	e.adaptor.RelayProposal(proposal, originPeer)
-
+	peerSet, peerCacheHit := e.acquiredTxSets[proposal.TxSet]
+	if peerCacheHit {
+		if e.ourTxSet != nil {
+			e.updatePeerDisputes(proposal.NodeID, peerSet, trusted)
+		}
+	} else if cached, err := e.adaptor.GetTxSet(proposal.TxSet); err == nil && cached != nil {
+		peerCacheHit = true
+		e.acceptPeerSetLocked(proposal.TxSet, cached, trusted)
+	} else {
+		e.adaptor.RequestTxSet(proposal.TxSet)
+	}
 	{
 		var ourTxSet consensus.TxSetID
 		ourTxLen := -1
 		if e.ourTxSet != nil {
 			ourTxSet = e.ourTxSet.ID()
 			ourTxLen = e.ourTxSet.Size()
-		}
-		_, peerCacheHit := e.acquiredTxSets[proposal.TxSet]
-		if !peerCacheHit {
-			if cached, _ := e.adaptor.GetTxSet(proposal.TxSet); cached != nil {
-				peerCacheHit = true
-			}
 		}
 		slog.Info("proposal received",
 			"t", "consensus",
@@ -141,29 +147,9 @@ func (e *Engine) OnProposal(proposal *consensus.Proposal, originPeer uint64) err
 		)
 	}
 
-	// If the adaptor already has the tx set, cache it for dispute wiring;
-	// else request it.
-	if peerSet, err := e.adaptor.GetTxSet(proposal.TxSet); err == nil && peerSet != nil {
-		if _, already := e.acquiredTxSets[proposal.TxSet]; !already {
-			e.acquiredTxSets[proposal.TxSet] = peerSet
-		}
-	} else {
-		e.adaptor.RequestTxSet(proposal.TxSet)
-	}
-
-	// If we hold the peer's tx set, run create/update-disputes for this
-	// position (self-originated sets were already seeded in closeLedger).
-	if e.ourTxSet != nil {
-		if peerSet, ok := e.acquiredTxSets[proposal.TxSet]; ok {
-			if !e.adaptor.IsTrusted(proposal.NodeID) {
-				return nil
-			}
-			e.createDisputesAgainst(peerSet)
-			if e.disputeTracker.updateDisputes(proposal.NodeID, peerSet) {
-				e.peerUnchangedCounter = 0
-			}
-		}
-	}
+	e.pendingPostUnlock = append(e.pendingPostUnlock, func() {
+		_ = e.adaptor.RelayProposal(proposal, originPeer)
+	})
 
 	return nil
 }
@@ -227,7 +213,7 @@ func (e *Engine) ProcessVerifiedValidation(
 	deferFinality := tracked && tracker != nil
 	if deferFinality {
 		tracker.beginFinalityDeferral()
-		disposition.Status = validationDispositionStatus(tracker.addStatusWithFinality(validation, false))
+		disposition.Status = validationDispositionStatus(e.trackValidationLocked(validation, trusted))
 	}
 	if !disposition.Relay && e.relayPolicy != nil && e.relayPolicy.RelayUntrustedValidations() {
 		switch disposition.Status {
@@ -254,6 +240,36 @@ func (e *Engine) ProcessVerifiedValidation(
 	return disposition, nil
 }
 
+func (e *Engine) trackValidationLocked(v *consensus.Validation, trusted bool) valStatus {
+	tracker := e.validationTracker
+	status := tracker.addStatusWithFinality(v, false)
+	if status == valStatusCurrent && trusted {
+		e.readValidationVotesLocked(v.LedgerID, v.LedgerSeq)
+	}
+	return status
+}
+
+func (e *Engine) readValidationVotesLocked(id consensus.LedgerID, seq uint32) {
+	if seq == 0 {
+		return
+	}
+	tracker := e.validationTracker
+	if !tracker.readHashVotes(id, seq) || seq == e.voteBuildingSeq {
+		return
+	}
+	var held consensus.Ledger
+	if source, ok := e.adaptor.(interface {
+		GetLedgerForAcceptance(consensus.LedgerID) consensus.Ledger
+	}); ok {
+		held = source.GetLedgerForAcceptance(id)
+	} else if l, err := e.adaptor.GetLedger(id); err == nil {
+		held = l
+	}
+	if held != nil && held.ID() == id {
+		tracker.ReadLedgerVotes(held, e.adaptor.Now())
+	}
+}
+
 func validationDispositionStatus(status valStatus) consensus.ValidationStatus {
 	switch status {
 	case valStatusCurrent:
@@ -274,7 +290,8 @@ func validationDispositionStatus(status valStatus) consensus.ValidationStatus {
 // OnTxSet handles receiving a transaction set we requested.
 func (e *Engine) OnTxSet(id consensus.TxSetID, txs [][]byte) error {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.deferPostUnlock++
+	defer e.unlockAndRunPending()
 
 	txSet, err := e.adaptor.BuildTxSet(txs)
 	if err != nil {
@@ -287,38 +304,43 @@ func (e *Engine) OnTxSet(id consensus.TxSetID, txs [][]byte) error {
 	if e.phase == consensus.PhaseAccepted {
 		return nil
 	}
-	// Building a set can overlap a trust callback. Apply removals before the
-	// set can seed any dispute state, then use one trust epoch for the peer
-	// back-fill below.
-	e.purgePendingTrustLocked()
-	trusted := e.trustedPredicate()
-
-	// Cache for dispute wiring. A late tx set retroactively populates any
-	// dispute whose tx it contains for some peer.
-	if _, already := e.acquiredTxSets[id]; !already {
-		e.acquiredTxSets[id] = txSet
-		if e.ourTxSet != nil && id != e.ourTxSet.ID() {
-			e.createDisputesAgainst(txSet)
-			for nodeID, p := range e.proposalTracker.all() {
-				if !trusted(nodeID) {
-					continue
-				}
-				if p.TxSet == id {
-					if e.disputeTracker.updateDisputes(nodeID, txSet) {
-						e.peerUnchangedCounter = 0
-					}
-				}
-			}
-		}
-	}
-
+	e.acceptPeerSetLocked(id, txSet, e.trustedPredicate())
 	return nil
 }
 
-// createDisputesAgainst creates a DisputedTx for every tx in only one
-// side of the symmetric difference between a peer's set and ours,
-// back-filling per-peer votes for each. Caller must hold e.mu.
-func (e *Engine) createDisputesAgainst(peerTxSet consensus.TxSet) {
+func (e *Engine) acceptPeerSetLocked(id consensus.TxSetID, txSet consensus.TxSet, trusted func(consensus.NodeID) bool) {
+	// Building or retrieving a set can overlap a trust callback.
+	e.purgePendingTrustLocked()
+	if _, already := e.acquiredTxSets[id]; already {
+		return
+	}
+	e.acquiredTxSets[id] = txSet
+	if e.ourTxSet == nil || id == e.ourTxSet.ID() {
+		return
+	}
+
+	// A peer may have changed its position while the set was in flight.
+	for nodeID, p := range e.proposalTracker.all() {
+		if p.TxSet != id || !trusted(nodeID) {
+			continue
+		}
+		e.updatePeerDisputes(nodeID, txSet, trusted)
+	}
+}
+
+func (e *Engine) updatePeerDisputes(nodeID consensus.NodeID, txSet consensus.TxSet, trusted func(consensus.NodeID) bool) {
+	e.createDisputesAgainst(txSet, trusted)
+	if e.disputeTracker.updateDisputes(nodeID, txSet) {
+		e.peerUnchangedCounter = 0
+	}
+}
+
+type txSetComparer interface {
+	VisitDifferences(consensus.TxSet, func(consensus.TxID, []byte, bool)) error
+}
+
+// Caller holds e.mu and uses the same trust snapshot for the whole comparison.
+func (e *Engine) createDisputesAgainst(peerTxSet consensus.TxSet, trusted func(consensus.NodeID) bool) {
 	if e.ourTxSet == nil || peerTxSet == nil {
 		return
 	}
@@ -326,63 +348,63 @@ func (e *Engine) createDisputesAgainst(peerTxSet consensus.TxSet) {
 	if _, seen := e.comparesTxSets[id]; seen {
 		return
 	}
-	e.comparesTxSets[id] = struct{}{}
-
 	if id == e.ourTxSet.ID() {
+		e.comparesTxSets[id] = struct{}{}
 		return
 	}
-
-	ourIDs := e.ourTxSet.TxIDs()
-	peerIDs := peerTxSet.TxIDs()
-
-	ours := make(map[consensus.TxID]struct{}, len(ourIDs))
-	for _, txID := range ourIDs {
-		ours[txID] = struct{}{}
-	}
-	peers := make(map[consensus.TxID]struct{}, len(peerIDs))
-	for _, txID := range peerIDs {
-		peers[txID] = struct{}{}
-	}
-
-	// txs only in our set: seed ourVote=true and peer-vote=false.
-	ourBlobs := e.ourTxSet.Txs()
-	for idx, txID := range ourIDs {
-		if _, also := peers[txID]; also {
-			continue
-		}
+	add := func(txID consensus.TxID, blob []byte, ours bool) {
 		if e.disputeTracker.has(txID) {
-			continue
+			return
 		}
-		var blob []byte
-		if idx < len(ourBlobs) {
-			blob = ourBlobs[idx]
-		}
-		dispute := e.disputeTracker.createDispute(txID, blob, true)
-		e.seedDisputeVotes(dispute.TxID)
+		dispute := e.disputeTracker.createDispute(txID, blob, ours)
+		e.seedDisputeVotes(txID, trusted)
+		e.enqueueDisputedTransactionShareLocked(dispute)
 	}
+	if tree, ok := e.ourTxSet.(txSetComparer); ok {
+		if err := tree.VisitDifferences(peerTxSet, add); err != nil {
+			slog.Error("failed to compare transaction sets", "error", err)
+			return
+		}
+	} else {
+		// The simulator uses flat transaction sets.
+		visitExclusive := func(set, other consensus.TxSet, ours bool) {
+			blobs := set.Txs()
+			for i, txID := range set.TxIDs() {
+				if other.Contains(txID) {
+					continue
+				}
+				var blob []byte
+				if i < len(blobs) {
+					blob = blobs[i]
+				}
+				add(txID, blob, ours)
+			}
+		}
+		visitExclusive(e.ourTxSet, peerTxSet, true)
+		visitExclusive(peerTxSet, e.ourTxSet, false)
+	}
+	e.comparesTxSets[id] = struct{}{}
+}
 
-	// txs only in peer's set: seed ourVote=false.
-	peerBlobs := peerTxSet.Txs()
-	for idx, txID := range peerIDs {
-		if _, also := ours[txID]; also {
-			continue
-		}
-		if e.disputeTracker.has(txID) {
-			continue
-		}
-		var blob []byte
-		if idx < len(peerBlobs) {
-			blob = peerBlobs[idx]
-		}
-		dispute := e.disputeTracker.createDispute(txID, blob, false)
-		e.seedDisputeVotes(dispute.TxID)
+type disputedTransactionSharer interface {
+	ShareDisputedTransaction(hash [32]byte, blob []byte)
+}
+
+func (e *Engine) enqueueDisputedTransactionShareLocked(dispute *consensus.DisputedTx) {
+	sharer, ok := e.adaptor.(disputedTransactionSharer)
+	if !ok || len(dispute.Tx) == 0 {
+		return
 	}
+	// createDispute owns an immutable copy of the transaction.
+	hash, blob := dispute.TxID, dispute.Tx
+	e.pendingPostUnlock = append(e.pendingPostUnlock, func() {
+		sharer.ShareDisputedTransaction(hash, blob)
+	})
 }
 
 // seedDisputeVotes records each known peer's vote on a new dispute from
 // its acquired tx set. Caller must hold e.mu.
-func (e *Engine) seedDisputeVotes(txID consensus.TxID) {
-	trusted := e.trustedPredicate()
+func (e *Engine) seedDisputeVotes(txID consensus.TxID, trusted func(consensus.NodeID) bool) {
 	for nodeID, p := range e.proposalTracker.all() {
 		if !trusted(nodeID) {
 			continue
@@ -404,12 +426,7 @@ func (e *Engine) seedDisputeVotes(txID consensus.TxID) {
 func (e *Engine) TrySwitchToLedger(id consensus.LedgerID) (consensus.LedgerSwitchResult, error) {
 	e.mu.Lock()
 	e.deferPostUnlock++
-	defer func() {
-		e.deferPostUnlock--
-		pending := e.takePendingPostUnlockLocked()
-		e.mu.Unlock()
-		runPostUnlock(pending)
-	}()
+	defer e.unlockAndRunPending()
 
 	exactRecoveryTarget := e.mode == consensus.ModeWrongLedger && id == e.wrongLedgerID
 	networkPreferred := e.prevLedger != nil && e.getNetworkLedger() == id
@@ -495,14 +512,12 @@ func (e *Engine) switchToLedgerLocked(id consensus.LedgerID, l consensus.Ledger)
 		}
 		return false
 	}
-	return e.switchToLedgerStateLocked(id, l)
+	return e.switchToLedgerStateLocked(id, l, e.adaptor.Now())
 }
 
-// switchToLedgerStateLocked applies the engine half of a preferred-ledger
-// transition after the adaptor's detached service publication has succeeded.
-// The caller must have already performed all eligibility checks under e.mu.
-func (e *Engine) switchToLedgerStateLocked(id consensus.LedgerID, l consensus.Ledger) bool {
-	return e.switchToLedgerStateLockedWithNotification(id, l, false, nil)
+// The caller has already checked the target's eligibility under e.mu.
+func (e *Engine) switchToLedgerStateLocked(id consensus.LedgerID, l consensus.Ledger, networkNow time.Time) bool {
+	return e.switchToLedgerStateLockedWithNotification(id, l, false, nil, networkNow)
 }
 
 // switchToLedgerStatePreparedLocked applies a prepared preferred-ledger
@@ -516,7 +531,7 @@ func (e *Engine) switchToLedgerStatePreparedLocked(
 	// Once TryPublish succeeds, this path has no fallible callback or service
 	// operation left. The shared helper retains a bool for the synchronous
 	// compatibility path, but a prepared publication cannot be rolled back.
-	_ = e.switchToLedgerStateLockedWithNotification(id, l, true, preparation)
+	_ = e.switchToLedgerStateLockedWithNotification(id, l, true, preparation, e.adaptor.Now())
 }
 
 func (e *Engine) switchToLedgerStateLockedWithNotification(
@@ -524,6 +539,7 @@ func (e *Engine) switchToLedgerStateLockedWithNotification(
 	l consensus.Ledger,
 	prepared bool,
 	preparation consensus.PreferredLedgerPreparation,
+	networkNow time.Time,
 ) bool {
 	// A validated-ledger completion can race with the normal consensus commit:
 	// by the time the router hands the locally-held ledger back to us, it may
@@ -537,17 +553,16 @@ func (e *Engine) switchToLedgerStateLockedWithNotification(
 	}
 
 	lID := l.ID()
-	slog.Info("Acquired missing ledger, restarting round",
-		"seq", l.Seq(), "hash", fmt.Sprintf("%x", lID[:8]))
+	slog.Info("Switching to network ledger",
+		"t", "consensus", "event", "switch-lcl", "seq", l.Seq(), "hash", fmt.Sprintf("%x", lID[:8]))
 	previousLedger := e.prevLedger
 	previousWrongLedgerID := e.wrongLedgerID
 	e.prevLedger = l
 	nextRound := consensus.RoundID{Seq: l.Seq() + 1, ParentHash: l.ID()}
 	proposing := e.adaptor.IsValidator() &&
 		e.adaptor.GetOperatingMode() == consensus.OpModeFull
-	if prepared {
-		e.startRoundPreparedLocked(nextRound, proposing, true, preparation)
-	} else if err := e.startRoundLocked(nextRound, proposing, true); err != nil {
+	err := e.startRoundLockedWithPreferredNotification(nextRound, proposing, true, prepared, preparation, networkNow)
+	if err != nil {
 		e.prevLedger = previousLedger
 		e.wrongLedgerID = previousWrongLedgerID
 		slog.Error("Failed to switch to acquired ledger",

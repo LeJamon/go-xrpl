@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
@@ -27,6 +28,7 @@ type roundState struct {
 	StartTime      time.Time
 	PhaseStart     time.Time
 	HaveCorrectLCL bool
+	Proposers      int
 }
 
 // Engine implements the RCL consensus algorithm.
@@ -60,9 +62,7 @@ type Engine struct {
 	// (server_info → IsProposing) and to break an ABBA deadlock between
 	// OnValidation and GetServerInfo. Written in setMode under e.mu.
 	modeAtomic atomic.Int32
-	// lastCloseAtomic mirrors (prevProposers, prevRoundTime) for lock-free
-	// GetLastCloseInfo reads (same RPC-hot-path rationale as modeAtomic).
-	// Written from acceptLedger under e.mu via storeLastCloseLocked.
+	// Published by the acceptance worker before ledger construction starts.
 	lastCloseAtomic atomic.Pointer[lastCloseInfo]
 	// bowedOut is the per-round voluntary bow-out: the configured validator
 	// list expired, so this round neither proposes nor validates. Snapshotted
@@ -89,6 +89,9 @@ type Engine struct {
 	// Lock-free acquisition guard for the actual accept job, not the whole
 	// establish phase. A parked/abandoned round must not reserve its successor.
 	buildingLedgerSeq atomic.Uint32
+	// Hash-based acceptance waits from close through our own validation.
+	// This marker is under e.mu and does not reserve acquisition work.
+	voteBuildingSeq uint32
 	// Rate-limit diagnostics for a replay result retained while its live
 	// proposing round finishes. Unlike buildingLedgerSeq, this owns no work.
 	lastDeferredRecovery consensus.LedgerID
@@ -115,6 +118,8 @@ type Engine struct {
 	// server_info.validated_ledger forward.
 	validationTracker  *ValidationTracker
 	validationConfigMu sync.Mutex
+	sweepInterval      time.Duration
+	nextSweep          time.Time
 
 	// disputeTracker owns the per-tx DisputedTx entries and per-peer vote
 	// map. Written by createDisputesAgainst / OnProposal / OnTxSet /
@@ -176,10 +181,7 @@ type Engine struct {
 
 	firstRound bool
 
-	// lastConvergePercent retains convergePercent() from the last
-	// phaseEstablish tick (reset at round start) so consensus_info reports a
-	// meaningful value between rounds. The live convergePercent() still
-	// drives establish-phase avalanche logic.
+	// lastConvergePercent is the progress used for all votes on this tick.
 	lastConvergePercent int
 	// currentRoundTime is the establish-phase round time from the last
 	// phaseEstablish tick, frozen at consensus so consensus_info reports the
@@ -278,10 +280,9 @@ type Engine struct {
 	// purges. Trust-change callbacks deliberately do not take e.mu because a
 	// refresh can publish while consensus already holds it; the next engine
 	// critical section applies the queued purges before replay/tally use.
-	trustMu            sync.Mutex
-	trustedSnapshot    map[consensus.NodeID]struct{}
-	pendingTrustPurge  map[consensus.NodeID]struct{}
-	trustSnapshotReady bool
+	trustMu           sync.Mutex
+	trustedSnapshot   map[consensus.NodeID]struct{}
+	pendingTrustPurge map[consensus.NodeID]struct{}
 }
 
 type validationConfigProvider interface {
@@ -346,16 +347,32 @@ func (e *Engine) refreshValidationConfigDeferredLocked() int {
 	return quorum
 }
 
-// refreshUNLStateDeferredLocked requires e.mu and an active post-unlock scope.
-func (e *Engine) refreshUNLStateDeferredLocked() {
-	tracker := e.validationTracker
-	if tracker == nil {
-		e.adaptor.RefreshUNLState()
+func (e *Engine) setRoundNegativeUNLLocked() {
+	source, ok := e.adaptor.(interface {
+		RoundNegativeUNL(consensus.Ledger) []consensus.NodeID
+	})
+	if !ok || e.validationTracker == nil {
 		return
 	}
-	tracker.beginFinalityDeferral()
-	e.adaptor.RefreshUNLState()
-	e.pendingPostUnlock = append(e.pendingPostUnlock, tracker.endFinalityDeferral)
+	disabled := source.RoundNegativeUNL(e.prevLedger)
+	vt := e.validationTracker
+	vt.mu.Lock()
+	vt.roundNegUNL = make(map[consensus.NodeID]bool, len(disabled))
+	for _, id := range disabled {
+		vt.roundNegUNL[id] = true
+	}
+	vt.mu.Unlock()
+}
+
+// refreshUNLStateDeferredLocked requires e.mu and an active post-unlock scope.
+func (e *Engine) refreshUNLStateDeferredLocked() {
+	if tracker := e.validationTracker; tracker != nil {
+		tracker.beginFinalityDeferral()
+		e.pendingPostUnlock = append(e.pendingPostUnlock, tracker.endFinalityDeferral)
+	}
+	if afterUnlock := e.adaptor.RefreshUNLState(); afterUnlock != nil {
+		e.pendingPostUnlock = append(e.pendingPostUnlock, afterUnlock)
+	}
 }
 
 var _ consensus.EngineTerminal = (*Engine)(nil)
@@ -406,13 +423,17 @@ func (e *Engine) broadcastProposal(p *consensus.Proposal) {
 }
 
 // enqueueValidationBroadcastLocked stages a validation to be broadcast
-// after e.mu is released. Caller must hold e.mu.
+// after e.mu is released. Caller must hold e.mu. With no deferred scope, it
+// temporarily releases e.mu so reliable event admission cannot block an
+// engine callback that re-enters the engine.
 func (e *Engine) enqueueValidationBroadcastLocked(v *consensus.Validation) {
 	if v == nil {
 		return
 	}
 	if e.deferPostUnlock == 0 {
+		e.mu.Unlock()
 		e.broadcastValidation(v)
+		e.mu.Lock()
 		return
 	}
 	e.pendingValidationBroadcasts = append(e.pendingValidationBroadcasts, v)
@@ -451,21 +472,32 @@ func (e *Engine) enqueuePreferredLedgerSwitchedLocked(
 // broadcastValidation emits our own validation, logging on failure. Like
 // broadcastProposal, a silent drop is a liveness-critical invisible bow-out.
 func (e *Engine) broadcastValidation(v *consensus.Validation) {
-	if v != nil {
-		if networkID, conflict := e.authenticatedQuorumConflict(v.LedgerID, v.LedgerSeq); conflict {
-			slog.Warn("suppressing stale validation broadcast",
-				"t", "consensus",
-				"event", "stale-validation-broadcast",
-				"seq", v.LedgerSeq,
-				"built_hash", fmt.Sprintf("%x", v.LedgerID[:8]),
-				"quorum_hash", fmt.Sprintf("%x", networkID[:8]),
-			)
-			return
-		}
+	if networkID, conflict := e.authenticatedQuorumConflict(v.LedgerID, v.LedgerSeq); conflict {
+		slog.Warn("suppressing stale validation broadcast",
+			"t", "consensus",
+			"event", "stale-validation-broadcast",
+			"seq", v.LedgerSeq,
+			"built_hash", fmt.Sprintf("%x", v.LedgerID[:8]),
+			"quorum_hash", fmt.Sprintf("%x", networkID[:8]),
+		)
+		return
 	}
 	if err := e.adaptor.BroadcastValidation(v); err != nil {
 		slog.Warn("failed to broadcast own validation", "t", "consensus", "err", err)
+		return
 	}
+	e.eventBus.PublishReliable(&consensus.ValidationReceivedEvent{
+		Validation: v,
+		Trusted:    e.adaptor.IsTrusted(v.NodeID),
+		Timestamp:  e.adaptor.Now(),
+	})
+}
+
+func (e *Engine) unlockAndRunPending() {
+	e.deferPostUnlock--
+	pending := e.takePendingPostUnlockLocked()
+	e.mu.Unlock()
+	runPostUnlock(pending)
 }
 
 // takePendingPostUnlockLocked drains the queued post-lock closures.
@@ -515,6 +547,9 @@ type Config struct {
 	// time.Now; csf injects a virtual clock for deterministic runs.
 	Clock func() time.Time
 
+	// ValidationSweepInterval sets the cadence for expiring validation sets.
+	ValidationSweepInterval time.Duration
+
 	// ManualTick disables the heartbeat goroutine; the caller drives ticks
 	// via TimerEntry. Used by csf.
 	ManualTick bool
@@ -528,6 +563,9 @@ func DefaultConfig() Config {
 }
 
 func NewEngine(adaptor consensus.Adaptor, config Config) *Engine {
+	if config.ValidationSweepInterval <= 0 {
+		config.ValidationSweepInterval = time.Minute
+	}
 	e := &Engine{
 		timing:            config.Timing,
 		thresholds:        config.Thresholds,
@@ -544,6 +582,7 @@ func NewEngine(adaptor consensus.Adaptor, config Config) *Engine {
 		now:               config.Clock,
 		heartbeatNow:      time.Now,
 		manualTick:        config.ManualTick,
+		sweepInterval:     config.ValidationSweepInterval,
 		firstRound:        true,
 		trustedSnapshot:   make(map[consensus.NodeID]struct{}),
 		pendingTrustPurge: make(map[consensus.NodeID]struct{}),
@@ -560,14 +599,19 @@ func NewEngine(adaptor consensus.Adaptor, config Config) *Engine {
 	return e
 }
 
+func trustedNodeSet(nodes []consensus.NodeID) map[consensus.NodeID]struct{} {
+	set := make(map[consensus.NodeID]struct{}, len(nodes))
+	for _, id := range nodes {
+		set[id] = struct{}{}
+	}
+	return set
+}
+
 // recordTrustTransition records validators removed from the live trusted set
 // without taking e.mu. Applying the purge is deferred until an engine critical
 // section so callback delivery cannot deadlock round driving.
 func (e *Engine) recordTrustTransition(trusted []consensus.NodeID) {
-	current := make(map[consensus.NodeID]struct{}, len(trusted))
-	for _, nodeID := range trusted {
-		current[nodeID] = struct{}{}
-	}
+	current := trustedNodeSet(trusted)
 
 	e.trustMu.Lock()
 	for nodeID := range e.trustedSnapshot {
@@ -598,53 +642,35 @@ func (e *Engine) purgePendingTrustLocked() {
 	}
 }
 
-// appendReplayCloseTimesLocked records replayed initial votes that still belong
-// to the callback-linearized trusted set. An initial vote remains eligible
-// after a later seqLeave removes the node's final current position. Caller
-// holds e.mu.
+// A replayed initial vote remains eligible after a later seqLeave removes
+// the node's final current position. Caller holds e.mu.
 func (e *Engine) appendReplayCloseTimesLocked(votes []replayCloseTime) {
 	if e.state == nil {
 		return
 	}
 	e.purgePendingTrustLocked()
+	trusted := trustedNodeSet(e.adaptor.GetTrustedValidators())
 	e.trustMu.Lock()
-	if e.trustSnapshotReady {
-		defer e.trustMu.Unlock()
-		for _, vote := range votes {
-			if _, pending := e.pendingTrustPurge[vote.NodeID]; pending {
-				continue
-			}
-			if _, trusted := e.trustedSnapshot[vote.NodeID]; !trusted {
-				continue
-			}
-			e.state.CloseTimes.Peers[vote.CloseTime]++
-		}
-		return
-	}
-	e.trustMu.Unlock()
-	trusted := e.trustedPredicate()
+	defer e.trustMu.Unlock()
 	for _, vote := range votes {
-		if !trusted(vote.NodeID) {
+		if _, pending := e.pendingTrustPurge[vote.NodeID]; pending {
+			continue
+		}
+		if _, ok := trusted[vote.NodeID]; !ok {
 			continue
 		}
 		e.state.CloseTimes.Peers[vote.CloseTime]++
 	}
 }
 
-// trustedPredicate returns one callback-linearized trust view for a
-// multi-node decision. Production adaptors install the immutable snapshot
-// before invoking the callback; copying it here prevents a trust transition
-// between two entries in one tally from producing a mixed-epoch result.
-// Adaptors without TrustChangeNotifier retain their direct predicate.
+// The adaptor publishes new trust before the engine callback runs. Take one
+// live snapshot without holding trustMu, then exclude any positions awaiting
+// purge, even if their validator has already regained trust.
 func (e *Engine) trustedPredicate() func(consensus.NodeID) bool {
+	snapshot := trustedNodeSet(e.adaptor.GetTrustedValidators())
 	e.trustMu.Lock()
-	if !e.trustSnapshotReady {
-		e.trustMu.Unlock()
-		return e.adaptor.IsTrusted
-	}
-	snapshot := make(map[consensus.NodeID]struct{}, len(e.trustedSnapshot))
-	for nodeID := range e.trustedSnapshot {
-		snapshot[nodeID] = struct{}{}
+	for nodeID := range e.pendingTrustPurge {
+		delete(snapshot, nodeID)
 	}
 	e.trustMu.Unlock()
 	return func(nodeID consensus.NodeID) bool {
@@ -752,13 +778,14 @@ func (e *Engine) Start(ctx context.Context) error {
 
 	trusted, quorum, negativeUNL := validationConfig(e.adaptor)
 	e.validationTracker = NewValidationTracker(quorum)
+	e.validationTracker.steadyNow = e.now
+	e.validationTracker.acceptedVoteTip = timingOf(e.validatedVoteTipLocked())
+	e.setRoundNegativeUNLLocked()
+	e.nextSweep = e.now().Add(e.sweepInterval)
 	e.setValidationConfig(trusted, quorum, negativeUNL)
 	e.validationTracker.setQuorumUnavailableFunc(e.adaptor.IsQuorumUnavailable)
 	e.trustMu.Lock()
-	e.trustedSnapshot = make(map[consensus.NodeID]struct{}, len(trusted))
-	for _, nodeID := range trusted {
-		e.trustedSnapshot[nodeID] = struct{}{}
-	}
+	e.trustedSnapshot = trustedNodeSet(trusted)
 	e.pendingTrustPurge = make(map[consensus.NodeID]struct{})
 	e.trustMu.Unlock()
 	if wired, ok := e.adaptor.(consensus.WireableAdaptor); ok {
@@ -770,9 +797,6 @@ func (e *Engine) Start(ctx context.Context) error {
 	// count what the newly-trusted validator already signed.
 	if notifier, ok := e.adaptor.(consensus.TrustChangeNotifier); ok {
 		tracker := e.validationTracker
-		e.trustMu.Lock()
-		e.trustSnapshotReady = true
-		e.trustMu.Unlock()
 		notifier.OnTrustChanged(func(trusted []consensus.NodeID, quorum int) {
 			if _, ok := e.adaptor.(validationConfigProvider); ok {
 				e.refreshValidationConfig()
@@ -970,53 +994,44 @@ func (e *Engine) RestartRound(proposing bool) error {
 // path preserves the synchronous switched-ledger callback and its error
 // ordering for generic adaptors.
 func (e *Engine) startRoundLocked(round consensus.RoundID, proposing, recovering bool) error {
-	return e.startRoundLockedWithPreferredNotification(round, proposing, recovering, false, nil)
+	return e.startRoundLockedWithPreferredNotification(round, proposing, recovering, false, nil, e.adaptor.Now())
 }
 
-// startRoundPreparedLocked is used only after a detached preferred-ledger
-// publication has committed. Its switched-ledger notification is queued for
-// after e.mu, because the service fence must be released before callbacks or
-// relay work run.
-func (e *Engine) startRoundPreparedLocked(
-	round consensus.RoundID,
-	proposing, recovering bool,
-	preparation consensus.PreferredLedgerPreparation,
-) {
-	// The prepared branch only queues the notify-only callback, so the shared
-	// body has no fallible operation after publication. Keep the error-bearing
-	// return for the synchronous compatibility path above.
-	_ = e.startRoundLockedWithPreferredNotification(round, proposing, recovering, true, preparation)
-}
-
-// startRoundLockedWithPreferredNotification is the shared round-start body;
-// caller must hold e.mu. A prepared preferred switch uses the notify-only
-// post-unlock callback while the synchronous compatibility path invokes the
-// adaptor callback in its original position and propagates its error.
+// A synchronous switch can still fail. Keep the old position until it succeeds.
 func (e *Engine) startRoundLockedWithPreferredNotification(
 	round consensus.RoundID,
 	proposing, recovering, prepared bool,
 	preparation consensus.PreferredLedgerPreparation,
+	networkNow time.Time,
 ) error {
+	if recovering && e.prevLedger != nil {
+		if !prepared {
+			if err := e.adaptor.OnLedgerSwitched(e.prevLedger); err != nil {
+				return fmt.Errorf("switch ledger: %w", err)
+			}
+		}
+		e.leaveConsensusAtLocked(networkNow)
+		if prepared {
+			e.enqueuePreferredLedgerSwitchedLocked(e.prevLedger, preparation)
+		}
+	}
+
 	// First round after boot has no prior round to measure; seed prevRoundTime
 	// to the idle interval so round-1 convergePercent uses the 15s divisor, not
 	// the 5s floor (else avalanche state escalates ~3x faster than rippled).
 	if e.firstRound {
-		e.prevRoundTime = e.timing.LedgerIdleInterval
+		e.prevRoundTime = e.timing.LedgerIdleInterval.Truncate(time.Millisecond)
 		e.firstRound = false
 	}
 
+	// A wrong-ledger restart is still part of the current consensus round.
+	if !recovering {
+		e.setRoundNegativeUNLLocked()
+	}
+	e.refreshUNLStateDeferredLocked()
+
 	// Before the mode switch so it runs in every mode (preStartRound parity).
 	e.driveNegativeUNLNewValidatorsLocked()
-
-	// A recovery restart means we just jumped to a different LCL — tell peers
-	// via SWITCHED_LEDGER so their tallies drop our abandoned ledger.
-	if recovering && e.prevLedger != nil {
-		if prepared {
-			e.enqueuePreferredLedgerSwitchedLocked(e.prevLedger, preparation)
-		} else if err := e.adaptor.OnLedgerSwitched(e.prevLedger); err != nil {
-			return fmt.Errorf("switch ledger: %w", err)
-		}
-	}
 
 	// Carry our observed close time across normal round boundaries. A recovery
 	// switch restarts the current round internally and must retain the existing
@@ -1031,13 +1046,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		}
 	}
 
-	// Kick off a trust-view refresh so the bow-out reacts to an expiring list
-	// within a round or two rather than only on the aggregator's 30s tick
-	// (rippled recomputes via updateTrusted at every ledger close).
-	e.refreshUNLStateDeferredLocked()
-	// RefreshUNLState may synchronously publish a trust-change callback in
-	// tests and lightweight adaptors. Apply its queued removals before the
-	// round resets or replays any buffered proposal state.
+	// Apply queued removals before the round resets or replays buffered proposals.
 	e.purgePendingTrustLocked()
 
 	// Voluntary bow-out: an expired validator list means our trust view is
@@ -1108,7 +1117,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		Round:          round,
 		CloseTimes:     consensus.CloseTimes{Peers: make(map[time.Time]int)},
 		StartTime:      e.now(),
-		PhaseStart:     e.adaptor.Now(),
+		PhaseStart:     networkNow,
 		HaveCorrectLCL: true,
 	}
 
@@ -1135,7 +1144,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	e.eventBus.Publish(&consensus.RoundStartedEvent{
 		Round:     round,
 		Mode:      e.mode,
-		Timestamp: e.adaptor.Now(),
+		Timestamp: networkNow,
 	})
 
 	// Replay buffered proposals for this round's prevLedger.
@@ -1170,8 +1179,8 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		// Peer pressure: if a majority of prior proposers already closed,
 		// consider closing now — still gated by shouldCloseLedger timing.
 		if replayed > e.prevProposers/2 {
-			if e.shouldCloseLedger() {
-				e.closeLedger()
+			if e.shouldCloseLedger(networkNow) {
+				e.closeLedgerAt(networkNow)
 				// No checkConvergence here: accepting on only replayed close
 				// times causes hash mismatches; the establish timer
 				// evaluates after fresh proposals arrive.
@@ -1315,9 +1324,7 @@ func (e *Engine) GetJSON(full bool) map[string]any {
 		if e.state.OurPosition != nil {
 			ret["our_position"] = proposalJSON(e.state.OurPosition)
 		} else if e.ourTxSet != nil && e.prevLedger != nil {
-			// Non-proposing nodes still have a position (tx set + close time)
-			// without a broadcast Proposal; render it from tracked components.
-			// Position 0 = observer that never advanced.
+			// A partial round snapshot can have a set but no position yet.
 			ret["our_position"] = proposalJSON(&consensus.Proposal{
 				PreviousLedger: e.prevLedger.ID(),
 				TxSet:          e.ourTxSet.ID(),
@@ -1429,19 +1436,21 @@ type lastCloseInfo struct {
 	RoundTime time.Duration
 }
 
-// GetLastCloseInfo returns the proposer count and convergence time for
-// server_info.last_close: the last accepted round's snapshot, or — before
-// any round is accepted — a freshness-bounded count of recent trusted
-// proposers so a cold start doesn't report 0 while peers propose.
+// LastAcceptedClose keeps the RPC counters at zero until acceptance starts.
+func (e *Engine) LastAcceptedClose() (int, time.Duration) {
+	if info := e.lastCloseAtomic.Load(); info != nil {
+		return info.Proposers, info.RoundTime
+	}
+	return 0, 0
+}
+
+// GetLastCloseInfo includes recent trusted peers for local tracker diagnostics
+// before the first acceptance.
 func (e *Engine) GetLastCloseInfo() (proposers int, convergeTime time.Duration) {
 	if info := e.lastCloseAtomic.Load(); info != nil {
-		proposers = info.Proposers
-		convergeTime = info.RoundTime
+		return info.Proposers, info.RoundTime
 	}
-	if proposers > 0 {
-		return proposers, convergeTime
-	}
-	return e.recentTrustedProposerCount(), convergeTime
+	return e.recentTrustedProposerCount(), 0
 }
 
 // recentTrustedProposerCount counts trusted nodes with a buffered
@@ -1452,15 +1461,6 @@ func (e *Engine) recentTrustedProposerCount() int {
 	defer e.mu.RUnlock()
 	fresh := e.proposalTracker.latestFresh(e.trustedPredicate(), e.adaptor.Now(), e.timing.ProposeFreshness)
 	return len(fresh)
-}
-
-// storeLastCloseLocked publishes round-completion stats to the atomic
-// mirror. Caller must hold e.mu.
-func (e *Engine) storeLastCloseLocked() {
-	e.lastCloseAtomic.Store(&lastCloseInfo{
-		Proposers: e.prevProposers,
-		RoundTime: e.prevRoundTime,
-	})
 }
 
 func (e *Engine) Subscribe(sub consensus.EventSubscriber) {
@@ -1533,18 +1533,21 @@ func (e *Engine) setPhase(newPhase consensus.Phase) {
 // shouldCloseLedger decides whether to close now, in gate order: no prev
 // ledger → never; out-of-bounds close times → recover; peer pressure →
 // stay in step; else the elapsed-time timers.
-func (e *Engine) shouldCloseLedger() bool {
+func (e *Engine) shouldCloseLedger(networkNow time.Time) bool {
 	if e.prevLedger == nil {
 		return false
 	}
+	// phaseOpen reads the previous ledger's votes even on a forced close.
+	proposersClosed, proposersValidated := e.closedProposerCounts()
 	openTime := e.now().Sub(e.state.StartTime)
-	timeSincePrevClose := e.adaptor.Now().Sub(e.lastCloseBaseline())
+	now := protocol.RippleSeconds(networkNow)
+	previous := protocol.RippleSeconds(e.lastCloseBaseline())
+	timeSincePrevClose := time.Duration(now-previous) * time.Second
 
 	if e.closeTimesOutOfBounds(timeSincePrevClose) {
 		return true
 	}
 
-	proposersClosed, proposersValidated := e.closedProposerCounts()
 	if e.underPeerPressureToClose(proposersClosed, proposersValidated) {
 		slog.Info("shouldClose peer-pressure",
 			"t", "consensus",
@@ -1592,7 +1595,7 @@ func (e *Engine) nextCloseTimeResolution() time.Duration {
 	if parent <= 0 || parent%time.Second != 0 || seconds > time.Duration(^uint32(0)) {
 		return e.adaptor.CloseTimeResolution()
 	}
-	next := consensus.GetNextLedgerTimeResolution(
+	next := ledgertime.NextResolution(
 		uint32(seconds),
 		reporter.CloseAgree(),
 		e.prevLedger.Seq()+1,
@@ -1662,7 +1665,11 @@ func (e *Engine) closedProposerCounts() (proposersClosed, proposersValidated int
 	e.purgePendingTrustLocked()
 	proposersClosed = e.proposalTracker.countTrusted(e.trustedPredicate())
 	if e.prevLedger != nil && e.validationTracker != nil {
-		proposersValidated = e.validationTracker.proposersValidated(e.prevLedger.ID())
+		id := e.prevLedger.ID()
+		if e.mode == consensus.ModeWrongLedger && e.wrongLedgerID != (consensus.LedgerID{}) {
+			id = e.wrongLedgerID
+		}
+		proposersValidated = e.validationTracker.proposersValidated(id)
 	}
 	return proposersClosed, proposersValidated
 }
@@ -1709,29 +1716,29 @@ func (e *Engine) closeOnTimers(openTime, timeSincePrevClose time.Duration) bool 
 		return false
 	}
 
-	// Don't close faster than half the previous round time, so slower
-	// validators can keep up.
-	if openTime < e.prevRoundTime/2 {
-		return false
-	}
-
-	return true
+	// The consensus timer measures whole milliseconds before halving.
+	return openTime.Milliseconds() >= e.prevRoundTime.Milliseconds()/2
 }
 
 // phaseOpen closes the ledger if shouldCloseLedger. Caller must hold e.mu.
-func (e *Engine) phaseOpen() {
-	if e.shouldCloseLedger() {
+func (e *Engine) phaseOpen(networkNow time.Time) {
+	if e.shouldCloseLedger(networkNow) {
 		e.eventBus.Publish(&consensus.TimerFiredEvent{
 			Timer:     consensus.TimerLedgerClose,
 			Round:     e.state.Round,
-			Timestamp: e.adaptor.Now(),
+			Timestamp: networkNow,
 		})
-		e.closeLedger()
+		e.closeLedgerAt(networkNow)
 	}
 }
 
-// closeLedger transitions from open to establish phase.
 func (e *Engine) closeLedger() {
+	e.closeLedgerAt(e.adaptor.Now())
+}
+
+// closeLedgerAt takes the initial close time from the heartbeat. The proposal's
+// freshness clock starts separately, when the transaction set is ready.
+func (e *Engine) closeLedgerAt(closeTime time.Time) {
 	if holder, ok := e.adaptor.(interface{ RetryHeldTransactions() }); ok {
 		holder.RetryHeldTransactions()
 	}
@@ -1813,6 +1820,7 @@ func (e *Engine) closeLedger() {
 	// Our own tx set is immediately "acquired" so dispute wiring recognizes
 	// proposals referencing our position.
 	e.acquiredTxSets[txSet.ID()] = txSet
+	e.voteBuildingSeq = e.prevLedger.Seq() + 1
 
 	// Record the set we're proposing this round for censorship detection,
 	// unless we're acquiring the correct ledger.
@@ -1821,7 +1829,6 @@ func (e *Engine) closeLedger() {
 	}
 
 	// Raw now; rounding happens later via effCloseTime at acceptance.
-	closeTime := e.adaptor.Now()
 	e.state.CloseTimes.Self = closeTime
 
 	// Reset the round-time clock at open→establish so phaseEstablish's
@@ -1829,60 +1836,44 @@ func (e *Engine) closeLedger() {
 	// duration-metric rationale above.)
 	e.roundStartTime = e.now()
 
-	// If proposing, create and broadcast our proposal
-	if e.mode == consensus.ModeProposing {
-		nodeID, err := e.adaptor.GetValidatorKey()
-		if err == nil {
-			proposal := &consensus.Proposal{
-				Round:          e.state.Round,
-				NodeID:         nodeID,
-				Position:       0,
-				TxSet:          txSet.ID(),
-				CloseTime:      closeTime,
-				PreviousLedger: e.prevLedger.ID(),
-				Timestamp:      e.adaptor.Now(),
-			}
-
-			if err := e.adaptor.SignProposal(proposal); err == nil {
-				e.state.OurPosition = proposal
-				e.enqueueProposalBroadcastLocked(proposal)
-				txSetID := txSet.ID()
-				prevID := e.prevLedger.ID()
-				slog.Info("our initial position",
-					"t", "consensus-build",
-					"event", "our-position",
-					"round_seq", e.state.Round.Seq,
-					"prev", fmt.Sprintf("%x", prevID[:8]),
-					"tx_set", fmt.Sprintf("%x", txSetID[:8]),
-					"tx_count", len(txs),
-					"close_time", closeTime.UTC().Format(time.RFC3339Nano),
-					"mode", e.mode.String(),
-				)
-			}
-		}
+	// Observers track the same local position, without publishing it.
+	proposal := &consensus.Proposal{
+		Round:          e.state.Round,
+		TxSet:          txSet.ID(),
+		CloseTime:      closeTime,
+		PreviousLedger: e.prevLedger.ID(),
+		Timestamp:      e.adaptor.Now(),
+	}
+	e.state.OurPosition = proposal
+	if e.signAndBroadcastProposalLocked(proposal) {
+		slog.Info("our initial position",
+			"t", "consensus-build",
+			"event", "our-position",
+			"round_seq", e.state.Round.Seq,
+			"prev", fmt.Sprintf("%x", proposal.PreviousLedger[:8]),
+			"tx_set", fmt.Sprintf("%x", proposal.TxSet[:8]),
+			"tx_count", len(txs),
+			"close_time", closeTime.UTC().Format(time.RFC3339Nano),
+			"mode", e.mode.String(),
+		)
 	}
 
-	// Seed disputes against every peer position whose tx set we hold, and
-	// acquire the rest — needed because OnProposal isn't re-fired for replayed
-	// proposals.
+	// Load all cached sets before seeding votes so the first dispute also
+	// counts replayed peers whose sets were absent from the round cache.
 	e.pruneUntrustedProposalsLocked()
 	requested := make(map[consensus.TxSetID]struct{})
 	trusted := e.trustedPredicate()
-	for nodeID, p := range e.proposalTracker.all() {
+	positions := e.proposalTracker.all()
+	for nodeID, p := range positions {
 		if !trusted(nodeID) {
 			continue
 		}
-		if peerSet, ok := e.acquiredTxSets[p.TxSet]; ok {
-			e.createDisputesAgainst(peerSet)
-			continue
-		}
-		if e.ourTxSet != nil && p.TxSet == e.ourTxSet.ID() {
+		if _, ok := e.acquiredTxSets[p.TxSet]; ok {
 			continue
 		}
 		// Try adaptor cache; otherwise dedupe-by-id and request.
 		if peerSet, err := e.adaptor.GetTxSet(p.TxSet); err == nil && peerSet != nil {
 			e.acquiredTxSets[p.TxSet] = peerSet
-			e.createDisputesAgainst(peerSet)
 			continue
 		}
 		if _, already := requested[p.TxSet]; already {
@@ -1890,6 +1881,11 @@ func (e *Engine) closeLedger() {
 		}
 		requested[p.TxSet] = struct{}{}
 		e.adaptor.RequestTxSet(p.TxSet)
+	}
+	for nodeID, p := range positions {
+		if peerSet, ok := e.acquiredTxSets[p.TxSet]; ok && trusted(nodeID) {
+			e.createDisputesAgainst(peerSet, trusted)
+		}
 	}
 
 	e.setPhase(consensus.PhaseEstablish)

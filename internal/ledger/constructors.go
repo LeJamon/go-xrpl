@@ -8,9 +8,9 @@ import (
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
-	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -98,7 +98,7 @@ func newOpenContext(ctx context.Context, parent *Ledger, closeTime time.Time, bu
 	// (encoded in its CloseFlags) — matches rippled and avoids plumbing
 	// previousAgree through every NewOpen caller.
 	newLedgerSeq := parentHeader.LedgerIndex + 1
-	newResolution := consensus.GetNextLedgerTimeResolution(
+	newResolution := ledgertime.NextResolution(
 		uint32(parentHeader.CloseTimeResolution),
 		parentHeader.GetCloseAgree(),
 		newLedgerSeq,

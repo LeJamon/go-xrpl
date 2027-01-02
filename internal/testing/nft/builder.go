@@ -2,7 +2,6 @@ package nft
 
 import (
 	"encoding/hex"
-	"fmt"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
@@ -14,6 +13,7 @@ import (
 
 // NFTokenMintBuilder provides a fluent interface for building NFTokenMint transactions.
 type NFTokenMintBuilder struct {
+	options     jtx.BuilderOptions
 	account     *jtx.Account
 	taxon       uint32
 	issuer      *jtx.Account
@@ -22,8 +22,6 @@ type NFTokenMintBuilder struct {
 	amount      *tx.Amount
 	destination *jtx.Account
 	expiration  *uint32
-	fee         uint64
-	sequence    *uint32
 	flags       uint32
 }
 
@@ -33,7 +31,7 @@ func NFTokenMint(account *jtx.Account, taxon uint32) *NFTokenMintBuilder {
 	return &NFTokenMintBuilder{
 		account: account,
 		taxon:   taxon,
-		fee:     10, // Default fee: 10 drops
+		options: jtx.BuilderOptions{Fee: 10},
 	}
 }
 
@@ -82,13 +80,13 @@ func (b *NFTokenMintBuilder) Expiration(exp uint32) *NFTokenMintBuilder {
 
 // Fee sets the transaction fee in drops.
 func (b *NFTokenMintBuilder) Fee(f uint64) *NFTokenMintBuilder {
-	b.fee = f
+	b.options.Fee = f
 	return b
 }
 
 // Sequence sets the sequence number explicitly.
 func (b *NFTokenMintBuilder) Sequence(seq uint32) *NFTokenMintBuilder {
-	b.sequence = &seq
+	b.options.Sequence = &seq
 	return b
 }
 
@@ -127,7 +125,7 @@ func (b *NFTokenMintBuilder) Mutable() *NFTokenMintBuilder {
 // Build constructs the NFTokenMint transaction.
 func (b *NFTokenMintBuilder) Build() tx.Transaction {
 	n := nftoken.NewNFTokenMint(b.account.Address, b.taxon)
-	n.Fee = fmt.Sprintf("%d", b.fee)
+	b.options.Apply(n.GetCommon())
 
 	if b.issuer != nil {
 		n.Issuer = b.issuer.Address
@@ -152,9 +150,6 @@ func (b *NFTokenMintBuilder) Build() tx.Transaction {
 	if b.expiration != nil {
 		n.Expiration = b.expiration
 	}
-	if b.sequence != nil {
-		n.SetSequence(*b.sequence)
-	}
 	if b.flags != 0 {
 		n.SetFlags(b.flags)
 	}
@@ -169,11 +164,10 @@ func (b *NFTokenMintBuilder) BuildNFTokenMint() *nftoken.NFTokenMint {
 
 // NFTokenBurnBuilder provides a fluent interface for building NFTokenBurn transactions.
 type NFTokenBurnBuilder struct {
+	options   jtx.BuilderOptions
 	account   *jtx.Account
 	nftokenID string
 	owner     *jtx.Account
-	fee       uint64
-	sequence  *uint32
 }
 
 // NFTokenBurn creates a new NFTokenBurnBuilder.
@@ -182,7 +176,7 @@ func NFTokenBurn(account *jtx.Account, nftokenID string) *NFTokenBurnBuilder {
 	return &NFTokenBurnBuilder{
 		account:   account,
 		nftokenID: nftokenID,
-		fee:       10, // Default fee: 10 drops
+		options:   jtx.BuilderOptions{Fee: 10},
 	}
 }
 
@@ -194,28 +188,24 @@ func (b *NFTokenBurnBuilder) Owner(owner *jtx.Account) *NFTokenBurnBuilder {
 
 // Fee sets the transaction fee in drops.
 func (b *NFTokenBurnBuilder) Fee(f uint64) *NFTokenBurnBuilder {
-	b.fee = f
+	b.options.Fee = f
 	return b
 }
 
 // Sequence sets the sequence number explicitly.
 func (b *NFTokenBurnBuilder) Sequence(seq uint32) *NFTokenBurnBuilder {
-	b.sequence = &seq
+	b.options.Sequence = &seq
 	return b
 }
 
 // Build constructs the NFTokenBurn transaction.
 func (b *NFTokenBurnBuilder) Build() tx.Transaction {
 	n := nftoken.NewNFTokenBurn(b.account.Address, b.nftokenID)
-	n.Fee = fmt.Sprintf("%d", b.fee)
+	b.options.Apply(n.GetCommon())
 
 	if b.owner != nil {
 		n.Owner = b.owner.Address
 	}
-	if b.sequence != nil {
-		n.SetSequence(*b.sequence)
-	}
-
 	return n
 }
 
@@ -226,14 +216,13 @@ func (b *NFTokenBurnBuilder) BuildNFTokenBurn() *nftoken.NFTokenBurn {
 
 // NFTokenCreateOfferBuilder provides a fluent interface for building NFTokenCreateOffer transactions.
 type NFTokenCreateOfferBuilder struct {
+	options     jtx.BuilderOptions
 	account     *jtx.Account
 	nftokenID   string
 	amount      tx.Amount
 	owner       *jtx.Account
 	destination *jtx.Account
 	expiration  *uint32
-	fee         uint64
-	sequence    *uint32
 	flags       uint32
 }
 
@@ -244,7 +233,7 @@ func NFTokenCreateSellOffer(account *jtx.Account, nftokenID string, amount tx.Am
 		account:   account,
 		nftokenID: nftokenID,
 		amount:    amount,
-		fee:       10, // Default fee: 10 drops
+		options:   jtx.BuilderOptions{Fee: 10},
 		flags:     nftoken.NFTokenCreateOfferFlagSellNFToken,
 	}
 }
@@ -257,7 +246,7 @@ func NFTokenCreateBuyOffer(account *jtx.Account, nftokenID string, amount tx.Amo
 		nftokenID: nftokenID,
 		amount:    amount,
 		owner:     owner,
-		fee:       10, // Default fee: 10 drops
+		options:   jtx.BuilderOptions{Fee: 10},
 	}
 }
 
@@ -275,20 +264,20 @@ func (b *NFTokenCreateOfferBuilder) Expiration(exp uint32) *NFTokenCreateOfferBu
 
 // Fee sets the transaction fee in drops.
 func (b *NFTokenCreateOfferBuilder) Fee(f uint64) *NFTokenCreateOfferBuilder {
-	b.fee = f
+	b.options.Fee = f
 	return b
 }
 
 // Sequence sets the sequence number explicitly.
 func (b *NFTokenCreateOfferBuilder) Sequence(seq uint32) *NFTokenCreateOfferBuilder {
-	b.sequence = &seq
+	b.options.Sequence = &seq
 	return b
 }
 
 // Build constructs the NFTokenCreateOffer transaction.
 func (b *NFTokenCreateOfferBuilder) Build() tx.Transaction {
 	n := nftoken.NewNFTokenCreateOffer(b.account.Address, b.nftokenID, b.amount)
-	n.Fee = fmt.Sprintf("%d", b.fee)
+	b.options.Apply(n.GetCommon())
 
 	if b.owner != nil {
 		n.Owner = b.owner.Address
@@ -298,9 +287,6 @@ func (b *NFTokenCreateOfferBuilder) Build() tx.Transaction {
 	}
 	if b.expiration != nil {
 		n.Expiration = b.expiration
-	}
-	if b.sequence != nil {
-		n.SetSequence(*b.sequence)
 	}
 	if b.flags != 0 {
 		n.SetFlags(b.flags)
@@ -316,10 +302,9 @@ func (b *NFTokenCreateOfferBuilder) BuildNFTokenCreateOffer() *nftoken.NFTokenCr
 
 // NFTokenCancelOfferBuilder provides a fluent interface for building NFTokenCancelOffer transactions.
 type NFTokenCancelOfferBuilder struct {
+	options  jtx.BuilderOptions
 	account  *jtx.Account
 	offerIDs []string
-	fee      uint64
-	sequence *uint32
 }
 
 // NFTokenCancelOffer creates a new NFTokenCancelOfferBuilder.
@@ -328,7 +313,7 @@ func NFTokenCancelOffer(account *jtx.Account, offerIDs ...string) *NFTokenCancel
 	return &NFTokenCancelOfferBuilder{
 		account:  account,
 		offerIDs: offerIDs,
-		fee:      10, // Default fee: 10 drops
+		options:  jtx.BuilderOptions{Fee: 10},
 	}
 }
 
@@ -340,24 +325,20 @@ func (b *NFTokenCancelOfferBuilder) AddOffer(offerID string) *NFTokenCancelOffer
 
 // Fee sets the transaction fee in drops.
 func (b *NFTokenCancelOfferBuilder) Fee(f uint64) *NFTokenCancelOfferBuilder {
-	b.fee = f
+	b.options.Fee = f
 	return b
 }
 
 // Sequence sets the sequence number explicitly.
 func (b *NFTokenCancelOfferBuilder) Sequence(seq uint32) *NFTokenCancelOfferBuilder {
-	b.sequence = &seq
+	b.options.Sequence = &seq
 	return b
 }
 
 // Build constructs the NFTokenCancelOffer transaction.
 func (b *NFTokenCancelOfferBuilder) Build() tx.Transaction {
 	n := nftoken.NewNFTokenCancelOffer(b.account.Address, b.offerIDs)
-	n.Fee = fmt.Sprintf("%d", b.fee)
-
-	if b.sequence != nil {
-		n.SetSequence(*b.sequence)
-	}
+	b.options.Apply(n.GetCommon())
 
 	return n
 }
@@ -369,19 +350,18 @@ func (b *NFTokenCancelOfferBuilder) BuildNFTokenCancelOffer() *nftoken.NFTokenCa
 
 // NFTokenAcceptOfferBuilder provides a fluent interface for building NFTokenAcceptOffer transactions.
 type NFTokenAcceptOfferBuilder struct {
+	options   jtx.BuilderOptions
 	account   *jtx.Account
 	sellOffer string
 	buyOffer  string
 	brokerFee *tx.Amount
-	fee       uint64
-	sequence  *uint32
 }
 
 // NFTokenAcceptOffer creates a new NFTokenAcceptOfferBuilder.
 func NFTokenAcceptOffer(account *jtx.Account) *NFTokenAcceptOfferBuilder {
 	return &NFTokenAcceptOfferBuilder{
 		account: account,
-		fee:     10, // Default fee: 10 drops
+		options: jtx.BuilderOptions{Fee: 10},
 	}
 }
 
@@ -390,7 +370,7 @@ func NFTokenAcceptSellOffer(account *jtx.Account, sellOfferID string) *NFTokenAc
 	return &NFTokenAcceptOfferBuilder{
 		account:   account,
 		sellOffer: sellOfferID,
-		fee:       10, // Default fee: 10 drops
+		options:   jtx.BuilderOptions{Fee: 10},
 	}
 }
 
@@ -399,7 +379,7 @@ func NFTokenAcceptBuyOffer(account *jtx.Account, buyOfferID string) *NFTokenAcce
 	return &NFTokenAcceptOfferBuilder{
 		account:  account,
 		buyOffer: buyOfferID,
-		fee:      10, // Default fee: 10 drops
+		options:  jtx.BuilderOptions{Fee: 10},
 	}
 }
 
@@ -409,7 +389,7 @@ func NFTokenBrokeredSale(broker *jtx.Account, sellOfferID, buyOfferID string) *N
 		account:   broker,
 		sellOffer: sellOfferID,
 		buyOffer:  buyOfferID,
-		fee:       10, // Default fee: 10 drops
+		options:   jtx.BuilderOptions{Fee: 10},
 	}
 }
 
@@ -433,20 +413,20 @@ func (b *NFTokenAcceptOfferBuilder) BrokerFee(amount tx.Amount) *NFTokenAcceptOf
 
 // Fee sets the transaction fee in drops.
 func (b *NFTokenAcceptOfferBuilder) Fee(f uint64) *NFTokenAcceptOfferBuilder {
-	b.fee = f
+	b.options.Fee = f
 	return b
 }
 
 // Sequence sets the sequence number explicitly.
 func (b *NFTokenAcceptOfferBuilder) Sequence(seq uint32) *NFTokenAcceptOfferBuilder {
-	b.sequence = &seq
+	b.options.Sequence = &seq
 	return b
 }
 
 // Build constructs the NFTokenAcceptOffer transaction.
 func (b *NFTokenAcceptOfferBuilder) Build() tx.Transaction {
 	n := nftoken.NewNFTokenAcceptOffer(b.account.Address)
-	n.Fee = fmt.Sprintf("%d", b.fee)
+	b.options.Apply(n.GetCommon())
 
 	if b.sellOffer != "" {
 		n.NFTokenSellOffer = b.sellOffer
@@ -457,10 +437,6 @@ func (b *NFTokenAcceptOfferBuilder) Build() tx.Transaction {
 	if b.brokerFee != nil {
 		n.NFTokenBrokerFee = b.brokerFee
 	}
-	if b.sequence != nil {
-		n.SetSequence(*b.sequence)
-	}
-
 	return n
 }
 
@@ -471,12 +447,11 @@ func (b *NFTokenAcceptOfferBuilder) BuildNFTokenAcceptOffer() *nftoken.NFTokenAc
 
 // NFTokenModifyBuilder provides a fluent interface for building NFTokenModify transactions.
 type NFTokenModifyBuilder struct {
+	options   jtx.BuilderOptions
 	account   *jtx.Account
 	nftokenID string
 	owner     *jtx.Account
 	uri       string
-	fee       uint64
-	sequence  *uint32
 }
 
 // NFTokenModify creates a new NFTokenModifyBuilder.
@@ -485,7 +460,7 @@ func NFTokenModify(account *jtx.Account, nftokenID string) *NFTokenModifyBuilder
 	return &NFTokenModifyBuilder{
 		account:   account,
 		nftokenID: nftokenID,
-		fee:       10, // Default fee: 10 drops
+		options:   jtx.BuilderOptions{Fee: 10},
 	}
 }
 
@@ -510,20 +485,20 @@ func (b *NFTokenModifyBuilder) URIHex(uriHex string) *NFTokenModifyBuilder {
 
 // Fee sets the transaction fee in drops.
 func (b *NFTokenModifyBuilder) Fee(f uint64) *NFTokenModifyBuilder {
-	b.fee = f
+	b.options.Fee = f
 	return b
 }
 
 // Sequence sets the sequence number explicitly.
 func (b *NFTokenModifyBuilder) Sequence(seq uint32) *NFTokenModifyBuilder {
-	b.sequence = &seq
+	b.options.Sequence = &seq
 	return b
 }
 
 // Build constructs the NFTokenModify transaction.
 func (b *NFTokenModifyBuilder) Build() tx.Transaction {
 	n := nftoken.NewNFTokenModify(b.account.Address, b.nftokenID)
-	n.Fee = fmt.Sprintf("%d", b.fee)
+	b.options.Apply(n.GetCommon())
 
 	if b.owner != nil {
 		n.Owner = b.owner.Address
@@ -536,10 +511,6 @@ func (b *NFTokenModifyBuilder) Build() tx.Transaction {
 			n.URI = b.uri
 		}
 	}
-	if b.sequence != nil {
-		n.SetSequence(*b.sequence)
-	}
-
 	return n
 }
 
@@ -551,12 +522,11 @@ func (b *NFTokenModifyBuilder) BuildNFTokenModify() *nftoken.NFTokenModify {
 // LedgerStateFixBuilder provides a fluent interface for building LedgerStateFix transactions.
 // Reference: rippled ledgerStateFix::nftPageLinks()
 type LedgerStateFixBuilder struct {
-	account  *jtx.Account
-	owner    *jtx.Account
-	fixType  *uint16
-	fee      uint64
-	sequence *uint32
-	flags    uint32
+	options jtx.BuilderOptions
+	account *jtx.Account
+	owner   *jtx.Account
+	fixType *uint16
+	flags   uint32
 }
 
 // LedgerStateFixNFTPageLinks creates a new LedgerStateFixBuilder for NFToken page link repair.
@@ -567,19 +537,19 @@ func LedgerStateFixNFTPageLinks(account, owner *jtx.Account) *LedgerStateFixBuil
 		account: account,
 		owner:   owner,
 		fixType: &fixType,
-		fee:     10, // Default fee: 10 drops
+		options: jtx.BuilderOptions{Fee: 10},
 	}
 }
 
 // Fee sets the transaction fee in drops.
 func (b *LedgerStateFixBuilder) Fee(f uint64) *LedgerStateFixBuilder {
-	b.fee = f
+	b.options.Fee = f
 	return b
 }
 
 // Sequence sets the sequence number explicitly.
 func (b *LedgerStateFixBuilder) Sequence(seq uint32) *LedgerStateFixBuilder {
-	b.sequence = &seq
+	b.options.Sequence = &seq
 	return b
 }
 
@@ -604,13 +574,10 @@ func (b *LedgerStateFixBuilder) NoOwner() *LedgerStateFixBuilder {
 // Build constructs the LedgerStateFix transaction.
 func (b *LedgerStateFixBuilder) Build() tx.Transaction {
 	l := ledgerstatefix.NewLedgerStateFix(b.account.Address, *b.fixType)
-	l.Fee = fmt.Sprintf("%d", b.fee)
+	b.options.Apply(l.GetCommon())
 
 	if b.owner != nil {
 		l.Owner = b.owner.Address
-	}
-	if b.sequence != nil {
-		l.SetSequence(*b.sequence)
 	}
 	if b.flags != 0 {
 		l.SetFlags(b.flags)

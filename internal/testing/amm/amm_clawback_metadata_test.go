@@ -110,10 +110,10 @@ func TestAMMClawbackIOUPoolEmitsBareThreadedAMMAccount(t *testing.T) {
 	node := accountRootMetadataNode(result.Metadata, ammAccount.ID)
 	require.NotNil(t, node, "affected nodes: %+v", result.Metadata.AffectedNodes)
 	require.Equal(t, "ModifiedNode", node.NodeType)
-	require.NotEmpty(t, node.PreviousTxnID)
-	require.NotZero(t, node.PreviousTxnLgrSeq)
-	require.Nil(t, node.FinalFields)
-	require.Nil(t, node.PreviousFields)
+	require.NotEmpty(t, node.PreviousTxnID())
+	require.NotZero(t, node.PreviousTxnLgrSeq())
+	require.Nil(t, node.FinalFields())
+	require.Nil(t, node.PreviousFields())
 
 	metadataBlob, err := tx.SerializeMetadata(result.Metadata)
 	require.NoError(t, err)
@@ -157,8 +157,8 @@ func TestAMMClawbackXRPPoolPersistsAMMAccountBalance(t *testing.T) {
 	require.Equal(t, balanceBefore-uint64(jtx.XRP(500)), env.Balance(ammAccount))
 	node := accountRootMetadataNode(result.Metadata, ammAccount.ID)
 	require.NotNil(t, node)
-	require.NotEmpty(t, node.FinalFields)
-	require.Contains(t, node.PreviousFields, "Balance")
+	require.NotEmpty(t, node.FinalFields())
+	require.Contains(t, node.PreviousFields(), "Balance")
 }
 
 func TestAMMClawbackIncompleteCleanupPreservesAMMAccountState(t *testing.T) {
@@ -200,10 +200,10 @@ func TestAMMClawbackIncompleteCleanupPreservesAMMAccountState(t *testing.T) {
 	node := accountRootMetadataNode(result.Metadata, ammAccount.ID)
 	require.NotNil(t, node)
 	require.Equal(t, "ModifiedNode", node.NodeType)
-	require.Equal(t, "0", node.FinalFields["Balance"])
-	require.Equal(t, uint32(0), node.FinalFields["OwnerCount"])
-	require.Equal(t, fmt.Sprint(balanceBefore), node.PreviousFields["Balance"])
-	require.Equal(t, uint32(1), node.PreviousFields["OwnerCount"])
+	require.Equal(t, "0", node.FinalFields()["Balance"])
+	require.Equal(t, uint32(0), node.FinalFields()["OwnerCount"])
+	require.Equal(t, fmt.Sprint(balanceBefore), node.PreviousFields()["Balance"])
+	require.Equal(t, uint32(1), node.PreviousFields()["OwnerCount"])
 
 	jtx.RequireTxSuccess(t, env.Submit(amm.AMMDeposit(env.Alice, env.USD, amm.XRP()).
 		Amount(amm.IOUAmount(env.GW, "USD", 500)).

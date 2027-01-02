@@ -728,6 +728,60 @@ func TestGetBookOffers_MarkerPagination(t *testing.T) {
 	}
 }
 
+func TestGetBookOffers_MarkerAcrossDirectoryPages(t *testing.T) {
+	l := newTestLedger(t)
+	issuer, _ := addressFromBytes(t, 0xC0)
+	owner, _ := addressFromBytes(t, 0xD0)
+	insertAccountRoot(t, l, issuer, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, owner, 1_000_000_000_000, 0)
+
+	var want []string
+	add := func(pays float64) {
+		t.Helper()
+		key := insertOffer(t, l, owner, uint32(len(want)+1),
+			state.NewIssuedAmountFromFloat64(pays, "USD", issuer),
+			tx.NewXRPAmount(10_000_000))
+		want = append(want, protocol.Hash256Hex(key))
+	}
+	// The first quality spills past the 32-entry root page.
+	for range 40 {
+		add(100)
+	}
+	add(101)
+	add(102)
+
+	snapshot, err := l.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuer)
+	const pageSize = 7
+	for _, target := range []*ledger.Ledger{l, snapshot} {
+		marker := ""
+		for offset := 0; offset < len(want); offset += pageSize {
+			result, err := BookOffers(t.Context(), target, false, tx.NewXRPAmount(0), usd, "", "", pageSize, marker, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Offers) != pageSize {
+				t.Fatalf("offset %d: got %d offers, want %d", offset, len(result.Offers), pageSize)
+			}
+			for i, offer := range result.Offers {
+				if offer.Index != want[offset+i] {
+					t.Fatalf("offer %d: got %s, want %s", offset+i, offer.Index, want[offset+i])
+				}
+			}
+			marker = ""
+			if offset+pageSize < len(want) {
+				marker = want[offset+pageSize-1]
+			}
+			if result.Marker != marker {
+				t.Fatalf("offset %d: got marker %q, want %q", offset, result.Marker, marker)
+			}
+		}
+	}
+}
+
 // TestGetBookOffers_MarkerInvalid covers markers that fail at the malformed /
 // wrong-scope tier — they must map to ErrInvalidMarker (rippled's
 // invalid_field_error("marker"), AccountOffers.cpp:107-121). The

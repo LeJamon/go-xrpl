@@ -166,10 +166,10 @@ func TestLoanPayIntegerScalePostconditions(t *testing.T) {
 							require.Equal(t, due, loan["NextPaymentDueDate"])
 						}
 						loanNode := loanSetMetadataNode(result, loanKey)
-						require.Equal(t, beforeLoan["PaymentRemaining"], loanNode.PreviousFields["PaymentRemaining"])
-						require.Equal(t, beforeLoan["NextPaymentDueDate"], loanNode.PreviousFields["NextPaymentDueDate"])
-						require.Equal(t, loan["PaymentRemaining"], loanNode.FinalFields["PaymentRemaining"])
-						require.Equal(t, loan["NextPaymentDueDate"], loanNode.FinalFields["NextPaymentDueDate"])
+						require.Equal(t, beforeLoan["PaymentRemaining"], loanNode.PreviousFields()["PaymentRemaining"])
+						require.Equal(t, beforeLoan["NextPaymentDueDate"], loanNode.PreviousFields()["NextPaymentDueDate"])
+						require.Equal(t, loan["PaymentRemaining"], loanNode.FinalFields()["PaymentRemaining"])
+						require.Equal(t, loan["NextPaymentDueDate"], loanNode.FinalFields()["NextPaymentDueDate"])
 
 						assets, debt := int64(5_000)+initialTotal-scenario.principal, total
 						if model.cash {
@@ -197,13 +197,13 @@ func requireLoanPayNumber(t *testing.T, result jtx.TxResult, key keylet.Keylet, 
 	node := loanSetMetadataNode(result, key)
 	if before[field] == after[field] {
 		if node != nil {
-			require.NotContains(t, node.PreviousFields, field)
-			require.Equal(t, after[field], node.FinalFields[field], field)
+			require.NotContains(t, node.PreviousFields(), field)
+			require.Equal(t, after[field], node.FinalFields()[field], field)
 		}
 		return
 	}
 	require.NotNil(t, node, field)
 	require.Equal(t, "ModifiedNode", node.NodeType)
-	require.Equal(t, before[field], node.PreviousFields[field], field)
-	require.Equal(t, after[field], node.FinalFields[field], field)
+	require.Equal(t, before[field], node.PreviousFields()[field], field)
+	require.Equal(t, after[field], node.FinalFields()[field], field)
 }

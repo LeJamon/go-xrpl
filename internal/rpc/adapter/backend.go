@@ -37,7 +37,6 @@ type ledgerControl interface {
 }
 
 type ledgerReader interface {
-	GetValidatedLedger() *ledger.Ledger
 	GetClosedLedger() *ledger.Ledger
 	GetOpenLedger() *ledger.Ledger
 	GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error)
@@ -68,7 +67,7 @@ type transactionSubmitter interface {
 type amendmentControl interface {
 	Table() *amendment.Table
 	IsAmendmentBlocked() bool
-	SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool) error
+	SetAmendmentVoteIf(ctx context.Context, id [32]byte, vetoed bool, eligible func() bool) error
 }
 
 type replayFaultControl interface {

@@ -20,9 +20,10 @@ import (
 
 type ledgerRequestMock struct {
 	*mockLedgerService
-	byHash map[[32]byte]types.LedgerReader
-	hashes map[uint32][32]byte
-	seqErr error
+	byHash             map[[32]byte]types.LedgerReader
+	hashes             map[uint32][32]byte
+	seqErr             error
+	validatedLedgerAge time.Duration
 }
 
 func (m *ledgerRequestMock) GetLedgerByHash(h [32]byte) (types.LedgerReader, error) {
@@ -33,14 +34,19 @@ func (m *ledgerRequestMock) GetLedgerByHash(h [32]byte) (types.LedgerReader, err
 }
 
 type ledgerRequestView struct {
-	types.LedgerStateReader
+	types.LedgerStateView
 	seq    uint32
 	hashes map[uint32][32]byte
 	err    error
 }
 
-func (m *ledgerRequestMock) GetValidatedLedgerView() types.LedgerStateReader {
-	return &ledgerRequestView{seq: m.validatedLedgerIndex, hashes: m.hashes, err: m.seqErr}
+func (m *ledgerRequestMock) GetValidatedLedgerAge() time.Duration { return m.validatedLedgerAge }
+
+func (m *ledgerRequestMock) GetLedgerViewByShortcut(_ context.Context, shortcut string) (types.LedgerStateView, types.LedgerReader, error) {
+	if shortcut != "validated" {
+		panic("ledger_request queried " + shortcut)
+	}
+	return &ledgerRequestView{seq: m.validatedLedgerIndex, hashes: m.hashes, err: m.seqErr}, nil, nil
 }
 
 func (v *ledgerRequestView) LedgerSeq() uint32 { return v.seq }

@@ -15,7 +15,7 @@ func (s *Service) CleanerLedger(ctx context.Context, seq uint32) (*ledger.Ledger
 	if err != nil || !ok {
 		return nil, err
 	}
-	canonical, err := s.cleanerLedgerByHash(ctx, hash)
+	canonical, err := s.storedLedgerByHash(ctx, hash)
 	if errors.Is(err, svcerr.ErrLedgerNotFound) {
 		return nil, nil
 	}
@@ -79,6 +79,20 @@ func (s *Service) CanonicalLedgerHash(ctx context.Context, seq uint32) ([32]byte
 // the proof tied to the exact tip used for the skip-list walk without holding
 // Service.mu across storage I/O.
 func (s *Service) canonicalLedgerHashFromTip(ctx context.Context, tip *ledger.Ledger, seq uint32) ([32]byte, bool, error) {
+	return s.canonicalLedgerHashFromTipCached(ctx, tip, seq, nil)
+}
+
+type canonicalAnchorResult struct {
+	ledger *ledger.Ledger
+	err    error
+}
+
+func (s *Service) canonicalLedgerHashFromTipCached(
+	ctx context.Context,
+	tip *ledger.Ledger,
+	seq uint32,
+	anchors map[[32]byte]canonicalAnchorResult,
+) ([32]byte, bool, error) {
 	if tip == nil || seq > tip.Sequence() {
 		return [32]byte{}, false, nil
 	}
@@ -106,7 +120,15 @@ func (s *Service) canonicalLedgerHashFromTip(ctx context.Context, tip *ledger.Le
 	if err != nil || !ok {
 		return [32]byte{}, false, err
 	}
-	anchor, err := s.cleanerLedgerByHash(ctx, anchorHash)
+	var anchor *ledger.Ledger
+	if result, cached := anchors[anchorHash]; cached {
+		anchor, err = result.ledger, result.err
+	} else {
+		anchor, err = s.storedLedgerByHash(ctx, anchorHash)
+		if anchors != nil {
+			anchors[anchorHash] = canonicalAnchorResult{ledger: anchor, err: err}
+		}
+	}
 	if errors.Is(err, svcerr.ErrLedgerNotFound) {
 		return [32]byte{}, false, nil
 	}
@@ -120,9 +142,14 @@ func (s *Service) canonicalLedgerHashFromTip(ctx context.Context, tip *ledger.Le
 	return hash, ok, err
 }
 
-func (s *Service) cleanerLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
+func (s *Service) storedLedgerByHash(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
 	s.historyComponent.mu.RLock()
 	cached := s.persistedLedgers[hash]
+	if cached == nil {
+		if seq, ok := s.ledgerByHash[hash]; ok {
+			cached = s.ledgerHistory[seq]
+		}
+	}
 	s.historyComponent.mu.RUnlock()
 	if cached != nil && cached.Hash() == hash {
 		return cached, nil
@@ -150,7 +177,7 @@ func (s *Service) cleanerLedgerByHash(ctx context.Context, hash [32]byte) (*ledg
 			return nil, err
 		}
 	}
-	if s.nodeStore == nil || s.shamapFamily == nil || s.relationalDB == nil || s.relationalDB.Ledger() == nil {
+	if s.nodeStore == nil || s.shamapFamily == nil {
 		return nil, svcerr.ErrLedgerNotFound
 	}
 	loaded, err := s.loadPersistedLedgerByHash(ctx, hash)
@@ -229,12 +256,16 @@ func (s *Service) RepairCleanerLedgerIndex(
 		s.putHistoryLocked(indexed)
 	}
 	if indexedSeq, ok := s.ledgerByHash[hash]; !ok || indexedSeq != seq {
+		s.heldMu.Lock()
 		s.ledgerByHash[hash] = seq
+		s.heldMu.Unlock()
 		repairTransactions = true
 	}
 	for indexedHash, indexedSeq := range s.ledgerByHash {
 		if indexedSeq == seq && indexedHash != hash {
+			s.heldMu.Lock()
 			delete(s.ledgerByHash, indexedHash)
+			s.heldMu.Unlock()
 			repairTransactions = true
 		}
 	}

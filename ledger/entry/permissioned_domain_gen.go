@@ -492,105 +492,73 @@ func (p *PermissionedDomain) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (p *PermissionedDomain) emitAll(out map[string]any, skipDefault bool) {
-	if p.present&permissioneddomainBitOwner != 0 && !(skipDefault && p.Owner == "") {
-		out["Owner"] = p.Owner
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (p *PermissionedDomain) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*PermissionedDomain)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if p.present&permissioneddomainBitSequence != 0 && !(skipDefault && p.Sequence == 0) {
-		out["Sequence"] = p.Sequence
+	var err error
+	if p.present&permissioneddomainBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&permissioneddomainBitFlags == 0 || p.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), p.Flags)
 	}
-	if p.present&permissioneddomainBitAcceptedCredentials != 0 && !(skipDefault && len(p.AcceptedCredentials) == 0) {
-		out["AcceptedCredentials"] = p.AcceptedCredentials
+	if p.present&permissioneddomainBitSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Sequence == 0)) &&
+		(section != MetaPreviousFields || other.present&permissioneddomainBitSequence == 0 || p.Sequence != other.Sequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), p.Sequence)
 	}
-	if p.present&permissioneddomainBitOwnerNode != 0 && !(skipDefault && isZeroHexString(p.OwnerNode)) {
-		out["OwnerNode"] = p.OwnerNode
+	if p.present&permissioneddomainBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), p.PreviousTxnLgrSeq)
 	}
-	if p.present&permissioneddomainBitFlags != 0 && !(skipDefault && p.Flags == 0) {
-		out["Flags"] = p.Flags
+	if p.present&permissioneddomainBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(p.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&permissioneddomainBitOwnerNode == 0 || p.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), p.OwnerNode); err != nil {
+			return nil, err
+		}
 	}
-	if p.present&permissioneddomainBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(p.LedgerIndex)) {
-		out["LedgerIndex"] = p.LedgerIndex
+	if p.present&permissioneddomainBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), p.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if p.present&permissioneddomainBitSponsor != 0 && !(skipDefault && p.Sponsor == "") {
-		out["Sponsor"] = p.Sponsor
+	if p.present&permissioneddomainBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(p.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&permissioneddomainBitLedgerIndex == 0 || p.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), p.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
+	if p.present&permissioneddomainBitOwner != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Owner == "")) &&
+		(section != MetaPreviousFields || other.present&permissioneddomainBitOwner == 0 || p.Owner != other.Owner) {
+		if dst, err = appendAccountID(append(dst, 0x82), p.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&permissioneddomainBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&permissioneddomainBitSponsor == 0 || p.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), p.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&permissioneddomainBitAcceptedCredentials != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(p.AcceptedCredentials) == 0)) &&
+		(section != MetaPreviousFields || other.present&permissioneddomainBitAcceptedCredentials == 0 || !equalDeep(p.AcceptedCredentials, other.AcceptedCredentials)) {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x1C), p.AcceptedCredentials); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (p *PermissionedDomain) EmitNewFields(out map[string]any) {
-	p.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (p *PermissionedDomain) EmitFinalFields(out map[string]any) {
-	p.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (p *PermissionedDomain) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*PermissionedDomain)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "Owner", prv.Owner, p.Owner, prv.present&permissioneddomainBitOwner, p.present&permissioneddomainBitOwner)
-	emitIfChangedUint32(out, "Sequence", prv.Sequence, p.Sequence, prv.present&permissioneddomainBitSequence, p.present&permissioneddomainBitSequence)
-	emitIfChangedDeep(out, "AcceptedCredentials", prv.AcceptedCredentials, p.AcceptedCredentials, prv.present&permissioneddomainBitAcceptedCredentials, p.present&permissioneddomainBitAcceptedCredentials)
-	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, p.OwnerNode, prv.present&permissioneddomainBitOwnerNode, p.present&permissioneddomainBitOwnerNode)
-	emitIfChangedUint32(out, "Flags", prv.Flags, p.Flags, prv.present&permissioneddomainBitFlags, p.present&permissioneddomainBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, p.LedgerIndex, prv.present&permissioneddomainBitLedgerIndex, p.present&permissioneddomainBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, p.Sponsor, prv.present&permissioneddomainBitSponsor, p.present&permissioneddomainBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (p *PermissionedDomain) EmitChangeOrigFields(out map[string]any) {
-	if p.present&permissioneddomainBitOwner != 0 {
-		out["Owner"] = p.Owner
-	}
-	if p.present&permissioneddomainBitSequence != 0 {
-		out["Sequence"] = p.Sequence
-	}
-	if p.present&permissioneddomainBitAcceptedCredentials != 0 {
-		out["AcceptedCredentials"] = p.AcceptedCredentials
-	}
-	if p.present&permissioneddomainBitOwnerNode != 0 {
-		out["OwnerNode"] = p.OwnerNode
-	}
-	if p.present&permissioneddomainBitFlags != 0 {
-		out["Flags"] = p.Flags
-	}
-	if p.present&permissioneddomainBitLedgerIndex != 0 {
-		out["LedgerIndex"] = p.LedgerIndex
-	}
-	if p.present&permissioneddomainBitSponsor != 0 {
-		out["Sponsor"] = p.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (p *PermissionedDomain) EmitDeleteFinalFields(out map[string]any) {
-	p.emitAll(out, false)
-	if p.present&permissioneddomainBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = p.PreviousTxnID
-	}
-	if p.present&permissioneddomainBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = p.PreviousTxnLgrSeq
-	}
-}
-
-func (p *PermissionedDomain) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	p.EmitPreviousFields(prev, out)
+func (p *PermissionedDomain) changeOrigPresent() uint64 {
+	return p.present & (permissioneddomainBitOwner | permissioneddomainBitSequence | permissioneddomainBitAcceptedCredentials | permissioneddomainBitOwnerNode | permissioneddomainBitFlags | permissioneddomainBitLedgerIndex | permissioneddomainBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

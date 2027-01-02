@@ -9,9 +9,8 @@ import (
 )
 
 // Fork returns an independent queue snapshot suitable for private preparation.
-// The fork owns every mutable queue container and candidate state. Canonical
-// transaction blobs are parsed again so the fork does not share parsed
-// transaction objects with the source queue.
+// The fork owns all mutable state. It only decodes candidates whose bytes
+// have not already been validated during admission.
 func (q *TxQ) Fork() (*TxQ, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -104,6 +103,14 @@ func (c *txQForkCloner) candidate(source *candidate) (*candidate, error) {
 	cloned := *source
 	cloned.blob = bytes.Clone(source.blob)
 	c.candidates[source] = &cloned
+
+	if cloned.blobValidated {
+		if len(cloned.blob) == 0 {
+			return nil, fmt.Errorf("transaction queue: fork candidate %x: validated candidate has no blob", source.TxID)
+		}
+		cloned.Txn = nil
+		return &cloned, nil
+	}
 
 	if len(cloned.blob) > 0 {
 		parsed, err := tx.ParseFromBinary(cloned.blob)

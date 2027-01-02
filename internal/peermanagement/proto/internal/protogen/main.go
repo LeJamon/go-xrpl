@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,13 +11,22 @@ import (
 )
 
 const (
-	protocVersion      = "libprotoc 34.1"
-	protocGenGoVersion = "protoc-gen-go v1.36.11"
+	protocVersion          = "34.1"
+	protocLinuxAMD64SHA256 = "af27ea66cd26938fe48587804ca7d4817457a08350021a1c6e23a27ccc8c6904"
+	protocGenGoVersion     = "v1.36.11"
 )
 
 func main() {
-	checkVersion("protoc", protocVersion)
-	checkVersion("protoc-gen-go", protocGenGoVersion)
+	versions := flag.Bool("versions", false, "print the generator versions and Linux compiler checksum")
+	flag.Parse()
+	if *versions {
+		fmt.Println("PROTOC_VERSION=" + protocVersion)
+		fmt.Println("PROTOC_GEN_GO_VERSION=" + protocGenGoVersion)
+		fmt.Println("PROTOC_LINUX_AMD64_SHA256=" + protocLinuxAMD64SHA256)
+		return
+	}
+	checkVersion("protoc", "libprotoc "+protocVersion)
+	checkVersion("protoc-gen-go", "protoc-gen-go "+protocGenGoVersion)
 
 	workingDirectory, err := os.Getwd()
 	if err != nil {

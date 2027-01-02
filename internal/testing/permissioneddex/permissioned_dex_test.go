@@ -2227,10 +2227,10 @@ func TestPermissionedDEX_OutOfDomainOffersRemovedInBookOrder(t *testing.T) {
 				}
 			}
 			require.Equal(t, "DeletedNode", nodes[1].NodeType)
-			require.Equal(t, "2", nodes[1].FinalFields["IndexNext"])
-			require.Empty(t, nodes[1].PreviousFields)
+			require.Equal(t, "2", nodes[1].FinalFields()["IndexNext"])
+			require.Empty(t, nodes[1].PreviousFields())
 			require.Equal(t, "DeletedNode", nodes[2].NodeType)
-			require.Equal(t, map[string]any{"IndexPrevious": "1"}, nodes[2].PreviousFields)
+			require.Equal(t, map[string]any{"IndexPrevious": "1"}, nodes[2].PreviousFields())
 		})
 	}
 }

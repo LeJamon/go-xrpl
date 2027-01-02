@@ -1,8 +1,12 @@
+//go:build cgo
+
 package addresscodec
 
 import (
+	"errors"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/crypto"
 	"github.com/LeJamon/go-xrpl/crypto/ed25519"
 	"github.com/LeJamon/go-xrpl/crypto/secp256k1"
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
@@ -258,4 +262,188 @@ func TestSeedPrefixDetection(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEncodeSeed(t *testing.T) {
+	tt := []struct {
+		name              string
+		input             []byte
+		inputEncodingType crypto.Algorithm
+		expectedOutput    string
+		expectedErr       error
+	}{
+		{
+			name:              "pass - successful encode - ED25519",
+			input:             []byte("yurtyurtyurtyurt"),
+			inputEncodingType: ed25519.Algorithm{},
+			expectedOutput:    "sEdTzRkEgPoxDG1mJ6WkSucHWnMkm1H",
+			expectedErr:       nil,
+		},
+		{
+			name:              "pass - successful encode - SECP256K1",
+			input:             []byte("yurtyurtyurtyurt"),
+			inputEncodingType: secp256k1.Algorithm{},
+			expectedOutput:    "shPSkLzQNWfyXjZ7bbwgCky6twagA",
+			expectedErr:       nil,
+		},
+		{
+			name:              "pass - successful encode - ED25519 additional",
+			input:             []byte("testingsomething"),
+			inputEncodingType: ed25519.Algorithm{},
+			expectedOutput:    "sEdTvLVDRVJsrUyBiCPTHDs46GUKQAr",
+			expectedErr:       nil,
+		},
+		{
+			name:              "pass - successful encode - SECP256K1 additional",
+			input:             []byte("testingsomething"),
+			inputEncodingType: secp256k1.Algorithm{},
+			expectedOutput:    "shKMVJjV52uudwfS7HzzaiwmZqVeP",
+			expectedErr:       nil,
+		},
+		{
+			name:              "fail - unsuccessful encode - invalid entropy length",
+			input:             []byte{0x00},
+			inputEncodingType: ed25519.Algorithm{},
+			expectedOutput:    "",
+			expectedErr:       &EncodeLengthError{Instance: "Entropy", Input: len([]byte{0x00}), Expected: FamilySeedLength},
+		},
+		{
+			name:              "fail - unsuccessful encode - invalid encoding type",
+			input:             []byte("testingsomething"),
+			inputEncodingType: nil,
+			expectedOutput:    "",
+			expectedErr:       ErrUnknownSeedEncoding,
+		},
+		{
+			name:              "fail - invalid CryptoAlgorithm Uint type returns err",
+			input:             []byte("testingsomething"),
+			inputEncodingType: nil,
+			expectedOutput:    "",
+			expectedErr:       ErrUnknownSeedEncoding,
+		},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := EncodeSeed(tc.input, tc.inputEncodingType)
+
+			if tc.expectedErr != nil {
+				require.EqualError(t, err, tc.expectedErr.Error())
+			} else {
+				require.Equal(t, tc.expectedOutput, got)
+			}
+		})
+	}
+}
+
+func TestDecodeSeed(t *testing.T) {
+	tt := []struct {
+		name              string
+		input             string
+		expectedOutput    []byte
+		expectedAlgorithm crypto.Algorithm
+		expectedErr       error
+	}{
+		{
+			name:              "pass - successful decode - ED25519",
+			input:             "sEdTzRkEgPoxDG1mJ6WkSucHWnMkm1H",
+			expectedOutput:    []byte("yurtyurtyurtyurt"),
+			expectedAlgorithm: ed25519.Algorithm{},
+			expectedErr:       nil,
+		},
+		{
+			name:              "pass - successful decode - SECP256K1",
+			input:             "shPSkLzQNWfyXjZ7bbwgCky6twagA",
+			expectedOutput:    []byte("yurtyurtyurtyurt"),
+			expectedAlgorithm: secp256k1.Algorithm{},
+			expectedErr:       nil,
+		},
+		{
+			name:              "pass - successful decode - ED25519 additional",
+			input:             "sEdTvLVDRVJsrUyBiCPTHDs46GUKQAr",
+			expectedOutput:    []byte("testingsomething"),
+			expectedAlgorithm: ed25519.Algorithm{},
+			expectedErr:       nil,
+		},
+		{
+			name:              "pass - successful decode - SECP256K1 additional",
+			input:             "shKMVJjV52uudwfS7HzzaiwmZqVeP",
+			expectedOutput:    []byte("testingsomething"),
+			expectedAlgorithm: secp256k1.Algorithm{},
+			expectedErr:       nil,
+		},
+		{
+			name:              "fail - unsuccessful decode - invalid seed",
+			input:             "yurt",
+			expectedOutput:    nil,
+			expectedAlgorithm: ed25519.Algorithm{},
+			expectedErr:       errors.New("invalid seed; could not determine encoding algorithm"),
+		},
+		{
+			name:              "fail - unsuccessful decode - invalid seed",
+			input:             "sEdTzRkEgPoxDG1mJ6WkSucHWnMkm1D",
+			expectedOutput:    nil,
+			expectedAlgorithm: nil,
+			expectedErr:       ErrInvalidSeed,
+		},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			got, algorithm, err := DecodeSeed(tc.input)
+
+			if tc.expectedErr != nil {
+				require.EqualError(t, err, tc.expectedErr.Error())
+				require.Nil(t, tc.expectedOutput)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tc.expectedOutput, got)
+				require.Equal(t, tc.expectedAlgorithm, algorithm)
+			}
+		})
+	}
+}
+
+// FuzzDecodeSeed fuzzes DecodeSeed with arbitrary strings.
+// On success, it verifies that EncodeSeed round-trips using the detected algorithm.
+func FuzzDecodeSeed(f *testing.F) {
+	// Valid secp256k1 seeds
+	f.Add("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
+	f.Add("shPSkLzQNWfyXjZ7bbwgCky6twagA")
+	f.Add("shKMVJjV52uudwfS7HzzaiwmZqVeP")
+	f.Add("snMKnVku798EnBwUfxeSD8953sLYA")
+	f.Add("sspUXGrmjQhq6mgc24jiRuevZiwKT")
+	// Valid ed25519 seeds
+	f.Add("sEdTzRkEgPoxDG1mJ6WkSucHWnMkm1H")
+	f.Add("sEdTvLVDRVJsrUyBiCPTHDs46GUKQAr")
+	// Bad checksum
+	f.Add("snoPBrXtMeMyMHUVTgbuqAfg1SUTa")
+	f.Add("sEdTzRkEgPoxDG1mJ6WkSucHWnMkm1D")
+	// Edge cases
+	f.Add("")
+	f.Add("s")
+	f.Add("sEd")
+	f.Add("yurt")
+	// Truncated valid seeds
+	f.Add("snoPBrXtMeMyMHUVTgbuqAfg1SUT")
+	f.Add("sspUXGrmjQhq6mgc24jiRuevZiwK")
+	// Invalid alphabet characters
+	f.Add("sspOXGrmjQhq6mgc24jiRuevZiwKT")
+	f.Add("ssp/XGrmjQhq6mgc24jiRuevZiwKT")
+
+	f.Fuzz(func(t *testing.T, seed string) {
+		entropy, algoType, err := DecodeSeed(seed)
+		if err != nil {
+			return
+		}
+
+		reEncoded, err := EncodeSeed(entropy, algoType)
+		if err != nil {
+			t.Fatalf("EncodeSeed failed on successfully decoded seed: %v", err)
+		}
+
+		if reEncoded != seed {
+			t.Errorf("round-trip failed: EncodeSeed(DecodeSeed(%q)) = %q", seed, reEncoded)
+		}
+	})
 }

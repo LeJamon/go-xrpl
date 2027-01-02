@@ -1490,252 +1490,198 @@ func (l *Loan) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (l *Loan) emitAll(out map[string]any, skipDefault bool) {
-	if l.present&loanBitOwnerNode != 0 && !(skipDefault && isZeroHexString(l.OwnerNode)) {
-		out["OwnerNode"] = l.OwnerNode
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (l *Loan) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Loan)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if l.present&loanBitLoanBrokerNode != 0 && !(skipDefault && isZeroHexString(l.LoanBrokerNode)) {
-		out["LoanBrokerNode"] = l.LoanBrokerNode
+	var err error
+	if l.present&loanBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitFlags == 0 || l.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), l.Flags)
 	}
-	if l.present&loanBitLoanBrokerID != 0 && !(skipDefault && isZeroHexString(l.LoanBrokerID)) {
-		out["LoanBrokerID"] = l.LoanBrokerID
+	if l.present&loanBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), l.PreviousTxnLgrSeq)
 	}
-	if l.present&loanBitLoanSequence != 0 && !(skipDefault && l.LoanSequence == 0) {
-		out["LoanSequence"] = l.LoanSequence
+	if l.present&loanBitStartDate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.StartDate == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitStartDate == 0 || l.StartDate != other.StartDate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x36), l.StartDate)
 	}
-	if l.present&loanBitBorrower != 0 && !(skipDefault && l.Borrower == "") {
-		out["Borrower"] = l.Borrower
+	if l.present&loanBitPaymentInterval != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.PaymentInterval == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitPaymentInterval == 0 || l.PaymentInterval != other.PaymentInterval) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x37), l.PaymentInterval)
 	}
-	if l.present&loanBitLoanOriginationFee != 0 && !(skipDefault && numberIsDefault(l.LoanOriginationFee)) {
-		out["LoanOriginationFee"] = l.LoanOriginationFee
+	if l.present&loanBitGracePeriod != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.GracePeriod == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitGracePeriod == 0 || l.GracePeriod != other.GracePeriod) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x38), l.GracePeriod)
 	}
-	if l.present&loanBitLoanServiceFee != 0 && !(skipDefault && numberIsDefault(l.LoanServiceFee)) {
-		out["LoanServiceFee"] = l.LoanServiceFee
+	if l.present&loanBitPreviousPaymentDueDate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.PreviousPaymentDueDate == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitPreviousPaymentDueDate == 0 || l.PreviousPaymentDueDate != other.PreviousPaymentDueDate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x39), l.PreviousPaymentDueDate)
 	}
-	if l.present&loanBitLatePaymentFee != 0 && !(skipDefault && numberIsDefault(l.LatePaymentFee)) {
-		out["LatePaymentFee"] = l.LatePaymentFee
+	if l.present&loanBitNextPaymentDueDate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.NextPaymentDueDate == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitNextPaymentDueDate == 0 || l.NextPaymentDueDate != other.NextPaymentDueDate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x3A), l.NextPaymentDueDate)
 	}
-	if l.present&loanBitClosePaymentFee != 0 && !(skipDefault && numberIsDefault(l.ClosePaymentFee)) {
-		out["ClosePaymentFee"] = l.ClosePaymentFee
+	if l.present&loanBitPaymentRemaining != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.PaymentRemaining == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitPaymentRemaining == 0 || l.PaymentRemaining != other.PaymentRemaining) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x3B), l.PaymentRemaining)
 	}
-	if l.present&loanBitOverpaymentFee != 0 && !(skipDefault && l.OverpaymentFee == 0) {
-		out["OverpaymentFee"] = l.OverpaymentFee
+	if l.present&loanBitLoanSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.LoanSequence == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitLoanSequence == 0 || l.LoanSequence != other.LoanSequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x3D), l.LoanSequence)
 	}
-	if l.present&loanBitInterestRate != 0 && !(skipDefault && l.InterestRate == 0) {
-		out["InterestRate"] = l.InterestRate
+	if l.present&loanBitOverpaymentFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.OverpaymentFee == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitOverpaymentFee == 0 || l.OverpaymentFee != other.OverpaymentFee) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x40), l.OverpaymentFee)
 	}
-	if l.present&loanBitLateInterestRate != 0 && !(skipDefault && l.LateInterestRate == 0) {
-		out["LateInterestRate"] = l.LateInterestRate
+	if l.present&loanBitInterestRate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.InterestRate == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitInterestRate == 0 || l.InterestRate != other.InterestRate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x41), l.InterestRate)
 	}
-	if l.present&loanBitCloseInterestRate != 0 && !(skipDefault && l.CloseInterestRate == 0) {
-		out["CloseInterestRate"] = l.CloseInterestRate
+	if l.present&loanBitLateInterestRate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.LateInterestRate == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitLateInterestRate == 0 || l.LateInterestRate != other.LateInterestRate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x42), l.LateInterestRate)
 	}
-	if l.present&loanBitOverpaymentInterestRate != 0 && !(skipDefault && l.OverpaymentInterestRate == 0) {
-		out["OverpaymentInterestRate"] = l.OverpaymentInterestRate
+	if l.present&loanBitCloseInterestRate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.CloseInterestRate == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitCloseInterestRate == 0 || l.CloseInterestRate != other.CloseInterestRate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x43), l.CloseInterestRate)
 	}
-	if l.present&loanBitStartDate != 0 && !(skipDefault && l.StartDate == 0) {
-		out["StartDate"] = l.StartDate
+	if l.present&loanBitOverpaymentInterestRate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.OverpaymentInterestRate == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitOverpaymentInterestRate == 0 || l.OverpaymentInterestRate != other.OverpaymentInterestRate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x44), l.OverpaymentInterestRate)
 	}
-	if l.present&loanBitPaymentInterval != 0 && !(skipDefault && l.PaymentInterval == 0) {
-		out["PaymentInterval"] = l.PaymentInterval
+	if l.present&loanBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(l.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&loanBitOwnerNode == 0 || l.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), l.OwnerNode); err != nil {
+			return nil, err
+		}
 	}
-	if l.present&loanBitGracePeriod != 0 && !(skipDefault && l.GracePeriod == 0) {
-		out["GracePeriod"] = l.GracePeriod
+	if l.present&loanBitLoanBrokerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(l.LoanBrokerNode))) &&
+		(section != MetaPreviousFields || other.present&loanBitLoanBrokerNode == 0 || l.LoanBrokerNode != other.LoanBrokerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x1F), l.LoanBrokerNode); err != nil {
+			return nil, err
+		}
 	}
-	if l.present&loanBitPreviousPaymentDueDate != 0 && !(skipDefault && l.PreviousPaymentDueDate == 0) {
-		out["PreviousPaymentDueDate"] = l.PreviousPaymentDueDate
+	if l.present&loanBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), l.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if l.present&loanBitNextPaymentDueDate != 0 && !(skipDefault && l.NextPaymentDueDate == 0) {
-		out["NextPaymentDueDate"] = l.NextPaymentDueDate
+	if l.present&loanBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(l.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&loanBitLedgerIndex == 0 || l.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), l.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if l.present&loanBitPaymentRemaining != 0 && !(skipDefault && l.PaymentRemaining == 0) {
-		out["PaymentRemaining"] = l.PaymentRemaining
+	if l.present&loanBitLoanBrokerID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(l.LoanBrokerID))) &&
+		(section != MetaPreviousFields || other.present&loanBitLoanBrokerID == 0 || l.LoanBrokerID != other.LoanBrokerID) {
+		if dst, err = appendHash(append(dst, 0x50, 0x25), l.LoanBrokerID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if l.present&loanBitPeriodicPayment != 0 && !(skipDefault && numberIsDefault(l.PeriodicPayment)) {
-		out["PeriodicPayment"] = l.PeriodicPayment
+	if l.present&loanBitBorrower != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.Borrower == "")) &&
+		(section != MetaPreviousFields || other.present&loanBitBorrower == 0 || l.Borrower != other.Borrower) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x19), l.Borrower); err != nil {
+			return nil, err
+		}
 	}
-	if l.present&loanBitPrincipalOutstanding != 0 && !(skipDefault && numberIsDefault(l.PrincipalOutstanding)) {
-		out["PrincipalOutstanding"] = l.PrincipalOutstanding
+	if l.present&loanBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&loanBitSponsor == 0 || l.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), l.Sponsor); err != nil {
+			return nil, err
+		}
 	}
-	if l.present&loanBitTotalValueOutstanding != 0 && !(skipDefault && numberIsDefault(l.TotalValueOutstanding)) {
-		out["TotalValueOutstanding"] = l.TotalValueOutstanding
+	if l.present&loanBitLoanOriginationFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.LoanOriginationFee))) &&
+		(section != MetaPreviousFields || other.present&loanBitLoanOriginationFee == 0 || !equalDeep(l.LoanOriginationFee, other.LoanOriginationFee)) {
+		if dst, err = appendCodecValue(append(dst, 0x99), "Number", l.LoanOriginationFee); err != nil {
+			return nil, err
+		}
 	}
-	if l.present&loanBitManagementFeeOutstanding != 0 && !(skipDefault && numberIsDefault(l.ManagementFeeOutstanding)) {
-		out["ManagementFeeOutstanding"] = l.ManagementFeeOutstanding
+	if l.present&loanBitLoanServiceFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.LoanServiceFee))) &&
+		(section != MetaPreviousFields || other.present&loanBitLoanServiceFee == 0 || !equalDeep(l.LoanServiceFee, other.LoanServiceFee)) {
+		if dst, err = appendCodecValue(append(dst, 0x9A), "Number", l.LoanServiceFee); err != nil {
+			return nil, err
+		}
 	}
-	if l.present&loanBitLoanScale != 0 && !(skipDefault && l.LoanScale == 0) {
-		out["LoanScale"] = l.LoanScale
+	if l.present&loanBitLatePaymentFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.LatePaymentFee))) &&
+		(section != MetaPreviousFields || other.present&loanBitLatePaymentFee == 0 || !equalDeep(l.LatePaymentFee, other.LatePaymentFee)) {
+		if dst, err = appendCodecValue(append(dst, 0x9B), "Number", l.LatePaymentFee); err != nil {
+			return nil, err
+		}
 	}
-	if l.present&loanBitFlags != 0 && !(skipDefault && l.Flags == 0) {
-		out["Flags"] = l.Flags
+	if l.present&loanBitClosePaymentFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.ClosePaymentFee))) &&
+		(section != MetaPreviousFields || other.present&loanBitClosePaymentFee == 0 || !equalDeep(l.ClosePaymentFee, other.ClosePaymentFee)) {
+		if dst, err = appendCodecValue(append(dst, 0x9C), "Number", l.ClosePaymentFee); err != nil {
+			return nil, err
+		}
 	}
-	if l.present&loanBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(l.LedgerIndex)) {
-		out["LedgerIndex"] = l.LedgerIndex
+	if l.present&loanBitPrincipalOutstanding != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.PrincipalOutstanding))) &&
+		(section != MetaPreviousFields || other.present&loanBitPrincipalOutstanding == 0 || !equalDeep(l.PrincipalOutstanding, other.PrincipalOutstanding)) {
+		if dst, err = appendCodecValue(append(dst, 0x9D), "Number", l.PrincipalOutstanding); err != nil {
+			return nil, err
+		}
 	}
-	if l.present&loanBitSponsor != 0 && !(skipDefault && l.Sponsor == "") {
-		out["Sponsor"] = l.Sponsor
+	if l.present&loanBitTotalValueOutstanding != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.TotalValueOutstanding))) &&
+		(section != MetaPreviousFields || other.present&loanBitTotalValueOutstanding == 0 || !equalDeep(l.TotalValueOutstanding, other.TotalValueOutstanding)) {
+		if dst, err = appendCodecValue(append(dst, 0x9F), "Number", l.TotalValueOutstanding); err != nil {
+			return nil, err
+		}
 	}
+	if l.present&loanBitPeriodicPayment != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.PeriodicPayment))) &&
+		(section != MetaPreviousFields || other.present&loanBitPeriodicPayment == 0 || !equalDeep(l.PeriodicPayment, other.PeriodicPayment)) {
+		if dst, err = appendCodecValue(append(dst, 0x90, 0x10), "Number", l.PeriodicPayment); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitManagementFeeOutstanding != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.ManagementFeeOutstanding))) &&
+		(section != MetaPreviousFields || other.present&loanBitManagementFeeOutstanding == 0 || !equalDeep(l.ManagementFeeOutstanding, other.ManagementFeeOutstanding)) {
+		if dst, err = appendCodecValue(append(dst, 0x90, 0x11), "Number", l.ManagementFeeOutstanding); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitLoanScale != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.LoanScale == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitLoanScale == 0 || l.LoanScale != other.LoanScale) {
+		if dst, err = appendInt32(append(dst, 0xA1), l.LoanScale); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (l *Loan) EmitNewFields(out map[string]any) {
-	l.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (l *Loan) EmitFinalFields(out map[string]any) {
-	l.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (l *Loan) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*Loan)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, l.OwnerNode, prv.present&loanBitOwnerNode, l.present&loanBitOwnerNode)
-	emitIfChangedString(out, "LoanBrokerNode", prv.LoanBrokerNode, l.LoanBrokerNode, prv.present&loanBitLoanBrokerNode, l.present&loanBitLoanBrokerNode)
-	emitIfChangedString(out, "LoanBrokerID", prv.LoanBrokerID, l.LoanBrokerID, prv.present&loanBitLoanBrokerID, l.present&loanBitLoanBrokerID)
-	emitIfChangedUint32(out, "LoanSequence", prv.LoanSequence, l.LoanSequence, prv.present&loanBitLoanSequence, l.present&loanBitLoanSequence)
-	emitIfChangedString(out, "Borrower", prv.Borrower, l.Borrower, prv.present&loanBitBorrower, l.present&loanBitBorrower)
-	emitIfChangedDeep(out, "LoanOriginationFee", prv.LoanOriginationFee, l.LoanOriginationFee, prv.present&loanBitLoanOriginationFee, l.present&loanBitLoanOriginationFee)
-	emitIfChangedDeep(out, "LoanServiceFee", prv.LoanServiceFee, l.LoanServiceFee, prv.present&loanBitLoanServiceFee, l.present&loanBitLoanServiceFee)
-	emitIfChangedDeep(out, "LatePaymentFee", prv.LatePaymentFee, l.LatePaymentFee, prv.present&loanBitLatePaymentFee, l.present&loanBitLatePaymentFee)
-	emitIfChangedDeep(out, "ClosePaymentFee", prv.ClosePaymentFee, l.ClosePaymentFee, prv.present&loanBitClosePaymentFee, l.present&loanBitClosePaymentFee)
-	emitIfChangedUint32(out, "OverpaymentFee", prv.OverpaymentFee, l.OverpaymentFee, prv.present&loanBitOverpaymentFee, l.present&loanBitOverpaymentFee)
-	emitIfChangedUint32(out, "InterestRate", prv.InterestRate, l.InterestRate, prv.present&loanBitInterestRate, l.present&loanBitInterestRate)
-	emitIfChangedUint32(out, "LateInterestRate", prv.LateInterestRate, l.LateInterestRate, prv.present&loanBitLateInterestRate, l.present&loanBitLateInterestRate)
-	emitIfChangedUint32(out, "CloseInterestRate", prv.CloseInterestRate, l.CloseInterestRate, prv.present&loanBitCloseInterestRate, l.present&loanBitCloseInterestRate)
-	emitIfChangedUint32(out, "OverpaymentInterestRate", prv.OverpaymentInterestRate, l.OverpaymentInterestRate, prv.present&loanBitOverpaymentInterestRate, l.present&loanBitOverpaymentInterestRate)
-	emitIfChangedUint32(out, "StartDate", prv.StartDate, l.StartDate, prv.present&loanBitStartDate, l.present&loanBitStartDate)
-	emitIfChangedUint32(out, "PaymentInterval", prv.PaymentInterval, l.PaymentInterval, prv.present&loanBitPaymentInterval, l.present&loanBitPaymentInterval)
-	emitIfChangedUint32(out, "GracePeriod", prv.GracePeriod, l.GracePeriod, prv.present&loanBitGracePeriod, l.present&loanBitGracePeriod)
-	emitIfChangedUint32(out, "PreviousPaymentDueDate", prv.PreviousPaymentDueDate, l.PreviousPaymentDueDate, prv.present&loanBitPreviousPaymentDueDate, l.present&loanBitPreviousPaymentDueDate)
-	emitIfChangedUint32(out, "NextPaymentDueDate", prv.NextPaymentDueDate, l.NextPaymentDueDate, prv.present&loanBitNextPaymentDueDate, l.present&loanBitNextPaymentDueDate)
-	emitIfChangedUint32(out, "PaymentRemaining", prv.PaymentRemaining, l.PaymentRemaining, prv.present&loanBitPaymentRemaining, l.present&loanBitPaymentRemaining)
-	emitIfChangedDeep(out, "PeriodicPayment", prv.PeriodicPayment, l.PeriodicPayment, prv.present&loanBitPeriodicPayment, l.present&loanBitPeriodicPayment)
-	emitIfChangedDeep(out, "PrincipalOutstanding", prv.PrincipalOutstanding, l.PrincipalOutstanding, prv.present&loanBitPrincipalOutstanding, l.present&loanBitPrincipalOutstanding)
-	emitIfChangedDeep(out, "TotalValueOutstanding", prv.TotalValueOutstanding, l.TotalValueOutstanding, prv.present&loanBitTotalValueOutstanding, l.present&loanBitTotalValueOutstanding)
-	emitIfChangedDeep(out, "ManagementFeeOutstanding", prv.ManagementFeeOutstanding, l.ManagementFeeOutstanding, prv.present&loanBitManagementFeeOutstanding, l.present&loanBitManagementFeeOutstanding)
-	emitIfChangedInt(out, "LoanScale", prv.LoanScale, l.LoanScale, prv.present&loanBitLoanScale, l.present&loanBitLoanScale)
-	emitIfChangedUint32(out, "Flags", prv.Flags, l.Flags, prv.present&loanBitFlags, l.present&loanBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, l.LedgerIndex, prv.present&loanBitLedgerIndex, l.present&loanBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, l.Sponsor, prv.present&loanBitSponsor, l.present&loanBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (l *Loan) EmitChangeOrigFields(out map[string]any) {
-	if l.present&loanBitOwnerNode != 0 {
-		out["OwnerNode"] = l.OwnerNode
-	}
-	if l.present&loanBitLoanBrokerNode != 0 {
-		out["LoanBrokerNode"] = l.LoanBrokerNode
-	}
-	if l.present&loanBitLoanBrokerID != 0 {
-		out["LoanBrokerID"] = l.LoanBrokerID
-	}
-	if l.present&loanBitLoanSequence != 0 {
-		out["LoanSequence"] = l.LoanSequence
-	}
-	if l.present&loanBitBorrower != 0 {
-		out["Borrower"] = l.Borrower
-	}
-	if l.present&loanBitLoanOriginationFee != 0 {
-		out["LoanOriginationFee"] = l.LoanOriginationFee
-	}
-	if l.present&loanBitLoanServiceFee != 0 {
-		out["LoanServiceFee"] = l.LoanServiceFee
-	}
-	if l.present&loanBitLatePaymentFee != 0 {
-		out["LatePaymentFee"] = l.LatePaymentFee
-	}
-	if l.present&loanBitClosePaymentFee != 0 {
-		out["ClosePaymentFee"] = l.ClosePaymentFee
-	}
-	if l.present&loanBitOverpaymentFee != 0 {
-		out["OverpaymentFee"] = l.OverpaymentFee
-	}
-	if l.present&loanBitInterestRate != 0 {
-		out["InterestRate"] = l.InterestRate
-	}
-	if l.present&loanBitLateInterestRate != 0 {
-		out["LateInterestRate"] = l.LateInterestRate
-	}
-	if l.present&loanBitCloseInterestRate != 0 {
-		out["CloseInterestRate"] = l.CloseInterestRate
-	}
-	if l.present&loanBitOverpaymentInterestRate != 0 {
-		out["OverpaymentInterestRate"] = l.OverpaymentInterestRate
-	}
-	if l.present&loanBitStartDate != 0 {
-		out["StartDate"] = l.StartDate
-	}
-	if l.present&loanBitPaymentInterval != 0 {
-		out["PaymentInterval"] = l.PaymentInterval
-	}
-	if l.present&loanBitGracePeriod != 0 {
-		out["GracePeriod"] = l.GracePeriod
-	}
-	if l.present&loanBitPreviousPaymentDueDate != 0 {
-		out["PreviousPaymentDueDate"] = l.PreviousPaymentDueDate
-	}
-	if l.present&loanBitNextPaymentDueDate != 0 {
-		out["NextPaymentDueDate"] = l.NextPaymentDueDate
-	}
-	if l.present&loanBitPaymentRemaining != 0 {
-		out["PaymentRemaining"] = l.PaymentRemaining
-	}
-	if l.present&loanBitPeriodicPayment != 0 {
-		out["PeriodicPayment"] = l.PeriodicPayment
-	}
-	if l.present&loanBitPrincipalOutstanding != 0 {
-		out["PrincipalOutstanding"] = l.PrincipalOutstanding
-	}
-	if l.present&loanBitTotalValueOutstanding != 0 {
-		out["TotalValueOutstanding"] = l.TotalValueOutstanding
-	}
-	if l.present&loanBitManagementFeeOutstanding != 0 {
-		out["ManagementFeeOutstanding"] = l.ManagementFeeOutstanding
-	}
-	if l.present&loanBitLoanScale != 0 {
-		out["LoanScale"] = l.LoanScale
-	}
-	if l.present&loanBitFlags != 0 {
-		out["Flags"] = l.Flags
-	}
-	if l.present&loanBitLedgerIndex != 0 {
-		out["LedgerIndex"] = l.LedgerIndex
-	}
-	if l.present&loanBitSponsor != 0 {
-		out["Sponsor"] = l.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (l *Loan) EmitDeleteFinalFields(out map[string]any) {
-	l.emitAll(out, false)
-	if l.present&loanBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = l.PreviousTxnID
-	}
-	if l.present&loanBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = l.PreviousTxnLgrSeq
-	}
-}
-
-func (l *Loan) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	l.EmitPreviousFields(prev, out)
+func (l *Loan) changeOrigPresent() uint64 {
+	return l.present & (loanBitOwnerNode | loanBitLoanBrokerNode | loanBitLoanBrokerID | loanBitLoanSequence | loanBitBorrower | loanBitLoanOriginationFee | loanBitLoanServiceFee | loanBitLatePaymentFee | loanBitClosePaymentFee | loanBitOverpaymentFee | loanBitInterestRate | loanBitLateInterestRate | loanBitCloseInterestRate | loanBitOverpaymentInterestRate | loanBitStartDate | loanBitPaymentInterval | loanBitGracePeriod | loanBitPreviousPaymentDueDate | loanBitNextPaymentDueDate | loanBitPaymentRemaining | loanBitPeriodicPayment | loanBitPrincipalOutstanding | loanBitTotalValueOutstanding | loanBitManagementFeeOutstanding | loanBitLoanScale | loanBitFlags | loanBitLedgerIndex | loanBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

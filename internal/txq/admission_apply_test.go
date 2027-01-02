@@ -740,6 +740,53 @@ func TestApply_H2_ExpirationGap(t *testing.T) {
 	require.False(t, res.Queued)
 }
 
+func TestApplyAfterExpiredFirstSequence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		seq  uint32
+		want ter.Result
+	}{
+		{name: "fill the gap", seq: 5, want: ter.TerQUEUED},
+		{name: "past the account sequence", seq: 6, want: ter.TerPRE_SEQ},
+		{name: "replace the first entry", seq: 7, want: ter.TerQUEUED},
+		{name: "replace the second entry", seq: 8, want: ter.TerQUEUED},
+		{name: "append past the gap", seq: 9, want: ter.TelCAN_NOT_QUEUE},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := mustNew(makeAdmissionConfig())
+			acct := [20]byte{9}
+			ctx := &stubApplyCtx{seq: 5, balance: 1_000_000_000, exists: true, baseFee: 10, txInLedger: 100, ledgerSeq: 10}
+			expiry := ctx.ledgerSeq + 2
+			for seq := uint32(5); seq <= 8; seq++ {
+				txn := &seqTx{seq: seq, fee: "10"}
+				if seq < 7 {
+					txn.lastLedger = &expiry
+				}
+				require.Equal(t, ter.TerQUEUED, q.Apply(ctx, txn, [32]byte{byte(seq)}, acct).Result)
+			}
+			q.ProcessClosedLedger(&forkClosedLedgerContext{sequence: expiry}, false)
+			ctx.ledgerSeq = expiry + 1
+			require.Equal(t, 2, q.Size())
+
+			txID := [32]byte{0xAA}
+			res := q.Apply(ctx, &seqTx{seq: tc.seq, fee: "1000"}, txID, acct)
+
+			require.Equal(t, tc.want, res.Result)
+			require.Equal(t, tc.want == ter.TerQUEUED, res.Queued)
+			aq := q.byAccount[acct]
+			require.Len(t, q.byFee, aq.Count())
+			require.Len(t, q.byID, aq.Count())
+			candidate, exists := aq.Transactions[NewSeqProxySequence(tc.seq)]
+			require.Equal(t, res.Queued, exists)
+			if exists {
+				require.Equal(t, txID, candidate.TxID)
+				require.Same(t, candidate, q.byID[txID])
+				require.Same(t, candidate, q.byFee[0])
+			}
+		})
+	}
+}
+
 // TestApply_H2_TicketCreateHole pins the same rule for a hole left by a
 // TicketCreate. A TicketCreate at seq 5 reserving 3 sequences advances the
 // chain to seq 8; a new seq 6 (inside the hole) is telCAN_NOT_QUEUE, where the

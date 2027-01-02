@@ -81,12 +81,12 @@ func TestOffer_Issue2038CrossingMetadata(t *testing.T) {
 	}
 	require.NotNil(t, created)
 	require.Equal(t, "Offer", created.LedgerEntryType)
-	require.Equal(t, wantPays, created.NewFields["TakerPays"])
+	require.Equal(t, wantPays, created.NewFields()["TakerPays"])
 	require.Equal(t, map[string]any{
 		"currency": currency,
 		"issuer":   issuerAddress,
 		"value":    wantGets,
-	}, created.NewFields["TakerGets"])
+	}, created.NewFields()["TakerGets"])
 
 	metaBlob, err := tx.SerializeMetadata(result.Metadata)
 	require.NoError(t, err)

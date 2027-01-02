@@ -339,7 +339,7 @@ def common_field_stage_mapping() -> list[dict[str, Any]]:
             "stages": ["serialization", "ledger metadata"],
             "go": [
                 {"path": "internal/tx/transaction.go", "symbols": ["Common.ToMap"]},
-                {"path": "internal/tx/metadata.go", "symbols": ["buildAffectedNodeInner"]},
+                {"path": "internal/tx/applystate/apply_state_table.go", "symbols": ["ApplyStateTable.buildModifiedNode"]},
             ],
             "oracle": [
                 {"path": "src/libxrpl/protocol/STLedgerEntry.cpp", "symbols": ["STLedgerEntry::thread"]},

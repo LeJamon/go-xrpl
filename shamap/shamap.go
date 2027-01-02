@@ -92,7 +92,6 @@ func New(mapType Type) *SHAMap {
 			mapType: mapType,
 			state:   stateModifying,
 		},
-		backing: backingState{fullBelow: NewFullBelowCache()},
 	}
 	sm.tree.cachedSize.Store(-1)
 	return sm
@@ -271,10 +270,12 @@ func (sm *SHAMap) readChild(ctx context.Context, inner *innerNode, branch int, r
 	)
 	if !retain && access.residency != nil {
 		residency = access.residency
-		residencyGeneration = residency.beginRead()
 		if node, ok := residency.lookupForPolicy(hash, policy); ok {
 			return node, nil
 		}
+		// Only misses fetch from the Family and therefore need to pin a
+		// generation for the subsequent admission attempt.
+		residencyGeneration = residency.beginRead()
 	}
 
 	var data []byte
@@ -285,7 +286,7 @@ func (sm *SHAMap) readChild(ctx context.Context, inner *innerNode, branch int, r
 		data, err = access.fetchWithPolicy(ctx, hash, policy)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch child node %x: %w", hash[:8], err)
+		return nil, fmt.Errorf("failed to fetch child node %x: %w", [8]byte(hash[:8]), err)
 	}
 	if data == nil {
 		return nil, fmt.Errorf("child node: %w", &MissingNodeError{Hash: hash})
@@ -343,12 +344,14 @@ func (sm *SHAMap) readChildForWire(ctx context.Context, inner *innerNode, branch
 	)
 	if access.residency != nil {
 		residency = access.residency
-		residencyGeneration = residency.beginRead()
 		if node, hit, tooLarge := residency.lookupForPolicyBounded(hash, ReadPeer, maxWireBytes); hit {
 			return node, nil
 		} else if tooLarge {
 			return nil, ErrWireBudget
 		}
+		// A miss is the only path that fetches and later admits a record, so
+		// avoid taking the generation read lock on every warm peer hit.
+		residencyGeneration = residency.beginRead()
 	}
 
 	maxPrefixBytes := maxBoundedPrefixBytes(maxWireBytes)
@@ -441,6 +444,19 @@ func (sm *SHAMap) Hash() ([32]byte, error) {
 
 // findItem returns the item with the specified key, or nil if not found.
 func (sm *SHAMap) findItem(ctx context.Context, key [32]byte) (*Item, error) {
+	if sm.tree.state == stateImmutable && sm.tree.mapType == TypeState {
+		child, hash, present := sm.tree.root.LoadChild(getBranchAtDepth(key, 0))
+		if present && child == nil && !isZeroHash(hash) {
+			sm.backing.mu.RLock()
+			access := sm.backing.access
+			sm.backing.mu.RUnlock()
+			if access.available() && access.residency != nil {
+				if item, ok := access.residency.lookupStateItem(hash, key); ok {
+					return item, nil
+				}
+			}
+		}
+	}
 	node, err := sm.walkToKey(ctx, key, nil, false)
 	if err != nil {
 		return nil, err

@@ -315,7 +315,7 @@ func BenchmarkRouterTransactionIngressMemo(b *testing.B) {
 		for _, memoEnabled := range []bool{false, true} {
 			name := fmt.Sprintf("%s/memo-%t", fixture.name, memoEnabled)
 			b.Run(name, func(b *testing.B) {
-				router := newBenchmarkIngressRouter(b, memoEnabled)
+				router, svc := newBenchmarkIngressRouter(b, memoEnabled)
 				for i, blob := range fixture.blobs {
 					result := router.handleTransaction(routerIngressMessage(blob, peermanagement.PeerID(i+1)))
 					if result.submitError != nil || result.submitResult != openledger.ResultSuccess {
@@ -323,7 +323,7 @@ func BenchmarkRouterTransactionIngressMemo(b *testing.B) {
 					}
 					pending, err := openledger.ParsePendingTx(blob)
 					require.NoError(b, err)
-					stored, found, err := router.adaptor.realService().GetOpenLedger().GetTransaction(pending.Hash)
+					stored, found, err := svc.GetOpenLedger().GetTransaction(pending.Hash)
 					require.NoError(b, err)
 					require.True(b, found)
 					_, metadata, err := tx.SplitTxWithMetaBlobStrict(stored)
@@ -351,7 +351,7 @@ func BenchmarkRouterTransactionIngressMemo(b *testing.B) {
 	}
 }
 
-func newBenchmarkIngressRouter(b *testing.B, memoEnabled bool) *Router {
+func newBenchmarkIngressRouter(b *testing.B, memoEnabled bool) (*Router, *ledgerservice.Service) {
 	b.Helper()
 	genesisConfig := genesis.DefaultConfig()
 	genesisConfig.Amendments = append(genesisConfig.Amendments, amendment.FeatureBatchV1_1)
@@ -369,7 +369,7 @@ func newBenchmarkIngressRouter(b *testing.B, memoEnabled bool) *Router {
 	if !memoEnabled {
 		router.txIngressMemo = nil
 	}
-	return router
+	return router, f.svc
 }
 
 func benchmarkIngressMixed(b testing.TB) [][]byte {

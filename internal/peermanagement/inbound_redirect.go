@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/netip"
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/peertls"
@@ -65,41 +66,14 @@ func (o *Overlay) writeInboundRedirect(tlsConn peertls.PeerConn) {
 	_ = resp.Write(tlsConn)
 }
 
-// collectRedirectEndpoints selects up to redirectEndpointCount alternate
-// addresses for a 503 redirect, drawn from the discovered gossip set.
-// Mirrors rippled's RedirectHandouts selection: only literal IP
-// endpoints, never the dialer's own address, deduplicated by IP
-// (port ignored), bounded by the count cap. Selection order follows
-// Go's randomized map iteration rather than rippled's explicit livecache
-// shuffle; both yield a non-deterministic subset.
 func (o *Overlay) collectRedirectEndpoints(dialer net.IP) []string {
-	out := make([]string, 0, redirectEndpointCount)
-	seen := make(map[string]struct{})
-
-	for _, e := range o.collectDiscoveredEndpoints() {
-		ep, err := ParseEndpoint(e.Endpoint)
-		if err != nil {
-			continue
-		}
-		ip := net.ParseIP(ep.Host)
-		if ip == nil {
-			continue
-		}
-		if dialer != nil && ip.Equal(dialer) {
-			continue
-		}
-		key := ip.String()
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-
+	host, _ := netip.AddrFromSlice(dialer)
+	targets := []endpointHandout{newEndpointHandout(host, nil)}
+	o.discovery.distributeEndpoints(targets, redirectEndpointCount)
+	out := make([]string, 0, len(targets[0].entries))
+	for _, e := range targets[0].entries {
 		out = append(out, e.Endpoint)
-		if len(out) >= redirectEndpointCount {
-			break
-		}
 	}
-
 	return out
 }
 

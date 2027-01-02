@@ -3,17 +3,11 @@ package observability
 import (
 	"sync/atomic"
 
-	"github.com/LeJamon/go-xrpl/internal/peermanagement"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/servestats"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// LedgerServeMetricsSnapshot is the metrics view of the router's two serving
-// classes. The callback form keeps the metrics registry independent from the
-// consensus router lifecycle.
-type LedgerServeMetricsSnapshot struct {
-	Ledger peermanagement.ServeSchedulerStats
-	TxSet  peermanagement.ServeSchedulerStats
-}
+type LedgerServeMetricsSnapshot = servestats.Snapshot
 
 type ledgerServeMetricsSource struct {
 	snapshot func() LedgerServeMetricsSnapshot
@@ -78,7 +72,7 @@ func (c *ledgerServeCollector) Collect(ch chan<- prometheus.Metric) {
 	snapshot := source.snapshot()
 	for _, class := range []struct {
 		name  string
-		stats peermanagement.ServeSchedulerStats
+		stats servestats.Scheduler
 	}{
 		{name: "ledger", stats: snapshot.Ledger},
 		{name: "txset", stats: snapshot.TxSet},
@@ -107,8 +101,8 @@ func (c *ledgerServeCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
-func serveDurationBuckets(stats peermanagement.ServeDurationStats) map[float64]uint64 {
-	bounds := peermanagement.ServeDurationBucketBounds()
+func serveDurationBuckets(stats servestats.Duration) map[float64]uint64 {
+	bounds := servestats.BucketBounds()
 	buckets := make(map[float64]uint64, len(bounds))
 	for i, bound := range bounds {
 		buckets[bound] = stats.Buckets[i]

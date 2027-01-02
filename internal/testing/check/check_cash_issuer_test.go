@@ -66,7 +66,7 @@ func testCheckCashIssuerDestinationCleanup(t *testing.T, cleanup, sourceLow bool
 	if wantLine {
 		require.Nil(t, lineDeleted)
 		require.NotNil(t, lineModified)
-		requireRippleStateLimits(t, lineModified.FinalFields, source, issuer, "0", "0")
+		requireRippleStateLimits(t, lineModified.FinalFields(), source, issuer, "0", "0")
 		jtx.RequireOwnerDirectoryContains(t, env, source, lineKey.Key, true)
 		jtx.RequireOwnerDirectoryContains(t, env, issuer, lineKey.Key, true)
 		jtx.RequireOwnerCount(t, env, source, 1)
@@ -78,7 +78,7 @@ func testCheckCashIssuerDestinationCleanup(t *testing.T, cleanup, sourceLow bool
 		if !cleanup && sourceLow {
 			highValue = maxTrustLineLimit
 		}
-		requireRippleStateLimits(t, lineDeleted.FinalFields, source, issuer, "0", highValue)
+		requireRippleStateLimits(t, lineDeleted.FinalFields(), source, issuer, "0", highValue)
 		jtx.RequireOwnerDirectoryContains(t, env, source, lineKey.Key, false)
 		jtx.RequireOwnerDirectoryContains(t, env, issuer, lineKey.Key, false)
 		jtx.RequireOwnerCount(t, env, source, 0)
@@ -230,8 +230,8 @@ func TestCheckCashNonIssuerAutoTrustLineCleanup(t *testing.T) {
 		createdLine := metadata.FindNode(result.Metadata, "CreatedNode", "RippleState")
 		require.NotNil(t, createdLine)
 		require.Equal(t, strings.ToUpper(hex.EncodeToString(lineKey.Key[:])), createdLine.LedgerIndex)
-		require.NotNil(t, createdLine.NewFields)
-		requireRippleStateLimits(t, createdLine.NewFields, holder, issuer, "0", "0")
+		require.NotNil(t, createdLine.NewFields())
+		requireRippleStateLimits(t, createdLine.NewFields(), holder, issuer, "0", "0")
 	})
 
 	t.Run("insufficient-reserve-keeps-check", func(t *testing.T) {

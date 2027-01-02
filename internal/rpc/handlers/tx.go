@@ -125,11 +125,7 @@ func (m *TxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *
 	if err != nil || txInfo == nil {
 		return nil, txNotFoundForSearch(hasLedgerRange, searched)
 	}
-	decode := decodeTxBlobForTx
-	if txInfo.LedgerIndex == 0 {
-		decode = decodeOpenTxBlob
-	}
-	storedTx, err := decode(txInfo.TxData)
+	storedTx, err := decodeTransactionInfo(txInfo)
 	if err != nil {
 		return nil, rpcDBDeserializationError("tx: transaction deserialization failed", err)
 	}
@@ -441,6 +437,13 @@ func transactionJSONCTID(storedTx StoredTransaction, txInfo *types.TransactionIn
 type StoredTransaction struct {
 	TxJSON map[string]any `json:"tx_json"`
 	Meta   map[string]any `json:"meta"`
+}
+
+func decodeTransactionInfo(txInfo *types.TransactionInfo) (StoredTransaction, error) {
+	if txInfo.LedgerIndex == 0 {
+		return decodeOpenTxBlob(txInfo.TxData)
+	}
+	return decodeTxBlobWithMetadataMode(txInfo.TxData, true, false, txInfo.DecodedMeta)
 }
 
 func (m *TxMethod) RequiredRole() types.Role {

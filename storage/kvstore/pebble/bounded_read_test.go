@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/storage/kvstore"
+	"github.com/cockroachdb/pebble/vfs/errorfs"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRotatingStoreGetBoundedReadsWritableAndArchive(t *testing.T) {
@@ -50,54 +51,27 @@ func TestRotatingStoreGetBoundedReadsWritableAndArchive(t *testing.T) {
 }
 
 func TestRotatingStoreGetBoundedOversizedArchiveDoesNotPromoteOrCopy(t *testing.T) {
-	store, err := NewRotating(t.TempDir(), Options{BlockCacheBytes: 8 << 20, MaxOpenFiles: 200})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = store.Close() }()
-
-	key := []byte("large")
+	key := []byte("k/2")
 	value := bytes.Repeat([]byte{0x5a}, 1<<20)
-	if err := store.Put(key, value); err != nil {
-		t.Fatal(err)
-	}
-	committed, err := store.Rotate(11, 1)
-	if err != nil || !committed {
-		t.Fatalf("Rotate = (%v, %v), want committed", committed, err)
-	}
+	store, fault := newLazyValueFixture(t, value)
 
-	var rejectedErr error
-	rejectedAllocs := testing.AllocsPerRun(20, func() {
-		got, err := store.GetBounded(context.Background(), key, len(value)-1)
-		if got != nil || !errors.Is(err, kvstore.ErrValueTooLarge) {
-			rejectedErr = fmt.Errorf("GetBounded = (%d bytes, %v)", len(got), err)
-		}
-	})
-	if rejectedErr != nil {
-		t.Fatal(rejectedErr)
-	}
+	// The key and lazy length are cached. Reading the value block must fail.
+	fault.Arm()
+	got, err := store.GetBounded(t.Context(), key, len(value)-1)
+	require.ErrorIs(t, err, kvstore.ErrValueTooLarge)
+	require.Nil(t, got)
+	_, err = store.writable.Get(key)
+	require.ErrorIs(t, err, kvstore.ErrNotFound)
 
-	if _, err := store.writable.Get(key); !errors.Is(err, kvstore.ErrNotFound) {
-		t.Fatalf("oversized archive read changed writable generation: %v", err)
-	}
-	archiveValue, err := store.archive.Get(key)
-	if err != nil || !bytes.Equal(archiveValue, value) {
-		t.Fatalf("archive value after rejected read = %d bytes, %v; want %d", len(archiveValue), err, len(value))
-	}
+	_, err = store.GetBounded(t.Context(), key, len(value))
+	require.ErrorIs(t, err, errorfs.ErrInjected)
+	fault.Disarm()
 
-	var acceptedErr error
-	acceptedAllocs := testing.AllocsPerRun(20, func() {
-		got, err := store.GetBounded(context.Background(), key, len(value))
-		if err != nil || !bytes.Equal(got, value) {
-			acceptedErr = fmt.Errorf("GetBounded = (%d bytes, %v)", len(got), err)
-		}
-	})
-	if acceptedErr != nil {
-		t.Fatal(acceptedErr)
-	}
-	if rejectedAllocs >= acceptedAllocs {
-		t.Fatalf("oversized read allocations = %v, accepted read allocations = %v; oversized path copied a value", rejectedAllocs, acceptedAllocs)
-	}
+	got, err = store.GetBounded(t.Context(), key, len(value))
+	require.NoError(t, err)
+	require.Equal(t, value, got)
+	_, err = store.writable.Get(key)
+	require.ErrorIs(t, err, kvstore.ErrNotFound)
 }
 
 func TestRotatingStoreGetBoundedConcurrentRotation(t *testing.T) {

@@ -177,8 +177,8 @@ func testCleanupLoanDefaultGraceBoundary(t *testing.T, cashBasis bool) {
 						if node.LedgerEntryType == "Loan" {
 							foundLoan = true
 							require.Equal(t, "ModifiedNode", node.NodeType)
-							require.Equal(t, due, node.PreviousFields["NextPaymentDueDate"])
-							require.Equal(t, "100000", node.PreviousFields["PrincipalOutstanding"])
+							require.Equal(t, due, node.PreviousFields()["NextPaymentDueDate"])
+							require.Equal(t, "100000", node.PreviousFields()["PrincipalOutstanding"])
 						}
 					}
 					require.True(t, foundLoan)
@@ -384,17 +384,17 @@ func testCleanupLoanDefaultFrozenCover(t *testing.T, cashBasis, impaired bool) {
 						case "Loan":
 							found["Loan"] = true
 							require.Equal(t, "ModifiedNode", node.NodeType)
-							require.Equal(t, "1000", node.PreviousFields["PrincipalOutstanding"])
-							require.Equal(t, uint32(1), node.PreviousFields["PaymentRemaining"])
-							require.EqualValues(t, flags, node.FinalFields["Flags"])
+							require.Equal(t, "1000", node.PreviousFields()["PrincipalOutstanding"])
+							require.Equal(t, uint32(1), node.PreviousFields()["PaymentRemaining"])
+							require.EqualValues(t, flags, node.FinalFields()["Flags"])
 						case "LoanBroker":
 							found["LoanBroker"] = true
-							require.Equal(t, "1000", node.PreviousFields["DebtTotal"])
-							require.Equal(t, "1000", node.PreviousFields["CoverAvailable"])
+							require.Equal(t, "1000", node.PreviousFields()["DebtTotal"])
+							require.Equal(t, "1000", node.PreviousFields()["CoverAvailable"])
 						case "Vault":
 							found["Vault"] = true
-							require.Equal(t, "9000", node.PreviousFields["AssetsAvailable"])
-							require.Equal(t, "10000", node.FinalFields["AssetsAvailable"])
+							require.Equal(t, "9000", node.PreviousFields()["AssetsAvailable"])
+							require.Equal(t, "10000", node.FinalFields()["AssetsAvailable"])
 						}
 					}
 					require.Equal(t, map[string]bool{"Loan": true, "LoanBroker": true, "Vault": true}, found)

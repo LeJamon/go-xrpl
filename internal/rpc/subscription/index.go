@@ -180,6 +180,15 @@ func (sm *Manager) recordLocked(registration *Registration) *connectionRecord {
 	return record
 }
 
+func (sm *Manager) adjustItemsLocked(record *connectionRecord, delta int) {
+	if delta == 0 {
+		return
+	}
+	record.items += delta
+	sm.items += delta
+	sm.subscriptionRevision.Add(1)
+}
+
 func (sm *Manager) reserveGlobalLocked(delta int) *rpcerrors.RpcError {
 	if delta <= 0 {
 		return nil
@@ -239,8 +248,7 @@ func (sm *Manager) addStream(registration *Registration, stream types.Subscripti
 		sm.streamIndex[stream] = listeners
 	}
 	listeners[record] = struct{}{}
-	record.items++
-	sm.items++
+	sm.adjustItemsLocked(record, 1)
 	return nil
 }
 
@@ -259,8 +267,7 @@ func (sm *Manager) removeStream(registration *Registration, stream types.Subscri
 	if len(sm.streamIndex[stream]) == 0 {
 		delete(sm.streamIndex, stream)
 	}
-	record.items--
-	sm.items--
+	sm.adjustItemsLocked(record, -1)
 }
 
 func uniqueStrings(values []string) []string {
@@ -328,8 +335,7 @@ func (sm *Manager) addAccountSets(registration *Registration, sets ...accountSub
 			listeners[record] = struct{}{}
 		}
 	}
-	record.items += delta
-	sm.items += delta
+	sm.adjustItemsLocked(record, delta)
 	return nil
 }
 
@@ -353,6 +359,7 @@ func (sm *Manager) removeAccounts(registration *Registration, stream types.Subsc
 		return
 	}
 	owned := record.accounts[stream]
+	before := len(owned)
 	for _, account := range accounts {
 		if _, exists := owned[account]; !exists {
 			continue
@@ -363,9 +370,8 @@ func (sm *Manager) removeAccounts(registration *Registration, stream types.Subsc
 		if len(listeners) == 0 {
 			delete(sm.accountIndex[stream], account)
 		}
-		record.items--
-		sm.items--
 	}
+	sm.adjustItemsLocked(record, len(owned)-before)
 	if len(sm.accountIndex[stream]) == 0 {
 		delete(sm.accountIndex, stream)
 	}
@@ -416,8 +422,7 @@ func (sm *Manager) addBooks(registration *Registration, books []book) *rpcerrors
 		}
 		listeners[record] = struct{}{}
 	}
-	record.items += delta
-	sm.items += delta
+	sm.adjustItemsLocked(record, delta)
 	return nil
 }
 
@@ -435,8 +440,7 @@ func (sm *Manager) reserveAccountHistory(registration *Registration, account str
 		return rpcErr
 	}
 	record.history[account] = struct{}{}
-	record.items++
-	sm.items++
+	sm.adjustItemsLocked(record, 1)
 	return nil
 }
 
@@ -457,8 +461,7 @@ func (sm *Manager) removeAccountHistory(registration *Registration, account stri
 		return
 	}
 	delete(record.history, account)
-	record.items--
-	sm.items--
+	sm.adjustItemsLocked(record, -1)
 }
 
 func (sm *Manager) RemoveAccountHistory(registration *Registration, account string) {
@@ -485,8 +488,7 @@ func (sm *Manager) removeBooks(registration *Registration, books []book) {
 		}
 		removed++
 	}
-	record.items -= removed
-	sm.items -= removed
+	sm.adjustItemsLocked(record, -removed)
 }
 
 func (sm *Manager) snapshot(registration *Registration) Snapshot {
@@ -538,7 +540,7 @@ func (sm *Manager) detachIndexesLocked(record *connectionRecord) {
 			delete(sm.bookIndex, book)
 		}
 	}
-	sm.items -= record.items
+	sm.adjustItemsLocked(record, -record.items)
 }
 
 func (sm *Manager) detachRecord(registration *Registration) bool {

@@ -524,6 +524,15 @@ func Flow(
 	}
 }
 
+// A successful flow has already removed stale offers in its sandbox.
+// Only a discarded flow leaves removals for the caller to handle.
+func (r *FlowResult) finish(sandbox *PaymentSandbox) (map[[32]byte]bool, error) {
+	if r.Result != ter.TesSUCCESS {
+		return r.RemovableOffers, nil
+	}
+	return nil, r.Sandbox.Apply(sandbox)
+}
+
 // limitOut limits the output amount to produce the requested strand limitQuality
 // when the path contains AMM (non-constant quality function). Reducing the output
 // increases quality of AMM steps, increasing the strand's composite quality.
@@ -737,16 +746,12 @@ func RippleCalculate(
 	// telFAILED_PROCESSING (open) vs tecFAILED_PROCESSING (closed) variant.
 	sandbox.SetOpenLedger(rcOpts.openLedger)
 
-	// RippleCalc.cpp in rippled 3.4.1 catches std::exception from payment
-	// flow (including strand construction) and returns a fee-claiming
-	// tecINTERNAL. Amount arithmetic throws those exceptions in C++; its Go
-	// equivalents panic. Do not let them reach the engine's generic
-	// tefEXCEPTION boundary, or a valid failed Payment cannot be replayed.
-	// Keep this at the payment entry point, not Flow/ExecuteStrand: offer
-	// crossing and dry-strand FlowException handling have different semantics.
+	// RippleCalc.cpp maps arithmetic exceptions during strand construction
+	// and execution to fee-claiming tecINTERNAL. CheckCash and XChain call
+	// flow directly and let the transaction engine handle those exceptions.
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			if !isPaymentFlowArithmeticPanic(recovered) {
+			if rcOpts.withoutRippleCalcCatch || !isPaymentFlowArithmeticPanic(recovered) {
 				panic(recovered)
 			}
 			// Discard all accumulated changes, including offer removals. The
@@ -833,22 +838,12 @@ func RippleCalculate(
 	}
 	result := Flow(sandbox, strands, outReq, partialPayment, qualityLimit, sendMax, ammCtx, false, flowOpts...)
 
-	// Apply flow sandbox changes back to the main sandbox only on success.
-	// rippled's finishFlow (Flow.cpp) applies the flow sandbox solely on
-	// tesSUCCESS; on tecPATH_PARTIAL (returned only when partial payment is not
-	// allowed) it keeps the result code and discards the sandbox, so no partial
-	// liquidity is committed. Applying it here would fold partial offer
-	// consumption and grooming into the view for a payment that ultimately
-	// fails — a state divergence from rippled.
-	if result.Result == ter.TesSUCCESS {
-		if result.Sandbox != nil {
-			if err := result.Sandbox.Apply(sandbox); err != nil {
-				return RippleCalculateResult{
-					ActualIn:  ZeroXRPEitherAmount(),
-					ActualOut: ZeroXRPEitherAmount(),
-					Result:    ter.TefINTERNAL,
-				}
-			}
+	removableOffers, err := result.finish(sandbox)
+	if err != nil {
+		return RippleCalculateResult{
+			ActualIn:  ZeroXRPEitherAmount(),
+			ActualOut: ZeroXRPEitherAmount(),
+			Result:    ter.TefINTERNAL,
 		}
 	}
 
@@ -860,7 +855,7 @@ func RippleCalculate(
 	return RippleCalculateResult{
 		ActualIn:        result.In,
 		ActualOut:       result.Out,
-		RemovableOffers: result.RemovableOffers,
+		RemovableOffers: removableOffers,
 		Sandbox:         sandbox,
 		Result:          result.Result,
 	}
@@ -883,6 +878,8 @@ type rippleCalculateOpts struct {
 	openLedger bool
 
 	offersConsidered *uint32
+
+	withoutRippleCalcCatch bool
 }
 
 // WithAmendments passes amendment flags and ledger timing to RippleCalculate,
@@ -915,6 +912,13 @@ func WithNumberContext(numberContext state.NumberContext) RippleCalculateOption 
 func WithOffersConsidered(counter *uint32) RippleCalculateOption {
 	return func(o *rippleCalculateOpts) {
 		o.offersConsidered = counter
+	}
+}
+
+// WithoutRippleCalcCatch lets arithmetic panics reach the engine as tefEXCEPTION.
+func WithoutRippleCalcCatch() RippleCalculateOption {
+	return func(o *rippleCalculateOpts) {
+		o.withoutRippleCalcCatch = true
 	}
 }
 

@@ -122,6 +122,7 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 	}
 
 	accepted := make([][]byte, 0, min(count, manifestFrameMaxEntries))
+	var listed [][]byte
 	valid := false
 	untrusted := 0
 	skippedUntrusted := false
@@ -153,6 +154,9 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 		switch d := r.manifests.ApplyManifest(parsed, policy); d {
 		case manifest.Accepted:
 			valid = true
+			if policy == manifest.Uncapped {
+				listed = append(listed, wire)
+			}
 			if r.manifests.RelayEligible(parsed.MasterKey()) {
 				accepted = append(accepted, wire)
 			}
@@ -178,6 +182,11 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 	})
 	if skippedUntrusted && !msg.ChargePeer(resource.FeeMalformedRequest(), "too many untrusted manifests") {
 		r.gossip.IncPeerBadData(uint64(msg.PeerID), "manifests-untrusted-limit")
+	}
+	if len(listed) > 0 && r.saveListedManifests != nil {
+		if err := r.saveListedManifests(listed); err != nil {
+			r.logger.Error("failed to save listed validator manifests", "error", err, "peer", msg.PeerID)
+		}
 	}
 	r.relayManifests(accepted)
 	return valid
@@ -239,6 +248,17 @@ func (r *Router) handleProposal(msg *peermanagement.InboundMessage) {
 	}
 
 	proposal = proposalFromMessage(proposeSet)
+	received := msg.ProposalTime
+	if received.IsZero() {
+		received = msg.ReceivedAt
+		if received.IsZero() {
+			received = handlerStarted
+		}
+		if r.adaptor != nil {
+			received = received.Add(r.adaptor.CloseOffset())
+		}
+	}
+	proposal.Timestamp = received.Truncate(time.Second)
 	r.resolveMasterNodeID(&proposal.NodeID, proposal.SigningPubKey)
 	origin, tracking := r.validationPeerContext(msg.PeerID)
 	proposal.OriginCluster = origin.Cluster
@@ -467,11 +487,25 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 
 func (r *Router) observeValidation(hash [32]byte, peer uint64) (firstSeen, bad bool) {
 	r.gossip.RecordMessageSource(hash, peer)
+	if r.ownValidations != nil && r.ownValidations.touchIfPresent(hash) {
+		return false, false
+	}
 	first, bad, signer, hasSigner := r.messageSeen.observeValidation(hash)
 	if !first && !bad && hasSigner && r.gossip.MessageRelayedRecently(hash) {
 		r.gossip.UpdateRelaySlot(signer[:], peer, nil)
 	}
 	return first, bad
+}
+
+func (r *Router) suppressOwnValidation(validation *consensus.Validation) {
+	if r.ownValidations == nil {
+		return
+	}
+	msg, err := validationToMessageChecked(validation)
+	if err != nil {
+		return
+	}
+	r.ownValidations.observe(hashValidationSuppression(msg.Validation))
 }
 
 type validationWorkAdmissionOutcome uint8
@@ -762,6 +796,8 @@ type transactionDispatchResult struct {
 	relayed       bool
 }
 
+const maxTransactionLedgerAge = 4 * time.Minute
+
 func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch transactionDispatchResult) {
 	jobPhase := false
 	var jobHash [32]byte
@@ -795,6 +831,10 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 			msg.SelectPeerCharge(dispatch.charge, dispatch.chargeContext)
 			return dispatch
 		}
+	}
+
+	if msg.PeerDiverged || r.needsNetworkLedger() {
+		return dispatch
 	}
 
 	blob := transactionFromMessage(txMsg)
@@ -852,6 +892,9 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 			return dispatch
 		}
 		admittedBad = bad
+	}
+	if r.ledgers != nil && r.ledgers.GetValidatedLedgerAge() > maxTransactionLedgerAge {
+		return dispatch
 	}
 	if admission.hasLastLedgerSequence && r.ledgers != nil &&
 		admission.lastLedgerSequence < r.ledgers.GetValidatedLedgerIndex() {
@@ -958,8 +1001,12 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 			"blob_size", len(canonicalBlob),
 			"status", txMsg.Status,
 		)
-		r.relayTransaction(r.transactionRelaySkip(pending.Hash, msg.PeerID), canonicalBlob, outcome.Queued)
-		dispatch.relayed = true
+		dispatch.relayed = r.relayTransactionFrom(msg.PeerID, pending.Hash, &message.Transaction{
+			RawTransaction: canonicalBlob,
+			Status:         message.TxStatusCurrent,
+			Deferred:       outcome.Queued,
+			DeferredSet:    true,
+		})
 	} else {
 		r.logger.Debug("inbound tx rejected by pending pool",
 			"t", "consensus",
@@ -974,6 +1021,10 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 	return dispatch
 }
 
+func (r *Router) needsNetworkLedger() bool {
+	return r.ledgers != nil && r.ledgers.NeedsInitialSync()
+}
+
 func transactionHasRoleSignature(transaction tx.Transaction) bool {
 	if transaction == nil || transaction.GetCommon() == nil {
 		return false
@@ -983,53 +1034,80 @@ func transactionHasRoleSignature(transaction tx.Transaction) bool {
 		common.FieldPresent("SponsorSignature", common.SponsorSignature != nil)
 }
 
-func (r *Router) transactionRelaySkip(
-	hash [32]byte,
-	origin peermanagement.PeerID,
-) map[peermanagement.PeerID]struct{} {
-	toSkip := map[peermanagement.PeerID]struct{}{origin: {}}
-	if r.txSeen == nil {
-		return toSkip
-	}
-	for peerID := range r.txSeen.releasePeers(hash) {
-		toSkip[peermanagement.PeerID(peerID)] = struct{}{}
-	}
-	return toSkip
+// TransactionRelay tracks relay decisions even when the node has no peers.
+type TransactionRelay struct {
+	txSeen   *transactionSuppression
+	overlay  routerOverlay
+	relayLog *slog.Logger
 }
 
-// relayTransaction rebroadcasts an accepted peer-originated TMTransaction,
-// excluding peers known to already hold it.
-//
-// The outbound wire shape: status normalized to tsCURRENT (the inbound
-// peer's claimed status is informational only) and receivetimestamp
-// freshly stamped from the local Ripple clock.
-//
-// Overlay.RelayTransactionSkipping applies reduce-relay peer selection: the
-// full frame goes to a subset of peers and the rest learn of the tx via the
-// TMHaveTransactions announce.
-func (r *Router) relayTransaction(toSkip map[peermanagement.PeerID]struct{}, blob []byte, deferred bool) {
-	if r.overlay == nil {
+func newTransactionRelay(overlay routerOverlay, logger *slog.Logger) TransactionRelay {
+	return TransactionRelay{
+		txSeen:   newTransactionSuppression(5*time.Minute, 1<<17),
+		overlay:  overlay,
+		relayLog: logger,
+	}
+}
+
+func NewStandaloneTransactionRelay() *TransactionRelay {
+	relay := newTransactionRelay(nil, slog.Default())
+	return &relay
+}
+
+func (r *TransactionRelay) RelaySubmittedTransaction(hash [32]byte, blob []byte, queued bool) bool {
+	return r.relayTransactionFrom(0, hash, &message.Transaction{
+		RawTransaction: blob,
+		Status:         message.TxStatusCurrent,
+		Deferred:       queued,
+		DeferredSet:    true,
+	})
+}
+
+// RelayRecoveredTransaction relays a transaction carried over to the new open ledger.
+func (r *TransactionRelay) RelayRecoveredTransaction(hash [32]byte, blob []byte) {
+	r.relayTransactionFrom(0, hash, &message.Transaction{
+		RawTransaction: blob,
+		Status:         message.TxStatusNew,
+	})
+}
+
+// Disputes use the same interval but share with all peers, including prior sources.
+func (r *Router) RelayDisputedTransaction(hash [32]byte, blob []byte) {
+	if len(blob) == 0 || r.txSeen == nil {
 		return
 	}
-	out := relayTransactionMessage(blob, deferred)
-	frame, err := message.EncodeFrame(out)
+	if _, ok := r.txSeen.shouldRelay(hash, 0); ok {
+		r.sendTransaction(nil, &message.Transaction{RawTransaction: blob, Status: message.TxStatusNew})
+	}
+}
+
+func (r *TransactionRelay) relayTransactionFrom(origin peermanagement.PeerID, hash [32]byte, msg *message.Transaction) bool {
+	if r.txSeen == nil {
+		return false
+	}
+	peers, ok := r.txSeen.shouldRelay(hash, uint64(origin))
+	return ok && r.sendTransaction(peers, msg)
+}
+
+func (r *TransactionRelay) sendTransaction(peers map[uint64]struct{}, msg *message.Transaction) bool {
+	if r.overlay == nil {
+		return true
+	}
+	msg.ReceiveTimestamp = uint64(protocol.RippleSeconds(time.Now()))
+	frame, err := message.EncodeFrame(msg)
 	if err != nil {
-		r.logger.Warn("relay transaction encode failed", "error", err)
-		return
+		r.relayLog.Warn("relay transaction encode failed", "error", err)
+		return false
+	}
+	toSkip := make(map[peermanagement.PeerID]struct{}, len(peers))
+	for peerID := range peers {
+		toSkip[peermanagement.PeerID(peerID)] = struct{}{}
 	}
 	// Reduce-relay peer selection derives the transaction ID from the wire
 	// frame itself. If the frame cannot be decoded, the overlay falls back to
 	// full relay rather than announcing an unfulfillable hash.
 	r.overlay.RelayTransactionSkipping(toSkip, frame)
-}
-
-func relayTransactionMessage(blob []byte, deferred bool) *message.Transaction {
-	return &message.Transaction{
-		RawTransaction:   blob,
-		Status:           message.TxStatusCurrent,
-		ReceiveTimestamp: uint64(protocol.RippleSeconds(time.Now())),
-		Deferred:         deferred,
-	}
+	return true
 }
 
 func (r *Router) handleHaveSet(msg *peermanagement.InboundMessage) {

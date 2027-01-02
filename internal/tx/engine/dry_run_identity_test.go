@@ -82,7 +82,7 @@ func TestApplyDryRunUsesCurrentIdentityForDuplicateAndAccountTxnID(t *testing.T)
 		if node.LedgerEntryType != "AccountRoot" || node.NodeType != "ModifiedNode" {
 			continue
 		}
-		got, ok := node.FinalFields["AccountTxnID"].(string)
+		got, ok := node.FinalFields()["AccountTxnID"].(string)
 		if !ok {
 			continue
 		}

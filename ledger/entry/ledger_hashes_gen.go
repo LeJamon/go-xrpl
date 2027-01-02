@@ -376,92 +376,56 @@ func (l *LedgerHashes) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (l *LedgerHashes) emitAll(out map[string]any, skipDefault bool) {
-	if l.present&ledgerhashesBitFlags != 0 && !(skipDefault && l.Flags == 0) {
-		out["Flags"] = l.Flags
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (l *LedgerHashes) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*LedgerHashes)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if l.present&ledgerhashesBitFirstLedgerSequence != 0 && !(skipDefault && l.FirstLedgerSequence == 0) {
-		out["FirstLedgerSequence"] = l.FirstLedgerSequence
+	var err error
+	if l.present&ledgerhashesBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&ledgerhashesBitFlags == 0 || l.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), l.Flags)
 	}
-	if l.present&ledgerhashesBitLastLedgerSequence != 0 && !(skipDefault && l.LastLedgerSequence == 0) {
-		out["LastLedgerSequence"] = l.LastLedgerSequence
+	if l.present&ledgerhashesBitFirstLedgerSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.FirstLedgerSequence == 0)) &&
+		(section != MetaPreviousFields || other.present&ledgerhashesBitFirstLedgerSequence == 0 || l.FirstLedgerSequence != other.FirstLedgerSequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x1A), l.FirstLedgerSequence)
 	}
-	if l.present&ledgerhashesBitHashes != 0 && !(skipDefault && len(l.Hashes) == 0) {
-		out["Hashes"] = l.Hashes
+	if l.present&ledgerhashesBitLastLedgerSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.LastLedgerSequence == 0)) &&
+		(section != MetaPreviousFields || other.present&ledgerhashesBitLastLedgerSequence == 0 || l.LastLedgerSequence != other.LastLedgerSequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x1B), l.LastLedgerSequence)
 	}
-	if l.present&ledgerhashesBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(l.LedgerIndex)) {
-		out["LedgerIndex"] = l.LedgerIndex
+	if l.present&ledgerhashesBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(l.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&ledgerhashesBitLedgerIndex == 0 || l.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), l.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if l.present&ledgerhashesBitSponsor != 0 && !(skipDefault && l.Sponsor == "") {
-		out["Sponsor"] = l.Sponsor
+	if l.present&ledgerhashesBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&ledgerhashesBitSponsor == 0 || l.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), l.Sponsor); err != nil {
+			return nil, err
+		}
 	}
+	if l.present&ledgerhashesBitHashes != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(l.Hashes) == 0)) &&
+		(section != MetaPreviousFields || other.present&ledgerhashesBitHashes == 0 || !equalStringSlice(l.Hashes, other.Hashes)) {
+		if dst, err = appendVector256(append(dst, 0x02, 0x13), l.Hashes); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (l *LedgerHashes) EmitNewFields(out map[string]any) {
-	l.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (l *LedgerHashes) EmitFinalFields(out map[string]any) {
-	l.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (l *LedgerHashes) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*LedgerHashes)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedUint32(out, "Flags", prv.Flags, l.Flags, prv.present&ledgerhashesBitFlags, l.present&ledgerhashesBitFlags)
-	emitIfChangedUint32(out, "FirstLedgerSequence", prv.FirstLedgerSequence, l.FirstLedgerSequence, prv.present&ledgerhashesBitFirstLedgerSequence, l.present&ledgerhashesBitFirstLedgerSequence)
-	emitIfChangedUint32(out, "LastLedgerSequence", prv.LastLedgerSequence, l.LastLedgerSequence, prv.present&ledgerhashesBitLastLedgerSequence, l.present&ledgerhashesBitLastLedgerSequence)
-	emitIfChangedStringSlice(out, "Hashes", prv.Hashes, l.Hashes, prv.present&ledgerhashesBitHashes, l.present&ledgerhashesBitHashes)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, l.LedgerIndex, prv.present&ledgerhashesBitLedgerIndex, l.present&ledgerhashesBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, l.Sponsor, prv.present&ledgerhashesBitSponsor, l.present&ledgerhashesBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (l *LedgerHashes) EmitChangeOrigFields(out map[string]any) {
-	if l.present&ledgerhashesBitFlags != 0 {
-		out["Flags"] = l.Flags
-	}
-	if l.present&ledgerhashesBitFirstLedgerSequence != 0 {
-		out["FirstLedgerSequence"] = l.FirstLedgerSequence
-	}
-	if l.present&ledgerhashesBitLastLedgerSequence != 0 {
-		out["LastLedgerSequence"] = l.LastLedgerSequence
-	}
-	if l.present&ledgerhashesBitHashes != 0 {
-		out["Hashes"] = l.Hashes
-	}
-	if l.present&ledgerhashesBitLedgerIndex != 0 {
-		out["LedgerIndex"] = l.LedgerIndex
-	}
-	if l.present&ledgerhashesBitSponsor != 0 {
-		out["Sponsor"] = l.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (l *LedgerHashes) EmitDeleteFinalFields(out map[string]any) {
-	l.emitAll(out, false)
-}
-
-func (l *LedgerHashes) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	l.EmitPreviousFields(prev, out)
+func (l *LedgerHashes) changeOrigPresent() uint64 {
+	return l.present & (ledgerhashesBitFlags | ledgerhashesBitFirstLedgerSequence | ledgerhashesBitLastLedgerSequence | ledgerhashesBitHashes | ledgerhashesBitLedgerIndex | ledgerhashesBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

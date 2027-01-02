@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // VaultSet modifies a vault.
@@ -134,17 +135,6 @@ func (v *VaultSet) RequiredAmendments() [][32]byte {
 	return [][32]byte{amendment.FeatureSingleAssetVault}
 }
 
-// vaultIDBytes decodes the VaultID hex into a 32-byte value.
-func (v *VaultSet) vaultIDBytes() ([32]byte, bool) {
-	var id [32]byte
-	b, err := hex.DecodeString(v.VaultID)
-	if err != nil || len(b) != 32 {
-		return id, false
-	}
-	copy(id[:], b)
-	return id, true
-}
-
 // Preclaim checks the vault exists, the submitter owns it, and any DomainID
 // update targets a private vault whose share issuance exists.
 // Reference: rippled VaultSet::preclaim.
@@ -153,8 +143,8 @@ func (v *VaultSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) 
 	if err != nil {
 		return ter.TemBAD_SRC_ACCOUNT
 	}
-	vaultID, ok := v.vaultIDBytes()
-	if !ok {
+	vaultID, err := protocol.Hash256FromHex(v.VaultID)
+	if err != nil {
 		return ter.TemMALFORMED
 	}
 	vd, verr := readVault(view, keylet.VaultByID(vaultID))
@@ -219,8 +209,8 @@ func (v *VaultSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) 
 // share issuance's DomainID.
 // Reference: rippled VaultSet::doApply.
 func (v *VaultSet) Apply(ctx *tx.ApplyContext) ter.Result {
-	vaultID, ok := v.vaultIDBytes()
-	if !ok {
+	vaultID, err := protocol.Hash256FromHex(v.VaultID)
+	if err != nil {
 		return ter.TefINTERNAL
 	}
 	vaultKey := keylet.VaultByID(vaultID)

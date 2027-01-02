@@ -255,7 +255,7 @@ func (r *acquisitionRecovery) failReplacement(il *inbound.Ledger, cause error) b
 	}
 	replacement.acquisition = nil
 	replacement.installing = false
-	replacement.retryAt = time.Now().Add(catchupFailureCooldown)
+	replacement.retryAt = time.Now().Add(acquisitionFailureCooldown)
 	r.logger.Warn("replacement acquisition failed; replay anchor retained", "seq", replacement.seq,
 		"hash", fmt.Sprintf("%x", replacement.hash[:8]), "anchor_seq", r.replay.anchorSeq,
 		"retry_at", replacement.retryAt, "error", cause)
@@ -294,6 +294,7 @@ func (r *acquisitionRecovery) completeReplacement(il *inbound.Ledger, h *header.
 	if !installed {
 		return true
 	}
+	r.readAcquiredVotes(*h)
 	return r.finishReplacement(replacement, h, initial, retirement)
 }
 

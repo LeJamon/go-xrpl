@@ -3,6 +3,7 @@ package adaptor
 import (
 	"context"
 	"encoding/hex"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	batchtx "github.com/LeJamon/go-xrpl/internal/tx/batch"
+	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -72,6 +74,7 @@ func (m *mockEngine) Phase() consensus.Phase                   { return consensu
 func (m *mockEngine) BuildingLedgerSeq() uint32                { return m.buildingSeq }
 func (m *mockEngine) IsProposing() bool                        { return false }
 func (m *mockEngine) GetLastCloseInfo() (int, time.Duration)   { return 0, 0 }
+func (m *mockEngine) LastAcceptedClose() (int, time.Duration)  { return 0, 0 }
 func (m *mockEngine) GetJSON(bool) map[string]any              { return map[string]any{} }
 func (m *mockEngine) Subscribe(consensus.EventSubscriber)      {}
 
@@ -328,8 +331,15 @@ func TestRouterDispatchesPreDecodedTransaction(t *testing.T) {
 }
 
 func TestRouterRelaysQueuedTransactionAsDeferred(t *testing.T) {
-	a := newTestAdaptorWithFeeEscalation(t)
-	router := newTestRouter(&mockEngine{}, a, nil)
+	a, svc := newTestAdaptorWithService(t, func(cfg *ledgerservice.Config) {
+		queue := txq.StandaloneConfig()
+		queue.MinimumTxnInLedgerStandalone = 1
+		queue.TargetTxnInLedger = 1
+		cfg.TxQ = &queue
+	})
+	router := newTestRouter(&mockEngine{}, a, nil, withService(svc))
+	overlay := &transactionRelayRecorder{}
+	router.overlay = overlay
 
 	env := jtx.NewTestEnv(t)
 	master := jtx.MasterAccount()
@@ -356,13 +366,105 @@ func TestRouterRelaysQueuedTransactionAsDeferred(t *testing.T) {
 	require.True(t, dispatch.deferred)
 	require.True(t, dispatch.relayed)
 
-	frame, err := message.EncodeFrame(relayTransactionMessage(blob, dispatch.deferred))
-	require.NoError(t, err)
-	msgType, decoded := decodeFrame(t, frame)
+	require.Len(t, overlay.relays, 1)
+	msgType, decoded := decodeFrame(t, overlay.relays[0].frame)
 	require.Equal(t, message.TypeTransaction, msgType)
 	relayed := decoded.(*message.Transaction)
+	require.Equal(t, blob, relayed.RawTransaction)
 	require.Equal(t, message.TxStatusCurrent, relayed.Status)
 	require.True(t, relayed.Deferred)
+}
+
+type transactionRelayRecorder struct {
+	routerOverlay
+	relays []recordedTransactionRelay
+}
+
+type recordedTransactionRelay struct {
+	toSkip map[peermanagement.PeerID]struct{}
+	frame  []byte
+}
+
+func (o *transactionRelayRecorder) RelayTransactionSkipping(toSkip map[peermanagement.PeerID]struct{}, frame []byte) {
+	o.relays = append(o.relays, recordedTransactionRelay{toSkip: toSkip, frame: frame})
+}
+
+func TestRouterRelaysSubmittedTransaction(t *testing.T) {
+	blob := routerSignedPaymentWithFee(t, jtx.NewTestEnv(t), jtx.MasterAccount(), jtx.NewAccount("submitted-relay"), 10, 1)
+	pending, err := openledger.ParsePendingTx(blob)
+	require.NoError(t, err)
+	for _, queued := range []bool{false, true} {
+		t.Run(fmt.Sprintf("queued=%t", queued), func(t *testing.T) {
+			overlay := &transactionRelayRecorder{}
+			router := newRouterFixture(t, withEngine(&mockEngine{})).router
+			router.overlay = overlay
+
+			require.True(t, router.RelaySubmittedTransaction(pending.Hash, blob, queued))
+			require.False(t, router.RelaySubmittedTransaction(pending.Hash, blob, queued))
+			require.Len(t, overlay.relays, 1)
+			require.Empty(t, overlay.relays[0].toSkip)
+			_, decoded := decodeFrame(t, overlay.relays[0].frame)
+			relayed := decoded.(*message.Transaction)
+			require.Equal(t, blob, relayed.RawTransaction)
+			require.Equal(t, message.TxStatusCurrent, relayed.Status)
+			require.NotZero(t, relayed.ReceiveTimestamp)
+			require.Equal(t, queued, relayed.Deferred)
+			require.True(t, relayed.DeferredSet)
+		})
+	}
+}
+
+func TestRouterRelaysPendingTransactionOncePerInterval(t *testing.T) {
+	a, svc := newTestAdaptorWithService(t)
+	router := newTestRouter(&mockEngine{}, a, nil, withService(svc))
+	overlay := &transactionRelayRecorder{}
+	router.overlay = overlay
+	now := time.Now()
+	router.txSeen.now = func() time.Time { return now }
+	recovered := make(chan struct{}, 1)
+	svc.SetTxRelay(func(hash [32]byte, blob []byte) {
+		router.RelayRecoveredTransaction(hash, blob)
+		recovered <- struct{}{}
+	})
+	closeLedger := func() {
+		t.Helper()
+		parent := svc.GetClosedLedger()
+		_, err := svc.AcceptConsensusResult(t.Context(), parent, nil, nil, parent.CloseTime().Add(4*time.Second), true)
+		require.NoError(t, err)
+		select {
+		case <-recovered:
+		case <-time.After(progressTimeout):
+			t.Fatal("pending transaction was not recovered into the next open ledger")
+		}
+	}
+
+	blob := routerSignedPaymentWithFee(t, jtx.NewTestEnv(t), jtx.MasterAccount(), jtx.NewAccount("pending-relay"), 10, 1)
+	receive := func(peerID peermanagement.PeerID) transactionDispatchResult {
+		return router.handleTransaction(&peermanagement.InboundMessage{
+			PeerID: peerID,
+			Type:   message.TypeTransaction,
+			Tx:     &message.Transaction{RawTransaction: blob, Status: message.TxStatusNew},
+		})
+	}
+	require.True(t, receive(3).relayed)
+	for range 3 {
+		closeLedger()
+	}
+	require.Len(t, overlay.relays, 1)
+	require.Equal(t, map[peermanagement.PeerID]struct{}{3: {}}, overlay.relays[0].toSkip)
+
+	require.False(t, receive(4).relayed)
+	now = now.Add(transactionRelayInterval)
+	closeLedger()
+	require.Len(t, overlay.relays, 2)
+	require.Equal(t, map[peermanagement.PeerID]struct{}{4: {}}, overlay.relays[1].toSkip)
+	_, decoded := decodeFrame(t, overlay.relays[1].frame)
+	relayed := decoded.(*message.Transaction)
+	require.Equal(t, blob, relayed.RawTransaction)
+	require.Equal(t, message.TxStatusNew, relayed.Status)
+	require.NotZero(t, relayed.ReceiveTimestamp)
+	require.False(t, relayed.Deferred)
+	require.False(t, relayed.DeferredSet)
 }
 
 func TestRouterDropsStandaloneBatchInnerTransaction(t *testing.T) {

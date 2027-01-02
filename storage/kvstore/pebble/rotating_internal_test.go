@@ -176,6 +176,37 @@ func TestRotateRejectsInvalidBoundariesBeforeCreatingGeneration(t *testing.T) {
 	require.Equal(t, before, after)
 }
 
+func TestRotatingStoreSyncSkipsUnchangedArchive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nodes")
+	options := Options{BlockCacheBytes: 16 << 20, MaxOpenFiles: 200}
+	for range 2 {
+		store, err := NewRotating(path, options)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, store.Close()) })
+		var synced []*Store
+		store.syncGeneration = func(generation *Store) error {
+			synced = append(synced, generation)
+			return generation.Sync()
+		}
+		require.NoError(t, store.Sync())
+		require.Equal(t, []*Store{store.writable, store.archive}, synced)
+
+		synced = nil
+		require.NoError(t, store.Put([]byte("key"), []byte("value")))
+		require.NoError(t, store.Sync())
+		require.Equal(t, []*Store{store.writable}, synced)
+
+		last, _ := store.RotationState()
+		committed, err := store.Rotate(last+10, last+1)
+		require.NoError(t, err)
+		require.True(t, committed)
+		synced = nil
+		require.NoError(t, store.Sync())
+		require.Equal(t, []*Store{store.writable}, synced)
+		require.NoError(t, store.Close())
+	}
+}
+
 func TestRotatingStoreSyncFlushesArchiveAfterDelete(t *testing.T) {
 	store, err := NewRotating(
 		filepath.Join(t.TempDir(), "nodes"),
@@ -196,18 +227,79 @@ func TestRotatingStoreSyncFlushesArchiveAfterDelete(t *testing.T) {
 	require.NoError(t, batch.Close())
 
 	archiveSyncErr := errors.New("archive sync failed")
+	writableSyncErr := errors.New("writable sync failed")
 	var synced []*Store
 	store.syncGeneration = func(generation *Store) error {
 		synced = append(synced, generation)
 		if generation == store.archive {
 			return archiveSyncErr
 		}
-		return nil
+		return writableSyncErr
 	}
 
 	err = store.Sync()
 	require.ErrorIs(t, err, archiveSyncErr)
+	require.ErrorIs(t, err, writableSyncErr)
 	require.Equal(t, []*Store{store.writable, store.archive}, synced)
+
+	manifest := store.statePath
+	store.statePath = t.TempDir()
+	committed, err = store.Rotate(21, 11)
+	require.Error(t, err)
+	require.False(t, committed)
+	store.statePath = manifest
+
+	synced = nil
+	store.syncGeneration = func(generation *Store) error {
+		synced = append(synced, generation)
+		return generation.Sync()
+	}
+	require.NoError(t, store.Sync())
+	require.NoError(t, store.Sync())
+	require.Equal(t, []*Store{store.writable, store.archive, store.writable}, synced)
+}
+
+func TestRotatingStoreSyncDoesNotClearConcurrentDelete(t *testing.T) {
+	store, err := NewRotating(filepath.Join(t.TempDir(), "nodes"), Options{BlockCacheBytes: 16 << 20, MaxOpenFiles: 200})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	batch, err := store.NewBatch()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, batch.Close()) })
+	require.NoError(t, batch.Delete([]byte("key")))
+
+	flushed := make(chan struct{})
+	release := make(chan struct{})
+	archiveSyncs := 0
+	store.syncGeneration = func(generation *Store) error {
+		err := generation.Sync()
+		if generation == store.archive {
+			archiveSyncs++
+			if archiveSyncs == 1 {
+				close(flushed)
+				<-release
+			}
+		}
+		return err
+	}
+	syncDone := make(chan error, 1)
+	go func() { syncDone <- store.Sync() }()
+	select {
+	case <-flushed:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("archive sync did not start")
+	}
+	deleteDone := make(chan error, 1)
+	go func() { deleteDone <- batch.Write() }()
+	func() {
+		defer close(release)
+		assertBlocked(t, deleteDone, "Delete")
+	}()
+	require.NoError(t, <-syncDone)
+	require.NoError(t, <-deleteDone)
+	require.NoError(t, store.Sync())
+	require.Equal(t, 2, archiveSyncs)
 }
 
 func TestRotatingBatchArchiveFailureDoesNotCommitWritableOperations(t *testing.T) {

@@ -24,17 +24,17 @@ type fakeProofPathProvider struct {
 	gotMapType    message.LedgerMapType
 }
 
-func (f *fakeProofPathProvider) GetReplayDelta(_ []byte) ([]byte, [][]byte, error) {
+func (f *fakeProofPathProvider) GetReplayDeltaContext(_ context.Context, _ []byte) ([]byte, [][]byte, error) {
 	return nil, nil, nil
 }
-func (f *fakeProofPathProvider) GetProofPath(ledgerHash []byte, key []byte, mapType message.LedgerMapType) ([]byte, [][]byte, error) {
+func (f *fakeProofPathProvider) GetProofPathContext(_ context.Context, ledgerHash []byte, key []byte, mapType message.LedgerMapType) ([]byte, [][]byte, error) {
 	f.calls++
 	f.gotLedgerHash = ledgerHash
 	f.gotKey = key
 	f.gotMapType = mapType
 	return f.header, f.path, f.err
 }
-func (f *fakeProofPathProvider) MakeFetchPack(_ [32]byte, _ int) ([]message.IndexedObject, error) {
+func (f *fakeProofPathProvider) MakeFetchPackContext(_ context.Context, _ [32]byte, _ int) ([]message.IndexedObject, error) {
 	return nil, nil
 }
 

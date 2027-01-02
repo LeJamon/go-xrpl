@@ -17,7 +17,7 @@ func findModified(t *testing.T, res jtx.TxResult, entryType string) (prev, final
 	require.NotNil(t, res.Metadata, "metadata must be present")
 	for _, n := range res.Metadata.AffectedNodes {
 		if n.NodeType == "ModifiedNode" && n.LedgerEntryType == entryType {
-			return n.PreviousFields, n.FinalFields
+			return n.PreviousFields(), n.FinalFields()
 		}
 	}
 	t.Fatalf("no ModifiedNode of type %s in meta", entryType)
@@ -42,7 +42,7 @@ func findCreatedNewFields(t *testing.T, res jtx.TxResult, entryType string) map[
 	require.NotNil(t, res.Metadata, "metadata must be present")
 	for _, n := range res.Metadata.AffectedNodes {
 		if n.NodeType == "CreatedNode" && n.LedgerEntryType == entryType {
-			return n.NewFields
+			return n.NewFields()
 		}
 	}
 	t.Fatalf("no CreatedNode of type %s in meta", entryType)
@@ -144,8 +144,8 @@ func TestPayChanClaim_Meta_NoOpClaimLeavesChannelUntouched(t *testing.T) {
 // TestPayChanFund_Meta_PreviousAmount asserts that PaymentChannelFund records
 // the channel's prior Amount in the ModifiedNode PreviousFields, matching
 // rippled (PayChan.cpp PayChanFund::doApply bumps sfAmount; ApplyStateTable
-// emits the original value in sfPreviousFields). The bug was a generator
-// shadowing defect in the typed PayChannel.EmitPreviousFields: the prev
+// emits the original value in sfPreviousFields). It guards a generator
+// shadowing defect in the typed PayChannel PreviousFields comparison: the prev
 // argument shadowed the receiver, so every field was compared against itself
 // and PreviousFields came out empty.
 func TestPayChanFund_Meta_PreviousAmount(t *testing.T) {
@@ -272,8 +272,8 @@ func TestPayChanClaim_Meta_ImmediateCloseUsesClaimedBalance(t *testing.T) {
 
 			node := findDeleted(t, res, "PayChannel")
 			require.Equal(t, strings.ToUpper(chanIDHex), node.LedgerIndex)
-			require.Equal(t, "0", node.PreviousFields["Balance"])
-			require.Equal(t, strconv.FormatInt(tc.balance, 10), node.FinalFields["Balance"])
+			require.Equal(t, "0", node.PreviousFields()["Balance"])
+			require.Equal(t, strconv.FormatInt(tc.balance, 10), node.FinalFields()["Balance"])
 			require.False(t, hasNode(res, "ModifiedNode", "PayChannel"))
 			jtx.RequireLedgerEntryNotExists(t, env, chanK)
 

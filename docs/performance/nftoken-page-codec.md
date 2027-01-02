@@ -1,12 +1,15 @@
 # NFTokenPage codec allocations
 
+> The Go 1.24.4 commands date from [revision `436340644`](https://github.com/LeJamon/go-xrpl/tree/436340644b2eb170314818856ddbdd55d6399fef).
+> Use that checkout when reproducing this report.
+
 Issue #2082 replaces the generic nested NFT array path with owned typed values. IDs remain fixed-size bytes and URI presence remains independent of URI length. Decode and encode avoid per-token JSON maps, field sorting and intermediate hex strings; metadata and JSON projection still use the existing public shapes. Outer-field encoding remains in the generic codec.
 
 The generated `entry.NFTokenPage.NFTokens` field and its raw `SetNFTokens` setter now accept `[]NFTokenValue` instead of `[]any`. This is a source API change for direct field/raw setter users. `GetNFTokens`, `SetNFTokensValue`, `ToMap` and the public binarycodec JSON interfaces retain their signatures. There is no duplicate decoded representation or shared object cache. Callers receive independently owned URI bytes.
 
 ## Method
 
-Baseline production code is main `96f2712b045940cdce6c4c6426d0bc84bc9234a8`, with the same timed benchmark implementation as the optimized build. After baseline measurement, failure cleanup and an additional between-round promotion assertion were added outside the timed regions; the final fixture passed a separate baseline sanity run. This is newer than the incident revision `63a5330e2`. Measurements use Go 1.24.4, Darwin arm64, Apple M3 Pro, 11 Go scheduler processors and CGO/OpenSSL. Three samples per case ran sequentially without other deliberate build/test jobs. Microbenchmarks run for 100 ms per sample; each service sample accepts 100 ledgers per arm. Tables report medians of the three samples; the [CSV](nftoken-page-codec-results.csv) contains every sample.
+Baseline production code is main `96f2712b045940cdce6c4c6426d0bc84bc9234a8`, with the same timed benchmark implementation as the optimized build. After baseline measurement, failure cleanup and an additional between-round promotion assertion were added outside the timed regions; the final fixture passed a separate baseline sanity run. This is newer than the incident revision `63a5330e2`. Measurements use Go 1.24.4, Darwin arm64, Apple M3 Pro, 11 Go scheduler processors and CGO/OpenSSL. Three samples per case ran sequentially without other deliberate build/test jobs. Microbenchmarks run for 100 ms per sample; each service sample accepts 100 ledgers per arm. Tables report medians of the three samples; the [CSV](https://github.com/LeJamon/go-xrpl/blob/main/docs/performance/nftoken-page-codec-results.csv) contains every sample.
 
 The microbenchmark matrix covers 1, 16 and 32 tokens with absent, 64-byte and 256-byte URIs. Decode includes the typed getter's ownership copy. State parse/serialize and modified-node metadata projection/serialization are measured separately. The metadata workload replaces one token ID and updates threading, so it exercises NFT array changes. Fixture and metadata digests match between baseline and optimized runs.
 

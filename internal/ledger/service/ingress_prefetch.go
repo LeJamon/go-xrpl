@@ -66,9 +66,10 @@ func ingressPrefetchKeys(ptx openledger.PendingTx) []keylet.Keylet {
 			keys = append(keys, keylet.Account(destination))
 		}
 	case *trustset.TrustSet:
-		if issuer, err := state.DecodeAccountID(transaction.LimitAmount.Issuer); err == nil {
+		limit := transaction.GetLimitAmount()
+		if issuer, err := state.DecodeAccountID(limit.Issuer); err == nil {
 			keys = append(keys, keylet.Account(issuer),
-				keylet.Line(ptx.Account, issuer, transaction.LimitAmount.Currency),
+				keylet.Line(ptx.Account, issuer, limit.Currency),
 				keylet.OwnerDir(ptx.Account), keylet.OwnerDir(issuer))
 		}
 	case *ticket.TicketCreate:

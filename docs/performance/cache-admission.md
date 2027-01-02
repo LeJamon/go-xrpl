@@ -1,5 +1,8 @@
 # Foreground and peer cache admission
 
+> The Go 1.24.4 commands date from [revision `620aabe3c`](https://github.com/LeJamon/go-xrpl/tree/620aabe3c7b385d87cf7ed7a51cefcd14e5118f4).
+> Use that checkout when reproducing this report.
+
 Issue #2075 protects useful foreground records from peer scans while retaining a
 bounded cache for repeated peer requests. The allocation and admission policies
 are described in [Operating the node](../operating.md#resources-and-acquisition).
@@ -36,7 +39,7 @@ The pressure case fills the progress account's available capacity after warming,
 then releases it before recovery. Counters and retained-byte snapshots are taken
 before recovery. Each run checks the total byte bound and zero charges after
 shutdown. Raw samples, including isolated policy comparisons and both warm-up
-orders, are in [cache-admission-results.csv](cache-admission-results.csv).
+orders, are in [cache-admission-results.csv](https://github.com/LeJamon/go-xrpl/blob/main/docs/performance/cache-admission-results.csv).
 
 ## Results
 

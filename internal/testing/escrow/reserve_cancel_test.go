@@ -135,11 +135,11 @@ func requireEscrowFailureMetadata(t *testing.T, result jtx.TxResult, feePayer *j
 	require.Equal(t, "ModifiedNode", node.NodeType)
 	require.Equal(t, "AccountRoot", node.LedgerEntryType)
 	require.Equal(t, fmt.Sprintf("%X", keylet.Account(feePayer.ID).Key), node.LedgerIndex)
-	require.NotNil(t, node.FinalFields)
-	require.NotNil(t, node.PreviousFields)
-	require.Len(t, node.PreviousFields, 2)
-	require.Contains(t, node.PreviousFields, "Balance")
-	require.Contains(t, node.PreviousFields, "Sequence")
+	require.NotNil(t, node.FinalFields())
+	require.NotNil(t, node.PreviousFields())
+	require.Len(t, node.PreviousFields(), 2)
+	require.Contains(t, node.PreviousFields(), "Balance")
+	require.Contains(t, node.PreviousFields(), "Sequence")
 }
 
 func newEscrowReserveEnv(t *testing.T, rules escrowReserveRules) *jtx.TestEnv {

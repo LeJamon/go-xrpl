@@ -237,17 +237,20 @@ func cloneReplayLeaf(t *testing.T, original replayTestLeaf, mutate func(*tx.Meta
 	}
 }
 
-func alteredLedgerIndex(index string) string {
-	if len(index) == 0 {
-		return "0"
+// alterLedgerIndex changes the key an affected node records.
+func alterLedgerIndex(t *testing.T, node *tx.AffectedNode) {
+	t.Helper()
+	pos := 4
+	if node.Binary[pos] == 0x25 {
+		pos += 5
 	}
-	result := []byte(index)
-	if result[0] == '0' {
-		result[0] = '1'
-	} else {
-		result[0] = '0'
+	if node.Binary[pos] == 0x55 {
+		pos += 33
 	}
-	return string(result)
+	require.Equal(t, byte(0x56), node.Binary[pos], "LedgerIndex header")
+	node.Binary = bytes.Clone(node.Binary)
+	node.Binary[pos+1] ^= 0x10
+	node.LedgerIndex = protocol.UpperHex(node.Binary[pos+1 : pos+33])
 }
 
 type replayLedgerRoots struct {
@@ -345,7 +348,7 @@ func TestReplayDelta_Apply_RejectsOrdinaryMetadataTampering(t *testing.T) {
 			name: "affected-nodes-only",
 			mutate: func(meta *tx.Metadata) {
 				if len(meta.AffectedNodes) > 0 {
-					meta.AffectedNodes[0].LedgerIndex = alteredLedgerIndex(meta.AffectedNodes[0].LedgerIndex)
+					alterLedgerIndex(t, &meta.AffectedNodes[0])
 				}
 			},
 			wantExpected: ter.TesSUCCESS.String(),
@@ -438,7 +441,7 @@ func TestReplayDelta_Apply_RejectsBatchTampering(t *testing.T) {
 			leaves: func(t *testing.T, fixture batchReplayFixture) []replayTestLeaf {
 				require.NotEmpty(t, fixture.inners[0].meta.AffectedNodes)
 				tampered := cloneReplayLeaf(t, fixture.inners[0], func(meta *tx.Metadata) {
-					meta.AffectedNodes[0].LedgerIndex = alteredLedgerIndex(meta.AffectedNodes[0].LedgerIndex)
+					alterLedgerIndex(t, &meta.AffectedNodes[0])
 				})
 				return []replayTestLeaf{fixture.outer, tampered, fixture.inners[1]}
 			},

@@ -167,11 +167,11 @@ func assertModifiedTransition(
 		if node.NodeType != "ModifiedNode" || node.LedgerEntryType != entryType || node.LedgerIndex != wantIndex {
 			continue
 		}
-		if got, ok := node.FinalFields[field].(uint32); !ok || got != wantFinal {
-			t.Errorf("%s FinalFields.%s = %#v, want %d", entryType, field, node.FinalFields[field], wantFinal)
+		if got, ok := node.FinalFields()[field].(uint32); !ok || got != wantFinal {
+			t.Errorf("%s FinalFields.%s = %#v, want %d", entryType, field, node.FinalFields()[field], wantFinal)
 		}
-		if got, ok := node.PreviousFields[field].(uint32); !ok || got != wantPrevious {
-			t.Errorf("%s PreviousFields.%s = %#v, want %d", entryType, field, node.PreviousFields[field], wantPrevious)
+		if got, ok := node.PreviousFields()[field].(uint32); !ok || got != wantPrevious {
+			t.Errorf("%s PreviousFields.%s = %#v, want %d", entryType, field, node.PreviousFields()[field], wantPrevious)
 		}
 		return
 	}
@@ -212,11 +212,11 @@ func assertDeletedTransition(
 		if node.NodeType != "DeletedNode" || node.LedgerEntryType != entryType || node.LedgerIndex != wantIndex {
 			continue
 		}
-		if got, ok := node.FinalFields[field].(uint32); !ok || got != wantFinal {
-			t.Errorf("%s FinalFields.%s = %#v, want %d", entryType, field, node.FinalFields[field], wantFinal)
+		if got, ok := node.FinalFields()[field].(uint32); !ok || got != wantFinal {
+			t.Errorf("%s FinalFields.%s = %#v, want %d", entryType, field, node.FinalFields()[field], wantFinal)
 		}
-		if got, ok := node.PreviousFields[field].(uint32); !ok || got != wantPrevious {
-			t.Errorf("%s PreviousFields.%s = %#v, want %d", entryType, field, node.PreviousFields[field], wantPrevious)
+		if got, ok := node.PreviousFields()[field].(uint32); !ok || got != wantPrevious {
+			t.Errorf("%s PreviousFields.%s = %#v, want %d", entryType, field, node.PreviousFields()[field], wantPrevious)
 		}
 		return
 	}

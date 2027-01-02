@@ -44,12 +44,14 @@ func (s SeqProxy) Less(other SeqProxy) bool {
 // Candidate represents a transaction that may be applied to the open ledger.
 // It holds all the information needed to attempt application and track retries.
 type candidate struct {
-	// Txn is only populated by same-package synthetic tests. Production
-	// admission stores the canonical blob and never retains the caller object.
-	Txn              tx.Transaction
-	blob             []byte
-	TxID             [32]byte
-	Account          [20]byte
+	// Production candidates retain only the canonical bytes. Synthetic
+	// transactions and their forks may also carry a parsed transaction.
+	Txn     tx.Transaction
+	blob    []byte
+	TxID    [32]byte
+	Account [20]byte
+	// Only canonicalSubmission can establish the blob's identity.
+	blobValidated    bool
 	FeeLevel         FeeLevel
 	SeqProxy         SeqProxy
 	LastValid        uint32
@@ -188,16 +190,19 @@ func (aq *accountQueue) Empty() bool {
 	return len(aq.Transactions) == 0
 }
 
-// PrevTx finds the transaction that precedes the given SeqProxy.
-// Returns nil if there is no preceding transaction.
+// PrevTx returns the last entry before seqProxy, or the first entry when none precedes it.
 func (aq *accountQueue) PrevTx(seqProxy SeqProxy) *candidate {
-	var prev *candidate
+	var first, prev *candidate
 	for sp, c := range aq.Transactions {
-		if sp.Less(seqProxy) {
-			if prev == nil || prev.SeqProxy.Less(sp) {
-				prev = c
-			}
+		if first == nil || sp.Less(first.SeqProxy) {
+			first = c
 		}
+		if sp.Less(seqProxy) && (prev == nil || prev.SeqProxy.Less(sp)) {
+			prev = c
+		}
+	}
+	if prev == nil {
+		return first
 	}
 	return prev
 }

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,10 +23,14 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
 	"github.com/LeJamon/go-xrpl/internal/consensus/negativeunlvote"
+	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
+	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
 )
 
@@ -54,13 +59,12 @@ type Adaptor struct {
 	// trust set and installing its matching tracker snapshot.
 	trustTransitioning atomic.Bool
 
-	// mu protects trustedValidators / trustedSet / trustedMasterKeys /
+	// mu protects the trusted* and listed* fields and
 	// operatingMode. Plain Mutex: these are mutated rarely and read
 	// a few times per round, so RWMutex isn't justified.
 	mu sync.Mutex
 
-	ledgerService      LedgerService
-	txLookup           openLedgerTxLookup
+	ledgerService      adaptorLedgers
 	sender             consensusNetwork
 	identity           *ValidatorIdentity
 	validatorManifests *manifest.Cache
@@ -72,6 +76,13 @@ type Adaptor struct {
 	// trustedValidators; empty when the UNL was supplied as raw NodeIDs
 	// (some tests). Required for NegativeUNL voting.
 	trustedMasterKeys [][33]byte
+	// listed* hold the last UNL set, revoked master keys included.
+	listedValidators  []consensus.NodeID
+	listedSet         map[consensus.NodeID]struct{}
+	listedMasterKeys  [][33]byte
+	publisherListings [][33]byte
+	// unlRevoked is atomic because SetOperatingMode reads it under mu.
+	unlRevoked atomic.Bool
 
 	operatingMode consensus.OperatingMode
 	onModeChange  func(consensus.OperatingMode)
@@ -153,16 +164,9 @@ type Adaptor struct {
 	// is distinct from it when multiple publishers are configured.
 	unlBlocked        func() bool
 	quorumUnavailable func() bool
-	// refreshUNL is the aggregator's Tick, driven once per round so the
-	// lock-down flag tracks a lapsing list faster than the 30s ticker
-	// (rippled refreshes via updateTrusted at every ledger close).
-	refreshUNL func()
+	refreshUNL        func() func()
 	// listedFn resolves validator-list membership (Aggregator.IsListed).
 	listedFn func(consensus.NodeID) bool
-
-	// refreshInFlight single-flights RefreshUNLState's background refresh so
-	// per-round dispatches can't pile up goroutines if a tick runs slow.
-	refreshInFlight atomic.Bool
 
 	// relayValidations is the operator's [relay_validations] stance.
 	// Immutable after New — read without a.mu.
@@ -205,10 +209,6 @@ type Adaptor struct {
 	announcedSets   map[consensus.TxSetID]struct{}
 
 	logger *slog.Logger
-}
-
-type openLedgerTxLookup interface {
-	OpenLedgerHasTx([32]byte) (bool, error)
 }
 
 func (a *Adaptor) withValidatorDuty(fn func() error) error {
@@ -313,14 +313,19 @@ func parseRelayProposalsPolicy(s string) RelayProposalsPolicy {
 	}
 }
 
-// LedgerService is the ledger service as consensus wiring uses it: the
-// Adaptor's own calls plus the views it hands the router, the catch-up
-// coordinator and the peer ledger provider.
-type LedgerService interface {
-	catchupLedgers
-	routerLedgers
-	providerLedgers
-	openLedgerTxLookup
+// adaptorLedgers is the ledger view retained by the consensus adaptor.
+type adaptorLedgers interface {
+	FeeTrack() *feetrack.LoadFeeTrack
+	GetCachedLedgerByHash(hash [32]byte) (*ledger.Ledger, bool)
+	HeldLedgerByHash(hash [32]byte) (*ledger.Ledger, bool)
+	GetClosedLedger() *ledger.Ledger
+	GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error)
+	GetLedgerBySequence(seq uint32) (*ledger.Ledger, error)
+	GetValidatedLedger() *ledger.Ledger
+	GetValidatedLedgerIndex() uint32
+	IsFastLoadProvisional() bool
+	NeedsInitialSync() bool
+	ReplayBlocked() bool
 
 	AdoptedLedgerBySequence(seq uint32) (*ledger.Ledger, error)
 	AdvertisableLedgerRange() (first, last uint32, ok bool)
@@ -328,29 +333,39 @@ type LedgerService interface {
 	IsStandalone() bool
 	TransactionRules() *amendment.Rules
 	MaxPersistedLedgerSeq(ctx context.Context) uint32
-	Table() *amendment.Table
 
-	AcceptConsensusResultWithPublicationGuard(ctx context.Context, parent *ledger.Ledger, txBlobs, disputedBlobs [][]byte, closeTime time.Time, closeTimeCorrect bool, guard func(*ledger.Ledger) (func(), error)) (uint32, error)
+	AcceptConsensusResultWithPublicationGuard(ctx context.Context, parent *ledger.Ledger, txBlobs, disputedBlobs [][]byte, closeTime time.Time, closeTimeCorrect bool, roundTime time.Duration, guard func(*ledger.Ledger) (func(), error)) (*ledger.Ledger, error)
 	PreparePreferredLedger(ctx context.Context, parent *ledger.Ledger) (*service.PreparedPreferredLedger, error)
 	SwitchToPreferredLedger(parent *ledger.Ledger) error
 	SetValidatedLedgerAt(seq uint32, expectedHash [32]byte, signTime time.Time)
 	AuthenticateReplayFault(seq uint32, hash [32]byte)
 	WithValidatorDuty(fn func() error) error
-	SetLastConsensusRoundTime(d time.Duration)
 	SetValidatedLedgerAgeClock(now func() time.Time)
 	SetOnValidatedLedger(handler func(seq uint32, hash, parentHash [32]byte))
-	SetServerStateFunc(fn func() string)
+	SetAmendmentCallbacks(isUNLBlocked func() bool, onBlocked func())
 
 	OpenLedgerTxs() [][]byte
+	OpenLedgerHasTx(hash [32]byte) (bool, error)
 	OpenLedgerGetTx(hash [32]byte) ([]byte, bool)
 	SubmitOpenLedgerTxDetailed(blob []byte, local bool) (openledger.SubmitOutcome, error)
 	SubmitOpenLedgerTxDetailedOwned(pending openledger.PendingTx, local bool) (openledger.SubmitOutcome, error)
-	LearnOpenLedgerTx(blob []byte) (openledger.SubmitOutcome, error)
+	LearnOpenLedgerTxOwned(pending openledger.PendingTx) (openledger.SubmitOutcome, error)
 	RetryHeldTransactions()
 }
 
+// LedgerService is the composition-time view used to wire the consensus
+// components. It is not retained by Adaptor after construction.
+type LedgerService interface {
+	adaptorLedgers
+	catchupLedgers
+	routerLedgers
+	providerLedgers
+	Table() *amendment.Table
+	SetServerStateFunc(fn func() string)
+}
+
 type Config struct {
-	LedgerService LedgerService
+	LedgerService adaptorLedgers
 	Sender        consensusNetwork
 	OnTxSetBuilt  func(consensus.TxSetID)
 	Identity      *ValidatorIdentity
@@ -382,13 +397,13 @@ type Config struct {
 	RelayProposals RelayProposalsPolicy
 
 	// Validator-list hooks, all nil when no publisher lists are configured.
-	// UNLBlocked reports the UNL lock-down (nil: never blocked).
+	// UNLBlocked reports the publisher-list lock-down (nil: never blocked).
 	UNLBlocked func() bool
 	// QuorumUnavailable reports that publisher availability makes a safe
 	// validation quorum unachievable (nil: never).
 	QuorumUnavailable func() bool
-	// RefreshUNL re-evaluates the list trust view (nil: no-op).
-	RefreshUNL func()
+	// RefreshUNL updates publisher trust and returns any deferred I/O.
+	RefreshUNL func() func()
 	// Listed resolves list membership (nil: nothing is listed).
 	Listed func(consensus.NodeID) bool
 }
@@ -411,7 +426,9 @@ func generateCookie() uint64 {
 // seedAmendmentStances builds the initial per-amendment vote map: supported
 // features default to their registered VoteBehavior (DefaultYes → VoteUp,
 // DefaultNo → abstain, Obsolete → VoteObsolete), then operator amendmentVote
-// names are layered on as VoteUp. Unknown/obsolete/unsupported names are dropped.
+// names are layered on as VoteUp. Unknown and obsolete names are dropped;
+// explicitly upvoted unsupported amendments remain tracked for flag-ledger
+// state changes but are filtered from validation announcements.
 func seedAmendmentStances(amendmentVote []string, logger *slog.Logger) map[[32]byte]amendmentvote.Stance {
 	stances := make(map[[32]byte]amendmentvote.Stance)
 	for _, f := range amendment.AllFeatures() {
@@ -432,10 +449,6 @@ func seedAmendmentStances(amendmentVote []string, logger *slog.Logger) map[[32]b
 			logger.Warn("obsolete amendment cannot be voted up; ignoring", "name", name)
 			continue
 		}
-		if f.Supported != amendment.SupportedYes {
-			logger.Warn("unsupported amendment cannot be voted up; ignoring", "name", name)
-			continue
-		}
 		stances[f.ID] = amendmentvote.VoteUp
 	}
 	return stances
@@ -447,10 +460,11 @@ func New(cfg Config) *Adaptor {
 		sender = &noopSender{}
 	}
 
-	trustedSet := make(map[consensus.NodeID]struct{}, len(cfg.Validators))
-	for _, v := range cfg.Validators {
-		trustedSet[v] = struct{}{}
+	var listedMasterKeys [][33]byte
+	if len(cfg.ValidatorMasterKeys) == len(cfg.Validators) {
+		listedMasterKeys = slices.Clone(cfg.ValidatorMasterKeys)
 	}
+	trustedValidators, trustedMasterKeys := withoutRevoked(cfg.ValidatorManifests, cfg.Validators, listedMasterKeys)
 
 	cookie := generateCookie()
 
@@ -461,7 +475,7 @@ func New(cfg Config) *Adaptor {
 	// recordVotes accepts validations from round one. Re-call
 	// trustChanged whenever the trusted set mutates at runtime.
 	trustedVotes := newTrustedVotes()
-	trustedVotes.trustChanged(cfg.Validators)
+	trustedVotes.trustChanged(trustedValidators)
 
 	feeVote := cfg.FeeVote
 	defaults := defaultFeeVote()
@@ -491,28 +505,20 @@ func New(cfg Config) *Adaptor {
 	// master keys (needed for the local-participation check and the emitted
 	// UNLModify tx). nil otherwise — GenerateNegativeUNLPseudoTx returns no votes.
 	var negUNLVoter *negativeunlvote.Voter
-	var trustedMasterKeys [][33]byte
-	if len(cfg.ValidatorMasterKeys) == len(cfg.Validators) && len(cfg.ValidatorMasterKeys) > 0 {
-		trustedMasterKeys = make([][33]byte, len(cfg.ValidatorMasterKeys))
-		copy(trustedMasterKeys, cfg.ValidatorMasterKeys)
-	}
-	if cfg.Identity != nil && len(trustedMasterKeys) > 0 {
+	if cfg.Identity != nil && len(listedMasterKeys) > 0 {
 		negUNLVoter = negativeunlvote.NewVoter(cfg.Identity.NodeID)
 	}
-	var txLookup openLedgerTxLookup
-	if cfg.LedgerService != nil {
-		txLookup = cfg.LedgerService
-	}
-
 	a := &Adaptor{
 		ledgerService:      cfg.LedgerService,
-		txLookup:           txLookup,
 		sender:             sender,
 		identity:           cfg.Identity,
 		validatorManifests: cfg.ValidatorManifests,
-		trustedValidators:  cfg.Validators,
-		trustedSet:         trustedSet,
+		trustedValidators:  trustedValidators,
+		trustedSet:         nodeSet(trustedValidators),
 		trustedMasterKeys:  trustedMasterKeys,
+		listedValidators:   slices.Clone(cfg.Validators),
+		listedSet:          nodeSet(cfg.Validators),
+		listedMasterKeys:   listedMasterKeys,
 		operatingMode:      consensus.OpModeDisconnected,
 		stateAcct:          newStateAccounting(consensus.OpModeDisconnected, time.Now),
 		negUNLVoter:        negUNLVoter,
@@ -536,9 +542,13 @@ func New(cfg Config) *Adaptor {
 		logger:             logger,
 		acceptWorker:       newLedgerAcceptWorker(),
 	}
+	a.unlRevoked.Store(len(listedMasterKeys) > 0 && len(trustedMasterKeys) == 0)
 	if cfg.LedgerService != nil {
 		cfg.LedgerService.SetValidatedLedgerAgeClock(a.Now)
 		cfg.LedgerService.SetOnValidatedLedger(a.onValidatedLedger)
+		cfg.LedgerService.SetAmendmentCallbacks(a.IsUNLBlocked, func() {
+			a.SetOperatingMode(consensus.OpModeConnected)
+		})
 	}
 	return a
 }
@@ -575,12 +585,15 @@ func (a *Adaptor) StopLedgerAccept() error {
 
 func (a *Adaptor) onValidatedLedger(seq uint32, hash, parentHash [32]byte) {
 	a.mu.Lock()
+	_, samplesOnAcceptance := a.validationHistorian.(*rcl.ValidationTracker)
 	onValidationConfigChanged := a.onValidationConfigChanged
 	a.mu.Unlock()
 	if onValidationConfigChanged != nil {
 		onValidationConfigChanged()
 	}
-	a.refreshRemoteFee(seq, consensus.LedgerID(hash), consensus.LedgerID(parentHash))
+	if !samplesOnAcceptance {
+		a.refreshRemoteFee(seq, consensus.LedgerID(hash), consensus.LedgerID(parentHash))
+	}
 	a.logger.Info("Ledger fully validated",
 		"seq", seq,
 		"hash", fmt.Sprintf("%x", hash[:8]),
@@ -592,6 +605,9 @@ func (a *Adaptor) onValidatedLedger(seq uint32, hash, parentHash [32]byte) {
 // building its ValidationTracker. Until set, GenerateNegativeUNLPseudoTx emits
 // no votes.
 func (a *Adaptor) SetValidationHistorian(h consensus.ValidationHistorian) {
+	if tracker, ok := h.(*rcl.ValidationTracker); ok {
+		tracker.SetFeeSampleCallback(a.setRemoteFee)
+	}
 	a.mu.Lock()
 	a.validationHistorian = h
 	a.mu.Unlock()
@@ -605,6 +621,28 @@ const (
 	validationRecheckBelowQuorum
 	validationRecheckUnavailable
 )
+
+// Completed ledgers trigger a vote read before the quorum check. Historical
+// rechecks alone must not extend the lifetime of those votes.
+func (a *Adaptor) readCompletedVotes(candidate consensus.Ledger, now time.Time) {
+	a.mu.Lock()
+	historian := a.validationHistorian
+	a.mu.Unlock()
+	if historian == nil || candidate == nil {
+		return
+	}
+	if tracker, ok := historian.(*rcl.ValidationTracker); ok {
+		tracker.ReadLedgerVotes(candidate, now)
+		return
+	}
+	validated := a.GetValidatedLedger()
+	if validated != nil && candidate.Seq() <= validated.Seq() {
+		return
+	}
+	if rcl.CanBeCurrent(candidate, validated, now) {
+		historian.GetTrustedFullValidations(candidate.ID(), candidate.Seq())
+	}
+}
 
 func (a *Adaptor) recheckFullyValidated(seq uint32, hash [32]byte) (time.Time, validationRecheckResult) {
 	a.mu.Lock()
@@ -642,6 +680,16 @@ func (a *Adaptor) UpdatePeerLCL(peerID uint64, ledger consensus.LedgerID) {
 		return
 	}
 	a.peerLCLs[peerID] = ledger
+}
+
+func (a *Adaptor) forgetPeerLCL(ledger consensus.LedgerID) {
+	a.peerLCLsMu.Lock()
+	defer a.peerLCLsMu.Unlock()
+	for peerID, reported := range a.peerLCLs {
+		if reported == ledger {
+			delete(a.peerLCLs, peerID)
+		}
+	}
 }
 
 // PeerReportedLedgers returns a snapshot of all known peer LCL hashes.
@@ -698,8 +746,16 @@ func (a *Adaptor) BroadcastValidation(validation *consensus.Validation) error {
 			if release != nil {
 				release()
 			}
+			if a.events.validationIssued != nil {
+				a.events.validationIssued(validation)
+			}
 		}
-		return a.sender.BroadcastValidation(validation)
+		err := a.sender.BroadcastValidation(validation)
+		var fanoutErr *peermanagement.FanoutError
+		if errors.As(err, &fanoutErr) {
+			return nil // the overlay already logged the slow peers
+		}
+		return err
 	})
 }
 
@@ -733,12 +789,20 @@ type ledgerEvents struct {
 	ledgerSwitched       func(seq uint32, hash, parentHash [32]byte, historyFloor uint32)
 	ledgerFullyValidated func(seq uint32, hash [32]byte)
 	ledgerBuilt          func(seq uint32, hash [32]byte)
+	validationIssued     func(*consensus.Validation)
+	disputedTransaction  func(hash [32]byte, blob []byte)
 }
 
 // setLedgerEvents is called by newRouter, which needs the adaptor built first;
 // it runs once before Start and is not concurrency-safe.
 func (a *Adaptor) setLedgerEvents(events ledgerEvents) {
 	a.events = events
+}
+
+func (a *Adaptor) ShareDisputedTransaction(hash [32]byte, blob []byte) {
+	if a.events.disputedTransaction != nil {
+		a.events.disputedTransaction(hash, blob)
+	}
 }
 
 func (a *Adaptor) RequestTxSet(id consensus.TxSetID) error {
@@ -798,6 +862,9 @@ func (a *Adaptor) NetworkValidatedLedgerSeq() uint32 {
 }
 
 func (a *Adaptor) GetLedger(id consensus.LedgerID) (consensus.Ledger, error) {
+	if a.ledgerService == nil {
+		return nil, errLedgerNotFound
+	}
 	// Engine calls this while holding its consensus mutex (including the
 	// preferred-child and wrong-ledger checks). Missing ledgers must go through
 	// asynchronous acquisition/ancestry lookup, never block here on SQLite.
@@ -806,6 +873,21 @@ func (a *Adaptor) GetLedger(id consensus.LedgerID) (consensus.Ledger, error) {
 		return nil, errLedgerNotFound
 	}
 	return WrapLedger(l), nil
+}
+
+// GetLedgerForAcceptance includes vote candidates stored by hash before
+// adoption. A concurrent history update must not hide a quorum ledger.
+func (a *Adaptor) GetLedgerForAcceptance(id consensus.LedgerID) consensus.Ledger {
+	if a.ledgerService == nil {
+		return nil
+	}
+	if l, ok := a.ledgerService.HeldLedgerByHash(id); ok {
+		h := l.Header()
+		if h.Hash == id {
+			return voteLedger{h}
+		}
+	}
+	return nil
 }
 
 // GetLedgerBySeq returns the locally-held CLOSED ledger at seq from adopted
@@ -827,6 +909,14 @@ func (a *Adaptor) GetLastClosedLedger() (consensus.Ledger, error) {
 	return WrapLedger(l), nil
 }
 
+// GetValidatedLedger returns the installed tip independently of the history cache.
+func (a *Adaptor) GetValidatedLedger() consensus.Ledger {
+	if tip := a.validatedLedger(); tip != nil {
+		return voteLedger{tip.Header()}
+	}
+	return nil
+}
+
 // GetValidatedLedgerHash returns the hash of the most recent fully-validated
 // ledger (for sfValidatedHash), or the zero LedgerID when none has crossed
 // trusted-validation quorum.
@@ -838,11 +928,20 @@ func (a *Adaptor) GetValidatedLedgerHash() consensus.LedgerID {
 	return consensus.LedgerID(vl.Hash())
 }
 
+// GetValidatedLedgerIndex returns the installed validated sequence, or zero
+// when no ledger has reached validation quorum.
+func (a *Adaptor) GetValidatedLedgerIndex() uint32 {
+	if a.ledgerService == nil {
+		return 0
+	}
+	return a.ledgerService.GetValidatedLedgerIndex()
+}
+
 func (a *Adaptor) GetMaxDisallowedLedgerSeq() uint32 {
 	return a.maxDisallowedSeq
 }
 
-func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSet consensus.TxSet, closeTime time.Time, closeTimeCorrect bool, disputedTxs [][]byte) (consensus.Ledger, error) {
+func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSet consensus.TxSet, closeTime time.Time, closeTimeCorrect bool, disputedTxs [][]byte, roundTime time.Duration) (consensus.Ledger, error) {
 	var parentLedger *ledger.Ledger
 	if w, ok := parent.(*LedgerWrapper); ok {
 		parentLedger = w.Unwrap()
@@ -850,13 +949,14 @@ func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSe
 	a.mu.Lock()
 	historian := a.validationHistorian
 	a.mu.Unlock()
-	seq, err := a.ledgerService.AcceptConsensusResultWithPublicationGuard(
+	built, err := a.ledgerService.AcceptConsensusResultWithPublicationGuard(
 		ctx,
 		parentLedger,
 		txSet.Txs(),
 		disputedTxs,
 		closeTime,
 		closeTimeCorrect,
+		roundTime,
 		func(candidate *ledger.Ledger) (func(), error) {
 			return consensusPublicationGuard(historian, candidate)
 		},
@@ -865,14 +965,11 @@ func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSe
 		return nil, err
 	}
 
-	l, err := a.ledgerService.GetLedgerBySequence(seq)
-	if err != nil {
-		return nil, err
+	seq, hash := built.Sequence(), built.Hash()
+	if signTime, result := a.recheckFullyValidated(seq, hash); result == validationRecheckAccepted {
+		a.ledgerService.SetValidatedLedgerAt(seq, hash, signTime)
 	}
-	if signTime, result := a.recheckFullyValidated(seq, l.Hash()); result == validationRecheckAccepted {
-		a.ledgerService.SetValidatedLedgerAt(seq, l.Hash(), signTime)
-	}
-	return WrapLedger(l), nil
+	return WrapLedger(built), nil
 }
 
 func (a *Adaptor) ValidateLedger(ledger consensus.Ledger) error {
@@ -1054,10 +1151,10 @@ func (a *Adaptor) BuildTxSet(txs [][]byte) (consensus.TxSet, error) {
 // HasTx reports whether the persistent open view contains this tx.
 // Used by the peer protocol for HaveSet / txSet-acquire negotiation.
 func (a *Adaptor) HasTx(id consensus.TxID) (bool, error) {
-	if a.txLookup == nil {
+	if a.ledgerService == nil {
 		return false, nil
 	}
-	return a.txLookup.OpenLedgerHasTx([32]byte(id))
+	return a.ledgerService.OpenLedgerHasTx([32]byte(id))
 }
 
 // GetTx returns the raw tx blob if it is in the persistent open view.
@@ -1103,10 +1200,6 @@ func (a *Adaptor) validatePeerSignature(ptx openledger.PendingTx, rules *amendme
 	return txengine.PrewarmSignatureWithRules(ptx.Parsed, rules)
 }
 
-func (a *Adaptor) SubmitPendingTx(blob []byte, local bool) (openledger.SubmitOutcome, error) {
-	return a.submitPendingTx(blob, local, false)
-}
-
 // SubmitPendingTxOwned transfers ownership of pending, including Blob and Parsed,
 // to the service. The service reparses the canonical blob only
 // when the parsed value no longer matches it or when a publication retry is
@@ -1131,22 +1224,15 @@ func (a *Adaptor) SubmitPendingTxOwned(pending openledger.PendingTx, local bool)
 	return res, err
 }
 
-func (a *Adaptor) submitPendingTx(blob []byte, local, learned bool) (openledger.SubmitOutcome, error) {
+func (a *Adaptor) SubmitPendingTx(blob []byte, local bool) (openledger.SubmitOutcome, error) {
 	if a.ledgerService == nil {
 		return openledger.SubmitOutcome{Class: openledger.ResultFailure}, errors.New("ledger service unavailable")
 	}
-	var res openledger.SubmitOutcome
-	var err error
 	origin := "peer"
-	if learned {
-		origin = "txset"
-		res, err = a.ledgerService.LearnOpenLedgerTx(blob)
-	} else {
-		if local {
-			origin = "local"
-		}
-		res, err = a.ledgerService.SubmitOpenLedgerTxDetailed(blob, local)
+	if local {
+		origin = "local"
 	}
+	res, err := a.ledgerService.SubmitOpenLedgerTxDetailed(blob, local)
 	if err != nil {
 		a.logger.Warn("openLedger submit failed",
 			"origin", origin,
@@ -1177,7 +1263,7 @@ func (a *Adaptor) CloseTimeResolution() time.Duration {
 	l := a.ledgerService.GetClosedLedger()
 	if l != nil {
 		hdr := l.Header()
-		res := consensus.GetNextLedgerTimeResolution(
+		res := ledgertime.NextResolution(
 			uint32(hdr.CloseTimeResolution),
 			hdr.GetCloseAgree(),
 			hdr.LedgerIndex+1,
@@ -1186,7 +1272,7 @@ func (a *Adaptor) CloseTimeResolution() time.Duration {
 			return time.Duration(res) * time.Second
 		}
 	}
-	return 30 * time.Second // protocol default
+	return time.Duration(ledgertime.DefaultResolution) * time.Second
 }
 
 // PrevCloseTimeResolution returns the closed ledger's raw stored resolution,
@@ -1198,7 +1284,7 @@ func (a *Adaptor) PrevCloseTimeResolution() time.Duration {
 			return time.Duration(res) * time.Second
 		}
 	}
-	return 30 * time.Second // protocol default
+	return time.Duration(ledgertime.DefaultResolution) * time.Second
 }
 
 // AdjustCloseTime selects the weighted lower median of raw close times and

@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // VaultWithdraw withdraws assets from a vault.
@@ -110,16 +111,6 @@ func (v *VaultWithdraw) RequiredAmendments() [][32]byte {
 	return [][32]byte{amendment.FeatureSingleAssetVault}
 }
 
-func (v *VaultWithdraw) vaultIDBytes() ([32]byte, bool) {
-	var id [32]byte
-	b, err := hex.DecodeString(v.VaultID)
-	if err != nil || len(b) != 32 {
-		return id, false
-	}
-	copy(id[:], b)
-	return id, true
-}
-
 // amountIsShares reports whether the withdrawal Amount denominates the vault's
 // share MPT rather than its underlying asset.
 func (v *VaultWithdraw) amountIsShares(vd *vaultData) bool {
@@ -151,8 +142,8 @@ func (v *VaultWithdraw) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineCon
 	if err != nil {
 		return ter.TemBAD_SRC_ACCOUNT
 	}
-	vaultID, ok := v.vaultIDBytes()
-	if !ok {
+	vaultID, err := protocol.Hash256FromHex(v.VaultID)
+	if err != nil {
 		return ter.TemMALFORMED
 	}
 	vd, verr := readVault(view, keylet.VaultByID(vaultID))
@@ -449,8 +440,8 @@ func addWithdrawDestinationHolding(ctx *tx.ApplyContext, asset tx.Asset) ter.Res
 // Apply redeems the caller's shares for the underlying asset and delivers it to
 // the destination. Reference: rippled VaultWithdraw::doApply.
 func (v *VaultWithdraw) Apply(ctx *tx.ApplyContext) ter.Result {
-	vaultID, ok := v.vaultIDBytes()
-	if !ok {
+	vaultID, err := protocol.Hash256FromHex(v.VaultID)
+	if err != nil {
 		return ter.TefINTERNAL
 	}
 	vaultKey := keylet.VaultByID(vaultID)

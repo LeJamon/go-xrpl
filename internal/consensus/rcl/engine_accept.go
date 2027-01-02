@@ -9,6 +9,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
@@ -21,6 +22,7 @@ type ledgerAcceptWork struct {
 	closeTimeCorrect bool
 	resolution       time.Duration
 	disputedNoTxs    [][]byte
+	proposers        int
 	roundTime        time.Duration
 	roundDuration    time.Duration
 }
@@ -51,34 +53,19 @@ func (e *Engine) acceptLedger(result consensus.Result) {
 	// across nodes — #401).
 	priorClose := e.prevLedger.CloseTime()
 	resolution := e.currentCloseTimeResolution()
-	var rawCloseTime, closeTime time.Time
+	closeTime := protocol.FromRippleTime(protocol.ToRippleTime(priorClose) + 1)
+	rawCloseTime := closeTime
 	closeTimeCorrect := false
-	var ctBranch string
+	ctBranch := "fallback"
 	if e.closeTime.haveConsensus {
-		// updateCloseTimePosition records the winner selected from the
-		// current trusted positions. Use that snapshot through acceptance;
-		// re-tallying CloseTimes.Peers here would resurrect stale or revised
-		// initial votes (and is particularly harmful for observers).
-		if e.closeTime.consensusCloseTimeSet {
-			rawCloseTime = e.closeTime.consensusCloseTime
-		} else {
-			// Keep direct/manual acceptance callers compatible with the
-			// historical helper path. Normal close-time-gated rounds always
-			// set the snapshot before haveConsensus becomes true.
-			rawCloseTime = e.determineCloseTime()
-		}
-		if rawCloseTime.IsZero() {
-			closeTime = priorClose.Add(time.Second)
+		rawCloseTime = e.determineCloseTime()
+		if protocol.ToRippleTime(rawCloseTime) == 0 {
 			ctBranch = "consensus-disagree"
 		} else {
-			closeTime = consensus.EffCloseTime(rawCloseTime, resolution, priorClose)
+			closeTime = ledgertime.EffectiveCloseTime(rawCloseTime, resolution, priorClose)
 			closeTimeCorrect = true
 			ctBranch = "consensus"
 		}
-	} else {
-		closeTime = priorClose.Add(time.Second)
-		rawCloseTime = closeTime
-		ctBranch = "fallback"
 	}
 
 	var ourPosCT int64
@@ -126,11 +113,6 @@ func (e *Engine) acceptLedger(result consensus.Result) {
 		}
 	}
 
-	// prevRoundTime must exclude LCL build time (rippled ConsensusParms.h:
-	// "Does not include the time to build the LCL"); capture both durations
-	// before the off-lock apply so the converge-percent divisor and abandon
-	// clamp track convergence, not the apply.
-	roundTime := e.now().Sub(e.roundStartTime)
 	roundDuration := e.now().Sub(e.state.StartTime)
 	// disputedNoTxs returns detached blobs; work keeps that snapshot while
 	// the ledger is built after e.mu is released.
@@ -155,11 +137,13 @@ func (e *Engine) acceptLedger(result consensus.Result) {
 		closeTimeCorrect: closeTimeCorrect,
 		resolution:       resolution,
 		disputedNoTxs:    disputedNoTxs,
-		roundTime:        roundTime,
+		proposers:        e.state.Proposers,
+		roundTime:        e.currentRoundTime,
 		roundDuration:    roundDuration,
 	}
 	e.buildInProgress = true
 	e.buildingLedgerSeq.Store(work.prevLedger.Seq() + 1)
+	e.voteBuildingSeq = work.prevLedger.Seq() + 1
 	e.setPhase(consensus.PhaseAccepted)
 	if e.acceptDeferrer != nil {
 		complete := sync.OnceFunc(func() {
@@ -196,6 +180,7 @@ func (e *Engine) buildAcceptedLedger(work ledgerAcceptWork) (consensus.Ledger, e
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	e.lastCloseAtomic.Store(&lastCloseInfo{Proposers: work.proposers, RoundTime: work.roundTime})
 	newLedger, err := e.adaptor.BuildLedger(
 		ctx,
 		work.prevLedger,
@@ -203,6 +188,7 @@ func (e *Engine) buildAcceptedLedger(work ledgerAcceptWork) (consensus.Ledger, e
 		work.closeTime,
 		work.closeTimeCorrect,
 		work.disputedNoTxs,
+		work.roundTime,
 	)
 	if err != nil {
 		return nil, err
@@ -224,6 +210,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	if err != nil {
 		e.buildInProgress = false
 		e.buildingLedgerSeq.Store(0)
+		e.voteBuildingSeq = 0
 		// Build/validate/store failed off-lock; unwind to Establish so the next
 		// heartbeat retries (matches the pre-offload early-return).
 		e.setPhase(consensus.PhaseEstablish)
@@ -275,6 +262,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 		)
 		e.buildInProgress = false
 		e.buildingLedgerSeq.Store(0)
+		e.voteBuildingSeq = 0
 		e.handleWrongLedger(networkID, nil)
 		return
 	}
@@ -347,11 +335,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	consensusFail := result == consensus.ResultMovedOn || result == consensus.ResultFail
 	newLedgerID := newLedger.ID()
 	hashShort := fmt.Sprintf("%x", newLedgerID[:8])
-	// blocked kills emission entirely: an amendment-blocked node builds
-	// un-amended ledgers, and even a partial from it would misdirect peers.
-	blocked := e.adaptor.IsAmendmentBlocked()
-	// The round-scoped eligibility snapshot is independent of sync state, so
-	// observing validators can emit partial validations.
+	// An activation in this ledger affects eligibility starting next round.
 	isValidator := e.validating.Load()
 	canValidate := e.peekCanValidateSeqLocked(newLedger.Seq())
 	// isCompatible suppresses emission when the build is on a side chain (not
@@ -372,7 +356,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	if isValidator && !compatible {
 		e.validating.Store(false)
 	}
-	willEmit := isValidator && !blocked && !consensusFail && canValidate && compatible
+	willEmit := isValidator && !consensusFail && canValidate && compatible
 
 	slog.Info("validation gate",
 		"t", "consensus",
@@ -381,7 +365,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 		"hash", hashShort,
 		"result", result.String(),
 		"is_validator", isValidator,
-		"amendment_blocked", blocked,
+		"amendment_blocked", e.adaptor.IsAmendmentBlocked(),
 		"consensus_fail", consensusFail,
 		"wrong_lcl", e.mode == consensus.ModeWrongLedger,
 		"compatible", compatible,
@@ -389,7 +373,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 		"our_last_validated_seq", e.ourLastValidatedSeq,
 		"max_disallowed_seq", e.adaptor.GetMaxDisallowedLedgerSeq(),
 		"mode", e.mode.String(),
-		"decision", emitDecision(willEmit, isValidator, blocked, consensusFail, canValidate, compatible),
+		"decision", emitDecision(willEmit, isValidator, consensusFail, canValidate, compatible),
 	)
 
 	if willEmit {
@@ -399,7 +383,14 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	validations := e.proposalTracker.validationsFor(newLedger.ID())
 
 	e.buildingLedgerSeq.Store(0)
+	e.voteBuildingSeq = 0
+	e.readBuiltVotesLocked(newLedger)
 	e.notifyConsensusReachedUnlocked(newLedger, validations, roundTime)
+	// A validation recorded during the unlocked handoff can complete quorum
+	// without advancing its signer's current position.
+	if e.validationTracker != nil && !e.adaptor.IsStandalone() {
+		e.validationTracker.ReadLedgerVotes(newLedger, e.adaptor.Now())
+	}
 	e.buildInProgress = false
 
 	e.eventBus.Publish(&consensus.LedgerAcceptedEvent{
@@ -418,7 +409,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	}
 
 	// Refresh the tracker's trusted set, quorum, and negative UNL each accept,
-	// and advance the minSeq floor so far-stale validations are rejected at Add().
+	// and advance the archive floor without shortening the voting window.
 	if e.validationTracker != nil {
 		quorum := e.refreshValidationConfigDeferredLocked()
 		if newLedger.Seq() > 128 {
@@ -439,8 +430,6 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 
 	// Track trusted proposer count for peer pressure in next round
 	e.prevProposers = trustedProposers
-	// Publish to the lock-free mirror for GetLastCloseInfo.
-	e.storeLastCloseLocked()
 
 	// Update state for next round
 	e.prevLedger = newLedger
@@ -449,9 +438,9 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	e.consensusCount++
 	// Phase is already PhaseAccepted (set before the off-lock apply).
 
-	// Auto-advance only in Full mode; otherwise the router re-adopts until
-	// caught up and checkAndStartRound takes over.
-	if e.adaptor.GetOperatingMode() == consensus.OpModeFull {
+	// Activation demotes the operating mode during the build. Enter the
+	// successor now so it cannot inherit the activating round's eligibility.
+	if e.adaptor.GetOperatingMode() == consensus.OpModeFull || e.adaptor.IsAmendmentBlocked() {
 		// Preferred-LCL jump: retarget prev to a different preferred LCL we
 		// hold locally to skip a handleWrongLedger detour; acquire via
 		// handleWrongLedger when not cached.
@@ -498,6 +487,29 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	}
 }
 
+func (e *Engine) readBuiltVotesLocked(built consensus.Ledger) {
+	if e.validationTracker == nil || e.adaptor.IsStandalone() {
+		return
+	}
+	if e.validationTracker.ReadLedgerVotes(built, e.adaptor.Now()) {
+		return
+	}
+	id, seq := e.validationTracker.alternativeLedger()
+	e.readValidationVotesLocked(id, seq)
+}
+
+func (e *Engine) validatedVoteTipLocked() consensus.Ledger {
+	if source, ok := e.adaptor.(interface{ GetValidatedLedger() consensus.Ledger }); ok {
+		return source.GetValidatedLedger()
+	}
+	if hash := e.adaptor.GetValidatedLedgerHash(); hash != (consensus.LedgerID{}) {
+		if tip, err := e.adaptor.GetLedger(hash); err == nil {
+			return tip
+		}
+	}
+	return nil
+}
+
 // notifyConsensusReachedUnlocked preserves the accepted-ledger callback's
 // ordering while allowing it to call public Engine methods that acquire e.mu.
 // The accepted round remains frozen under buildInProgress until it returns.
@@ -511,8 +523,17 @@ func (e *Engine) notifyConsensusReachedUnlocked(
 	e.adaptor.OnConsensusReached(ledger, validations, roundTime)
 }
 
+// The wire epoch and a local vote for disagreement share one bin.
+func closeTimeVote(t time.Time, resolution time.Duration) time.Time {
+	rounded := ledgertime.RoundCloseTime(t, resolution)
+	if protocol.ToRippleTime(rounded) == 0 {
+		return time.Time{}
+	}
+	return rounded
+}
+
 // updateCloseTimePosition tallies close-time votes, applies avalanche
-// thresholds, and bumps our proposal's close time to consensus.
+// thresholds, and records the selected time for this step.
 func (e *Engine) updateCloseTimePosition() {
 	e.purgePendingTrustLocked()
 	trusted := e.trustedPredicate()
@@ -523,38 +544,39 @@ func (e *Engine) updateCloseTimePosition() {
 	participants := 0
 	for nodeID, proposal := range e.proposalTracker.all() {
 		if trusted(nodeID) {
-			rounded := consensus.RoundCloseTime(proposal.CloseTime, resolution)
+			rounded := closeTimeVote(proposal.CloseTime, resolution)
 			closeTimeVotes[rounded]++
 			participants++
 		}
 	}
 
+	// Vote from the position at the start of the tick, before any renewal.
+	raw := e.state.CloseTimes.Self
+	if e.state.OurPosition != nil {
+		raw = e.state.OurPosition.CloseTime
+	} else if e.closeTime.consensusCloseTimeSet {
+		raw = e.closeTime.consensusCloseTime
+	}
+	ourRounded := closeTimeVote(raw, resolution)
+	e.closeTime.consensusCloseTimeSet = true
 	if participants == 0 {
-		e.closeTime.haveConsensus = true // trivially
-		if e.state.OurPosition != nil {
-			e.closeTime.consensusCloseTime = consensus.RoundCloseTime(e.state.OurPosition.CloseTime, resolution)
-		} else {
-			e.closeTime.consensusCloseTime = consensus.RoundCloseTime(e.state.CloseTimes.Self, resolution)
-		}
-		e.closeTime.consensusCloseTimeSet = true
+		e.closeTime.haveConsensus = true
+		e.closeTime.consensusCloseTime = ourRounded
 		return
 	}
 
-	// Add our own vote if proposing
 	if e.mode == consensus.ModeProposing && e.state.OurPosition != nil {
-		ourRounded := consensus.RoundCloseTime(e.state.OurPosition.CloseTime, resolution)
 		closeTimeVotes[ourRounded]++
 		participants++
 	}
 
-	neededWeight := e.closeTime.neededWeight(e.convergePercent(), e.parms)
+	neededWeight := e.closeTime.neededWeight(e.lastConvergePercent, e.parms)
 	threshVote := participantsNeeded(participants, neededWeight)
 	threshConsensus := participantsNeeded(participants, 75) // avCT_CONSENSUS_PCT
 
-	consensusCloseTime, winningVotes, haveWinner := mostVotedAscending(closeTimeVotes, threshVote)
+	consensusCloseTime, winningVotes := mostVotedCloseTime(closeTimeVotes, threshVote)
 	e.closeTime.consensusCloseTime = consensusCloseTime
-	e.closeTime.consensusCloseTimeSet = haveWinner
-	e.closeTime.haveConsensus = haveWinner && winningVotes >= threshConsensus
+	e.closeTime.haveConsensus = winningVotes >= threshConsensus
 
 	votesSummary := summarizeCloseTimeVotes(closeTimeVotes)
 	var consensusCT int64
@@ -572,7 +594,7 @@ func (e *Engine) updateCloseTimePosition() {
 		"event", "ct-avalanche",
 		"seq", e.state.Round.Seq,
 		"mode", e.mode.String(),
-		"converge_pct", e.convergePercent(),
+		"converge_pct", e.lastConvergePercent,
 		"avalanche_state", e.closeTime.stateName(),
 		"needed_weight", neededWeight,
 		"thresh_vote", threshVote,
@@ -584,68 +606,56 @@ func (e *Engine) updateCloseTimePosition() {
 		"our_pos_seq", ourPosSeq,
 		"votes", votesSummary,
 	)
+}
 
-	// Update our proposal if close time changed
-	if e.mode == consensus.ModeProposing && e.state.OurPosition != nil {
-		ourRounded := consensus.RoundCloseTime(e.state.OurPosition.CloseTime, resolution)
-		if consensusCloseTime != ourRounded {
-			oldCT := e.state.OurPosition.CloseTime.Unix() - protocol.RippleEpochUnix
-			e.state.OurPosition.CloseTime = consensusCloseTime
-			e.state.OurPosition.Position++
-			e.state.OurPosition.Timestamp = e.adaptor.Now()
-			if err := e.adaptor.SignProposal(e.state.OurPosition); err == nil {
-				e.enqueueProposalBroadcastLocked(e.state.OurPosition)
-			}
-			slog.Info("our close-time bumped",
-				"t", "consensus",
-				"event", "ct-bump",
-				"seq", e.state.Round.Seq,
-				"old_ct_xrpl", oldCT,
-				"new_ct_xrpl", consensusCT,
-				"new_pos_seq", e.state.OurPosition.Position,
-			)
+func (e *Engine) needsProposalLocked(now time.Time) bool {
+	resolution := e.currentCloseTimeResolution()
+	consensusCloseTime := e.closeTime.consensusCloseTime
+	if e.state.OurPosition != nil {
+		if consensusCloseTime != closeTimeVote(e.state.OurPosition.CloseTime, resolution) {
+			return true
 		}
+		if e.ourTxSet != nil && e.ourTxSet.ID() != e.state.OurPosition.TxSet {
+			return true
+		}
+		return proposalIsStale(e.state.OurPosition.Timestamp, now, e.timing.ProposeInterval)
 	}
+	return false
 }
 
 // convergePercent returns establish-phase progress as a percentage of the
 // previous round time (min 5s).
-func (e *Engine) convergePercent() int {
-	elapsed := e.now().Sub(e.roundStartTime)
+func (e *Engine) convergePercent(elapsed time.Duration) int {
 	prevRound := max(e.prevRoundTime, avMinConsensusTime)
-	return int(elapsed * 100 / prevRound)
+	return int(elapsed.Milliseconds() * 100 / prevRound.Milliseconds())
 }
 
 func (e *Engine) determineCloseTime() time.Time {
+	// An unchanged position retains its raw time, even if its vote rounds
+	// to zero. Only a zero position means disagreement at acceptance.
+	if e.state.OurPosition != nil {
+		return e.state.OurPosition.CloseTime
+	}
 	if e.closeTime != nil && e.closeTime.consensusCloseTimeSet {
 		return e.closeTime.consensusCloseTime
 	}
 
-	// Our position is already rounded by updateCloseTimePosition.
-	if e.state.OurPosition != nil {
-		return e.state.OurPosition.CloseTime
-	}
-
 	resolution := e.currentCloseTimeResolution()
 
-	// Observers: CloseTimes.Peers holds raw times; round before voting to
-	// match rippled's asCloseTime.
+	// Direct callers without a position or tally only have initial votes.
 	if len(e.state.CloseTimes.Peers) > 0 {
 		roundedVotes := make(map[time.Time]int)
 		for t, count := range e.state.CloseTimes.Peers {
-			rounded := consensus.RoundCloseTime(t, resolution)
+			rounded := closeTimeVote(t, resolution)
 			roundedVotes[rounded] += count
 		}
 
-		// Largest time on a tie, matching the proposing path — a different
-		// pick would fork.
-		bestTime, bestCount, _ := mostVotedAscending(roundedVotes, 0)
-		if bestCount > 0 {
+		if bestTime, count := mostVotedCloseTime(roundedVotes, 1); count > 0 {
 			return bestTime
 		}
 	}
 
-	return consensus.RoundCloseTime(e.state.CloseTimes.Self, resolution)
+	return closeTimeVote(e.state.CloseTimes.Self, resolution)
 }
 
 // peekCanValidateSeqLocked is the non-mutating SeqEnforcer predicate.
@@ -769,14 +779,14 @@ func (e *Engine) sendValidation(ledger consensus.Ledger) {
 		}
 
 		// Amendment vote (flag ledgers only); nil when there's no vote to cast.
-		validation.Amendments = e.adaptor.GetAmendmentVote()
+		validation.Amendments = e.adaptor.GetAmendmentVote(ledger)
 	}
 
 	// Tie to the converged tx-set so peers tie-break concurrent same-seq
 	// ledgers; only set when we produced a proposal (observers omit it).
 	if e.ourTxSet != nil {
 		setID := e.ourTxSet.ID()
-		copy(validation.ConsensusHash[:], setID[:])
+		validation.SetConsensusHash([32]byte(setID))
 	}
 
 	// ValidatedHash is HardenedValidations-only (pre-HV peers reject it as
@@ -813,7 +823,7 @@ func (e *Engine) sendValidation(ledger consensus.Ledger) {
 	if e.validationTracker != nil {
 		tracker := e.validationTracker
 		tracker.beginFinalityDeferral()
-		tracker.addStatusWithFinality(validation, false)
+		e.trackValidationLocked(validation, e.adaptor.IsTrusted(validation.NodeID))
 		if e.deferPostUnlock == 0 {
 			e.mu.Unlock()
 			tracker.endFinalityDeferral()
@@ -830,15 +840,12 @@ func (e *Engine) sendValidation(ledger consensus.Ledger) {
 
 // emitDecision labels which arm of the validation gate fired. wrongLedger
 // is intentionally NOT a skip reason (rippled emits a partial there, #451).
-func emitDecision(emit, isValidator, blocked, consensusFail, canValidate, compatible bool) string {
+func emitDecision(emit, isValidator, consensusFail, canValidate, compatible bool) string {
 	if emit {
 		return "emit"
 	}
 	if !isValidator {
 		return "skip:not-validator"
-	}
-	if blocked {
-		return "skip:amendment-blocked"
 	}
 	if consensusFail {
 		return "skip:consensus-fail"

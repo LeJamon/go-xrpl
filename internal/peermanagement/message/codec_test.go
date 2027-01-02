@@ -587,28 +587,67 @@ func TestMessageTypeString(t *testing.T) {
 }
 
 func TestEncodeFrame(t *testing.T) {
-	msg := &Ping{PType: PingTypePing, Seq: 42}
+	hash := bytes.Repeat([]byte{0x42}, 32)
+	data := bytes.Repeat([]byte{0xa5}, 32<<10)
+	for _, msg := range []Message{
+		&Ping{PType: PingTypePing, Seq: 42},
+		&Manifests{},
+		&Transactions{Transactions: []Transaction{{RawTransaction: data, Status: TxStatusNew}}},
+		&LedgerData{LedgerHash: hash, InfoType: LedgerInfoAsNode, Nodes: []LedgerNode{{NodeData: data}}},
+		&ProofPathResponse{Key: hash, LedgerHash: hash, MapType: LedgerMapAccountState, Path: [][]byte{hash, data}},
+		&ReplayDeltaResponse{LedgerHash: hash, LedgerHeader: hash, Transactions: [][]byte{data, data}},
+	} {
+		t.Run(msg.Type().String(), func(t *testing.T) {
+			payload, err := Encode(msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := BuildWireMessage(msg.Type(), payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame, err := EncodeFrame(msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(frame, want) {
+				t.Fatal("frame differs from separately framed protobuf payload")
+			}
+			header, err := DecodeHeader(frame)
+			if err != nil || header.MessageType != msg.Type() {
+				t.Fatalf("header = %+v, error = %v", header, err)
+			}
+		})
+	}
+}
+
+func TestEncodeFrameLimits(t *testing.T) {
+	limit := int(MaxPayloadSizeForType(TypeValidation))
+	// Field tag and three-byte length prefix count towards the payload limit.
+	msg := &Validation{Validation: make([]byte, limit-4)}
 	frame, err := EncodeFrame(msg)
-	if err != nil {
-		t.Fatalf("EncodeFrame: %v", err)
+	if err != nil || len(frame) != HeaderSizeUncompressed+limit {
+		t.Fatalf("at limit: frame length %d, error %v", len(frame), err)
 	}
-	payload, err := Encode(msg)
-	if err != nil {
-		t.Fatalf("Encode: %v", err)
+	msg.Validation[0] = 1
+	if frame[HeaderSizeUncompressed+4] != 0 {
+		t.Fatal("frame aliases message bytes")
 	}
-	want, err := BuildWireMessage(msg.Type(), payload)
-	if err != nil {
-		t.Fatalf("BuildWireMessage: %v", err)
+	msg.Validation = append(msg.Validation, 0)
+	frame, err = EncodeFrame(msg)
+	var sizeErr *TypeSizeError
+	if frame != nil || !errors.As(err, &sizeErr) || sizeErr.Header.PayloadSize != uint32(limit+1) {
+		t.Fatalf("over limit: frame length %d, error %v", len(frame), err)
 	}
-	if !bytes.Equal(frame, want) {
-		t.Fatalf("EncodeFrame = %x, want %x", frame, want)
+
+	proof := &ProofPathResponse{MapType: LedgerMapAccountState, Path: make([][]byte, 66)}
+	for i := range proof.Path {
+		proof.Path[i] = msg.Validation
 	}
-	header, err := DecodeHeader(frame)
-	if err != nil {
-		t.Fatalf("DecodeHeader: %v", err)
-	}
-	if header.MessageType != TypePing {
-		t.Fatalf("message type = %v, want %v", header.MessageType, TypePing)
+	frame, err = EncodeFrame(proof)
+	var wireErr *WireLimitError
+	if frame != nil || !errors.As(err, &wireErr) || wireErr.Reason != WireLimitProofPath {
+		t.Fatalf("expected path count error before frame size error, got %v", err)
 	}
 }
 

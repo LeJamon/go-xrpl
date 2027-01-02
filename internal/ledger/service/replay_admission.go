@@ -711,7 +711,7 @@ func (s *Service) PrepareReplayParent(ctx context.Context, parent *ledger.Ledger
 	if err != nil {
 		return nil, fmt.Errorf("replay admission: acquire parent generation: %w", err)
 	}
-	reusable := pinned && stateMap.IsBacked() && s.hasDurableFamily()
+	reusable := pinned && stateMap.IsBacked() && s.hasDurableFamily() && !stateMap.HasResidentOnlyLeaves()
 	proof := &PreparedReplayParent{
 		service:   s,
 		header:    parentHeader,
@@ -891,7 +891,8 @@ func (s *Service) prepareLedger(ctx context.Context, derived *ledger.Ledger, par
 	if err != nil {
 		return nil, fmt.Errorf("replay admission: acquire derived generation: %w", err)
 	}
-	reusable := pinned && stateMap.IsBacked() && s.hasDurableFamily()
+	resident := stateMap.HasResidentOnlyLeaves()
+	reusable := pinned && stateMap.IsBacked() && s.hasDurableFamily() && !resident
 	baseRoot, parentFingerprint, useBase := parent.baseRoot(s, h)
 	parentProofAvailable := useBase
 	stats := ReplayAdmissionStats{
@@ -981,6 +982,11 @@ func (s *Service) prepareLedger(ctx context.Context, derived *ledger.Ledger, par
 		txRoot:               h.TxHash,
 		nodeStoreFingerprint: fingerprint,
 		transactionComplete:  txMap.IsBacked() && s.hasDurableFamily(),
+	}
+	if resident {
+		// The slot and its generation pin still guard publication. It cannot
+		// supply a recoverable state proof to another reader.
+		preparedRecord = replayCompletenessRecord{}
 	}
 	if err := s.registerReplayPrepared(prepared, preparedRecord, pin, releasePreparedSlot); err != nil {
 		releaseWork()
@@ -1142,13 +1148,19 @@ func (s *Service) publishPreparedLedger(ctx context.Context, prepared *PreparedL
 			return
 		}
 		err = s.storeLedgerWithStateLocked(ctx, &prepared.header, prepared.stateMap, prepared.txMap)
-		if err == nil && (initialCandidate || mode == preparedAcquisitionGeneric) && !s.ReplayBlocked() {
+		if err == nil && (initialCandidate || mode == preparedAcquisitionGeneric) &&
+			!prepared.stateMap.HasResidentOnlyLeaves() && !s.ReplayBlocked() {
 			s.rememberValidatedStateBaseCandidate(prepared.header)
 		}
 	}()
 	if err == nil {
-		s.rememberReplayProof(prepared.header, fingerprint,
-			prepared.stateMap.IsBacked() && prepared.txMap.IsBacked() && s.hasDurableFamily())
+		if !prepared.stateMap.HasResidentOnlyLeaves() {
+			s.rememberReplayProof(prepared.header, fingerprint,
+				prepared.stateMap.IsBacked() && prepared.txMap.IsBacked() && s.hasDurableFamily())
+		}
+		if mode == preparedAcquisitionHistory {
+			s.publishHeldLedgers(ctx)
+		}
 	}
 	prepared.finishConsume(err == nil)
 	published = err == nil

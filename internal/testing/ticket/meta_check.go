@@ -60,8 +60,8 @@ func CheckTicketCreateMeta(
 		case "ModifiedNode":
 			switch node.LedgerEntryType {
 			case "AccountRoot":
-				prevFields := node.PreviousFields
-				finalFields := node.FinalFields
+				prevFields := node.PreviousFields()
+				finalFields := node.FinalFields()
 				require.NotNil(t, prevFields, "ModifiedNode AccountRoot should have PreviousFields")
 				require.NotNil(t, finalFields, "ModifiedNode AccountRoot should have FinalFields")
 
@@ -137,11 +137,11 @@ func CheckTicketCreateMeta(
 		case "CreatedNode":
 			switch node.LedgerEntryType {
 			case "Ticket":
-				require.NotNil(t, node.NewFields, "CreatedNode Ticket should have NewFields")
-				ticketAccount, _ := node.NewFields["Account"].(string)
+				require.NotNil(t, node.NewFields(), "CreatedNode Ticket should have NewFields")
+				ticketAccount, _ := node.NewFields()["Account"].(string)
 				require.Equal(t, account, ticketAccount,
 					"Created ticket account should match transaction account")
-				ticketSeqs = append(ticketSeqs, toUint32(node.NewFields["TicketSequence"]))
+				ticketSeqs = append(ticketSeqs, toUint32(node.NewFields()["TicketSequence"]))
 
 			case "DirectoryNode":
 				directoryChanged = true
@@ -156,12 +156,12 @@ func CheckTicketCreateMeta(
 				require.Equal(t, uint32(0), txSeq,
 					"Deleted ticket should only appear when using TicketSequence (Seq==0)")
 
-				require.NotNil(t, node.FinalFields, "DeletedNode Ticket should have FinalFields")
-				deletedAccount, _ := node.FinalFields["Account"].(string)
+				require.NotNil(t, node.FinalFields(), "DeletedNode Ticket should have FinalFields")
+				deletedAccount, _ := node.FinalFields()["Account"].(string)
 				require.Equal(t, account, deletedAccount,
 					"Deleted ticket account should match transaction account")
 
-				deletedTicketSeq := toUint32(node.FinalFields["TicketSequence"])
+				deletedTicketSeq := toUint32(node.FinalFields()["TicketSequence"])
 				require.NotNil(t, common.TicketSequence)
 				require.Equal(t, *common.TicketSequence, deletedTicketSeq,
 					"Deleted ticket TicketSequence should match transaction TicketSequence")
@@ -242,7 +242,7 @@ func CheckTicketConsumeMeta(
 		switch node.NodeType {
 		case "ModifiedNode":
 			if node.LedgerEntryType == "AccountRoot" {
-				finalFields := node.FinalFields
+				finalFields := node.FinalFields()
 				if finalFields == nil {
 					continue
 				}
@@ -255,7 +255,7 @@ func CheckTicketConsumeMeta(
 				acctRootFound = true
 				acctRootSeq = toUint32(finalFields["Sequence"])
 
-				prevFields := node.PreviousFields
+				prevFields := node.PreviousFields()
 				require.NotNil(t, prevFields, "AccountRoot previous fields must be present")
 
 				// TicketCount must be in PreviousFields
@@ -281,13 +281,13 @@ func CheckTicketConsumeMeta(
 
 		case "DeletedNode":
 			if node.LedgerEntryType == "Ticket" {
-				require.NotNil(t, node.FinalFields, "DeletedNode Ticket should have FinalFields")
+				require.NotNil(t, node.FinalFields(), "DeletedNode Ticket should have FinalFields")
 
-				deletedAccount, _ := node.FinalFields["Account"].(string)
+				deletedAccount, _ := node.FinalFields()["Account"].(string)
 				require.Equal(t, account, deletedAccount,
 					"Deleted ticket account should match transaction account")
 
-				deletedTicketSeq := toUint32(node.FinalFields["TicketSequence"])
+				deletedTicketSeq := toUint32(node.FinalFields()["TicketSequence"])
 				require.Equal(t, ticketSeq, deletedTicketSeq,
 					"Deleted ticket TicketSequence should match transaction TicketSequence")
 

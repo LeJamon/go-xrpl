@@ -1,9 +1,9 @@
 # Engine coverage inventory
 
-[inventory.json](../scripts/engine-coverage/inventory.json) is a checked-in
+[inventory.json](https://github.com/LeJamon/go-xrpl/blob/main/scripts/engine-coverage/inventory.json) is a checked-in
 source and registry audit for issue #2016. Its `oracle` object records the
 `XRPLF/xrpld-private` tag and commit pinned in
-[`pin.env`](../internal/testutil/rippled/pin.env) and hashes for the oracle
+[`pin.env`](https://github.com/LeJamon/go-xrpl/blob/main/internal/testutil/rippled/pin.env) and hashes for the oracle
 registry sources. The recorded Go protocol base and prerequisite baseline are
 both `8093a8e6c9a55c17ef19cd8c677522c8c5f1c33f`. These historical provenance
 fields do not assert the current working-tree `HEAD`. The snapshot's
@@ -85,7 +85,7 @@ below are convenient entry points.
 | `SourceTag` | `transaction.go`: `Common.ToMap`; `paychan/helpers.go`: `newPayChannelData` | `CheckCreate::doApply`, `EscrowCreate::doApply`, `PaymentChannelCreate::doApply` | Wire plus selected ledger effects. Presence/absence and every consuming handler need execution evidence. |
 | `Account` | `preflight.go`: `checkAccountPresent`; `preclaim.go`: `Engine.preclaimLoadAccount`, `Engine.checkSign` | `Transactor::preflight1`, `Transactor::checkSign`, `invokePreclaim` | Source identity. Zero, missing, delegated, pseudo, and uncreated-account edges remain. |
 | `Sequence` | `preflight.go`: `Engine.preflightSequence`; `preclaim.go`: `Engine.checkSeqProxy`; `do_apply.go`: `Engine.applyPreApplyAccountChanges` | `STTx::getSeqProxy`; `Transactor::checkSeqProxy`, `consumeSeqProxy` | Sequence proxy and account mutation. Mismatch, retry, and increment cases remain. |
-| `PreviousTxnID` | `transaction.go`: `Common.ToMap`; `metadata.go`: `buildAffectedNodeInner` | `STLedgerEntry::thread`; `ApplyStateTable::apply` | Wire plus ledger metadata; no common transaction-engine gate in this oracle. Transaction presence, stamping, and zero-hash omission are separate. |
+| `PreviousTxnID` | `transaction.go`: `Common.ToMap`; `applystate/apply_state_table.go`: `ApplyStateTable.buildModifiedNode` | `STLedgerEntry::thread`; `ApplyStateTable::apply` | Wire plus ledger metadata; no common transaction-engine gate in this oracle. Transaction presence, stamping, and zero-hash omission are separate. |
 | `LastLedgerSequence` | `preclaim.go`: `Engine.checkPriorTxAndLastLedger` | `Transactor::checkPriorTxAndLastLedger` | Preclaim expiry. Boundary equality and expired/account-hash interaction remain. |
 | `AccountTxnID` | `preflight.go`: `Engine.preflightSequence`; `preclaim.go`: `Engine.checkPriorTxAndLastLedger`; `do_apply.go`: `Engine.applyPreApplyAccountChanges` | `Transactor::preflight1`, `checkPriorTxAndLastLedger`, `apply` | Preclaim guard plus account tracking. Mismatch, ticket prohibition, and successful update remain. |
 | `Fee` | `preflight.go`: `Engine.validateFee`; `preclaim.go`: `Engine.checkFee`; `do_apply.go`: `Engine.applyPreApplyAccountChanges` | `Transactor::preflight1`, `checkFee`, `payFee`, `apply`; `applySteps.cpp`: `calculateBaseFee`, `doApply` | Validation, payer charge, and invariants. Malformed, floor, sponsored, retry, tec, and invariant cases remain. |

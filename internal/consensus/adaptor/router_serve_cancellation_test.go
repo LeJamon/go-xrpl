@@ -11,6 +11,7 @@ import (
 	ledgerservice "github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/servestats"
 	"github.com/LeJamon/go-xrpl/shamap"
 	shamapbackend "github.com/LeJamon/go-xrpl/shamap/backend"
 	"github.com/stretchr/testify/require"
@@ -96,6 +97,7 @@ func (f *routerServeFetchGate) armFetch() {
 
 type routerServeFixture struct {
 	router     *Router
+	svc        *ledgerservice.Service
 	net        *fakeNetwork
 	family     *routerServeFetchGate
 	ledgerHash [32]byte
@@ -212,6 +214,7 @@ func newRouterServeFixture(t *testing.T, noncancellable bool) routerServeFixture
 		withInbox(make(chan *peermanagement.InboundMessage, 32)))
 	return routerServeFixture{
 		router:     f.router,
+		svc:        svc,
 		net:        f.net,
 		family:     family,
 		ledgerHash: closed.Hash(),
@@ -300,7 +303,7 @@ func TestRouterIssue2080_ShutdownCancelsServeFetchAndJoins(t *testing.T) {
 	require.Equal(t, routerLifecycleStopped, fixture.router.lifecycleState)
 	fixture.router.lifecycleMu.RUnlock()
 	metrics := fixture.router.LedgerServeMetrics()
-	for _, stats := range []peermanagement.ServeSchedulerStats{metrics.Ledger, metrics.TxSet} {
+	for _, stats := range []servestats.Scheduler{metrics.Ledger, metrics.TxSet} {
 		require.Zero(t, stats.Queued)
 		require.Zero(t, stats.Active)
 		require.Zero(t, stats.RetainedBytes)

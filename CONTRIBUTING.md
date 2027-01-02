@@ -146,3 +146,8 @@ Exported symbols in public packages must carry doc comments (enforced by
 `just lint`). When adding a public package or symbol, document it; when adding an
 RPC method, transaction type, or amendment, the generated catalogs
 (`just docs-gen`) will pick it up. Prose guides live in [docs/](docs/).
+
+For the VitePress site, use the Node range and pnpm version in
+[docs/package.json](docs/package.json). From `docs/`, run
+`pnpm install --frozen-lockfile` and `pnpm run docs:build`. Documentation
+PRs build the site without publishing it.

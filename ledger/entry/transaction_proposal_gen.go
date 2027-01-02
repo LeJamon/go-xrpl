@@ -474,105 +474,73 @@ func (t *TransactionProposal) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (t *TransactionProposal) emitAll(out map[string]any, skipDefault bool) {
-	if t.present&transactionproposalBitOwner != 0 && !(skipDefault && t.Owner == "") {
-		out["Owner"] = t.Owner
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (t *TransactionProposal) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*TransactionProposal)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if t.present&transactionproposalBitProposedTransaction != 0 && !(skipDefault && len(t.ProposedTransaction) == 0) {
-		out["ProposedTransaction"] = t.ProposedTransaction
+	var err error
+	if t.present&transactionproposalBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(t.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&transactionproposalBitFlags == 0 || t.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), t.Flags)
 	}
-	if t.present&transactionproposalBitExpiration != 0 && !(skipDefault && t.Expiration == 0) {
-		out["Expiration"] = t.Expiration
+	if t.present&transactionproposalBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), t.PreviousTxnLgrSeq)
 	}
-	if t.present&transactionproposalBitOwnerNode != 0 && !(skipDefault && isZeroHexString(t.OwnerNode)) {
-		out["OwnerNode"] = t.OwnerNode
+	if t.present&transactionproposalBitExpiration != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(t.Expiration == 0)) &&
+		(section != MetaPreviousFields || other.present&transactionproposalBitExpiration == 0 || t.Expiration != other.Expiration) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2A), t.Expiration)
 	}
-	if t.present&transactionproposalBitFlags != 0 && !(skipDefault && t.Flags == 0) {
-		out["Flags"] = t.Flags
+	if t.present&transactionproposalBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(t.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&transactionproposalBitOwnerNode == 0 || t.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), t.OwnerNode); err != nil {
+			return nil, err
+		}
 	}
-	if t.present&transactionproposalBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(t.LedgerIndex)) {
-		out["LedgerIndex"] = t.LedgerIndex
+	if t.present&transactionproposalBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), t.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if t.present&transactionproposalBitSponsor != 0 && !(skipDefault && t.Sponsor == "") {
-		out["Sponsor"] = t.Sponsor
+	if t.present&transactionproposalBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(t.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&transactionproposalBitLedgerIndex == 0 || t.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), t.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
+	if t.present&transactionproposalBitOwner != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(t.Owner == "")) &&
+		(section != MetaPreviousFields || other.present&transactionproposalBitOwner == 0 || t.Owner != other.Owner) {
+		if dst, err = appendAccountID(append(dst, 0x82), t.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&transactionproposalBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(t.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&transactionproposalBitSponsor == 0 || t.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), t.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&transactionproposalBitProposedTransaction != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(t.ProposedTransaction) == 0)) &&
+		(section != MetaPreviousFields || other.present&transactionproposalBitProposedTransaction == 0 || !equalDeep(t.ProposedTransaction, other.ProposedTransaction)) {
+		if dst, err = appendInnerObjectField(dst, "ProposedTransaction", t.ProposedTransaction); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (t *TransactionProposal) EmitNewFields(out map[string]any) {
-	t.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (t *TransactionProposal) EmitFinalFields(out map[string]any) {
-	t.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (t *TransactionProposal) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*TransactionProposal)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "Owner", prv.Owner, t.Owner, prv.present&transactionproposalBitOwner, t.present&transactionproposalBitOwner)
-	emitIfChangedDeep(out, "ProposedTransaction", prv.ProposedTransaction, t.ProposedTransaction, prv.present&transactionproposalBitProposedTransaction, t.present&transactionproposalBitProposedTransaction)
-	emitIfChangedUint32(out, "Expiration", prv.Expiration, t.Expiration, prv.present&transactionproposalBitExpiration, t.present&transactionproposalBitExpiration)
-	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, t.OwnerNode, prv.present&transactionproposalBitOwnerNode, t.present&transactionproposalBitOwnerNode)
-	emitIfChangedUint32(out, "Flags", prv.Flags, t.Flags, prv.present&transactionproposalBitFlags, t.present&transactionproposalBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, t.LedgerIndex, prv.present&transactionproposalBitLedgerIndex, t.present&transactionproposalBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, t.Sponsor, prv.present&transactionproposalBitSponsor, t.present&transactionproposalBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (t *TransactionProposal) EmitChangeOrigFields(out map[string]any) {
-	if t.present&transactionproposalBitOwner != 0 {
-		out["Owner"] = t.Owner
-	}
-	if t.present&transactionproposalBitProposedTransaction != 0 {
-		out["ProposedTransaction"] = t.ProposedTransaction
-	}
-	if t.present&transactionproposalBitExpiration != 0 {
-		out["Expiration"] = t.Expiration
-	}
-	if t.present&transactionproposalBitOwnerNode != 0 {
-		out["OwnerNode"] = t.OwnerNode
-	}
-	if t.present&transactionproposalBitFlags != 0 {
-		out["Flags"] = t.Flags
-	}
-	if t.present&transactionproposalBitLedgerIndex != 0 {
-		out["LedgerIndex"] = t.LedgerIndex
-	}
-	if t.present&transactionproposalBitSponsor != 0 {
-		out["Sponsor"] = t.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (t *TransactionProposal) EmitDeleteFinalFields(out map[string]any) {
-	t.emitAll(out, false)
-	if t.present&transactionproposalBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = t.PreviousTxnID
-	}
-	if t.present&transactionproposalBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = t.PreviousTxnLgrSeq
-	}
-}
-
-func (t *TransactionProposal) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	t.EmitPreviousFields(prev, out)
+func (t *TransactionProposal) changeOrigPresent() uint64 {
+	return t.present & (transactionproposalBitOwner | transactionproposalBitProposedTransaction | transactionproposalBitExpiration | transactionproposalBitOwnerNode | transactionproposalBitFlags | transactionproposalBitLedgerIndex | transactionproposalBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

@@ -2,6 +2,7 @@ package peermanagement
 
 import (
 	"bytes"
+	"context"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -13,12 +14,12 @@ type countingLedgerProvider struct {
 	replayDeltas, proofPaths int
 }
 
-func (p *countingLedgerProvider) GetReplayDelta(_ []byte) ([]byte, [][]byte, error) {
+func (p *countingLedgerProvider) GetReplayDeltaContext(_ context.Context, _ []byte) ([]byte, [][]byte, error) {
 	p.replayDeltas++
 	return nil, nil, nil
 }
 
-func (p *countingLedgerProvider) GetProofPath(_ []byte, _ []byte, _ message.LedgerMapType) ([]byte, [][]byte, error) {
+func (p *countingLedgerProvider) GetProofPathContext(_ context.Context, _ []byte, _ []byte, _ message.LedgerMapType) ([]byte, [][]byte, error) {
 	p.proofPaths++
 	return nil, nil, nil
 }

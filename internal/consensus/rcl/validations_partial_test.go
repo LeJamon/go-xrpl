@@ -46,8 +46,8 @@ func TestValidationTracker_TrustedPartialSteersButNotQuorum(t *testing.T) {
 	if got := vt.trustedSupport(abc.ID()); got != 1 {
 		t.Errorf("partial should steer trie branchSupport(abc): got %d, want 1", got)
 	}
-	if id, _, ok := vt.GetPreferred(0); !ok || id != abc.ID() {
-		t.Errorf("GetPreferred should steer to abc from the partial: ok=%v id=%x", ok, id)
+	if pref, ok := vt.GetPreferred(0); !ok || pref.ID != abc.ID() {
+		t.Errorf("GetPreferred should steer to abc from the partial: ok=%v id=%x", ok, pref.ID)
 	}
 
 	// Quorum: the partial is excluded from the full-validation count and
@@ -81,7 +81,8 @@ func TestValidationTracker_AddStatus_Classification(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0)
 	now := base
 	vt := NewValidationTracker(10)
-	vt.SetNow(func() time.Time { return now })
+	vt.steadyNow = func() time.Time { return now }
+	vt.SetNow(vt.steadyNow)
 
 	node := consensus.NodeID{0x9}
 	mk := func(seq uint32, ledger consensus.LedgerID, signTime time.Time, cookie uint64) *consensus.Validation {
@@ -129,6 +130,7 @@ func TestValidationTracker_AddStatus_Classification(t *testing.T) {
 		now = base.Add(tc.at)
 		if tc.flush {
 			vt.flushStale()
+			vt.expireVotes()
 		}
 		if got := vt.addStatus(tc.v); got != tc.want {
 			t.Errorf("%s: AddStatus = %v, want %v", tc.name, got, tc.want)

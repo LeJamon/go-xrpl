@@ -50,7 +50,7 @@ func TestAMMTeardownPreservesHolderReserveFlag(t *testing.T) {
 
 	deletedLine := func(currency string) *tx.AffectedNode {
 		for _, n := range metadata.FindNodes(result.Metadata, "DeletedNode", "RippleState") {
-			if bal, ok := n.FinalFields["Balance"].(map[string]any); ok {
+			if bal, ok := n.FinalFields()["Balance"].(map[string]any); ok {
 				if cur, _ := bal["currency"].(string); cur == currency {
 					return n
 				}
@@ -66,7 +66,7 @@ func TestAMMTeardownPreservesHolderReserveFlag(t *testing.T) {
 
 	// The holder is the non-AMM side; its reserve flag must remain set.
 	holderReserve := state.LsfLowReserve
-	if low, _ := lpLine.FinalFields["LowLimit"].(map[string]any); low != nil {
+	if low, _ := lpLine.FinalFields()["LowLimit"].(map[string]any); low != nil {
 		if iss, _ := low["issuer"].(string); iss == ammAcc.Address {
 			holderReserve = state.LsfHighReserve
 		}
@@ -74,8 +74,8 @@ func TestAMMTeardownPreservesHolderReserveFlag(t *testing.T) {
 	if flags := metadata.ToUint32(metadata.GetFinalField(lpLine, "Flags")); flags&holderReserve == 0 {
 		t.Errorf("holder reserve flag (0x%X) cleared on the LP-token line: FinalFields.Flags=0x%X", holderReserve, flags)
 	}
-	if lpLine.PreviousFields != nil {
-		if v, ok := lpLine.PreviousFields["Flags"]; ok {
+	if lpLine.PreviousFields() != nil {
+		if v, ok := lpLine.PreviousFields()["Flags"]; ok {
 			t.Errorf("spurious PreviousFields.Flags=%v on the LP-token line DeletedNode", v)
 		}
 	}

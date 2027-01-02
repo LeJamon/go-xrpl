@@ -15,6 +15,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/ledgertrie"
 	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
+	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 )
 
 var errNotFound = errors.New("csf: object not found")
@@ -1070,6 +1071,7 @@ func (p *Peer) BuildLedger(
 	closeTime time.Time,
 	closeTimeCorrect bool,
 	_ [][]byte,
+	_ time.Duration,
 ) (consensus.Ledger, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1295,7 +1297,7 @@ func (p *Peer) IsUNLBlocked() bool {
 	return false
 }
 
-func (p *Peer) RefreshUNLState() {}
+func (p *Peer) RefreshUNLState() func() { return nil }
 
 func (p *Peer) GetCookie() uint64 {
 	return wirePeerID(p.ID)
@@ -1313,7 +1315,7 @@ func (p *Peer) GetFeeVote(consensus.Ledger) consensus.FeeVoteResult {
 	return consensus.FeeVoteResult{}
 }
 
-func (p *Peer) GetAmendmentVote() [][32]byte {
+func (p *Peer) GetAmendmentVote(consensus.Ledger) [][32]byte {
 	return nil
 }
 
@@ -1336,7 +1338,7 @@ func (p *Peer) CloseTimeResolution() time.Duration {
 }
 
 func nextLedgerCloseTimeResolution(ledger *Ledger) time.Duration {
-	seconds := consensus.GetNextLedgerTimeResolution(
+	seconds := ledgertime.NextResolution(
 		uint32(ledger.CloseTimeResolution()/time.Second),
 		ledger.CloseAgree(),
 		ledger.Seq()+1,

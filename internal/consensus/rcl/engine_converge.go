@@ -11,13 +11,11 @@ import (
 
 // phaseEstablish re-evaluates convergence each heartbeat. Caller must hold e.mu.
 // A nil stage sink disables nested timer diagnostics.
-func (e *Engine) phaseEstablish(stages *[]slowHeartbeatStage) {
-	roundTime := e.now().Sub(e.roundStartTime)
-
-	// Snapshot round time and converge percent each tick (before pause/accept)
-	// so consensus_info reports meaningful values between rounds.
+func (e *Engine) phaseEstablish(networkNow time.Time, stages *[]slowHeartbeatStage) {
+	// All votes and acceptance gates use the same whole-millisecond sample.
+	roundTime := e.now().Sub(e.roundStartTime).Truncate(time.Millisecond)
 	e.currentRoundTime = roundTime
-	e.lastConvergePercent = e.convergePercent()
+	e.lastConvergePercent = e.convergePercent(roundTime)
 
 	e.establishCounter++
 	e.peerUnchangedCounter++
@@ -37,7 +35,9 @@ func (e *Engine) phaseEstablish(stages *[]slowHeartbeatStage) {
 	// not have its tally diluted forever by a silent peer's stale vote.
 	e.recordHeartbeatStageLocked(stages, "proposal-pruning", func() {
 		e.pruneUntrustedProposalsLocked()
-		e.pruneStaleProposalsLocked()
+		// The last-close report counts participants before stale votes are withdrawn.
+		e.state.Proposers = e.proposalTracker.count()
+		e.pruneStaleProposalsLocked(networkNow)
 	})
 
 	e.recordHeartbeatStageLocked(stages, "dispute-position-update", func() {
@@ -45,6 +45,7 @@ func (e *Engine) phaseEstablish(stages *[]slowHeartbeatStage) {
 	})
 	e.recordHeartbeatStageLocked(stages, "close-time-consensus", func() {
 		e.updateCloseTimePosition()
+		e.publishPositionLocked(networkNow)
 	})
 
 	// Keep positions fresh while a quorum-blocking share of validators
@@ -58,7 +59,7 @@ func (e *Engine) phaseEstablish(stages *[]slowHeartbeatStage) {
 	}
 
 	e.recordHeartbeatStageLocked(stages, "convergence", func() {
-		e.checkConvergence(stages)
+		e.checkConvergence(networkNow, stages)
 	})
 }
 
@@ -90,9 +91,8 @@ func (e *Engine) unvoteDeadProposalsLocked() {
 
 // pruneStaleProposalsLocked drops peer proposals older than the freshness
 // window and revokes their dispute votes. Caller must hold e.mu.
-func (e *Engine) pruneStaleProposalsLocked() {
-	cutoff := e.adaptor.Now().Add(-e.timing.ProposeFreshness)
-	for _, nodeID := range e.proposalTracker.pruneStale(cutoff) {
+func (e *Engine) pruneStaleProposalsLocked(networkNow time.Time) {
+	for _, nodeID := range e.proposalTracker.pruneStale(networkNow, e.timing.ProposeFreshness) {
 		if e.disputeTracker != nil {
 			e.disputeTracker.unVote(nodeID)
 		}
@@ -109,75 +109,63 @@ func (e *Engine) shouldPause(roundTime time.Duration) bool {
 	if e.prevLedger == nil {
 		return false
 	}
-	// Early-out: not a validator, no validation history, nothing ahead, or
-	// past the hard timeout. Skipping with no prior validation lets bootstrap
-	// rounds run — pause guards ongoing drift, not startup.
-	if !e.adaptor.IsValidator() {
-		return false
-	}
-	if e.ourLastValidatedSeq == 0 {
-		return false
-	}
-	if e.timing.LedgerMaxConsensus > 0 && roundTime > e.timing.LedgerMaxConsensus {
-		return false
-	}
-
 	prevSeq := e.prevLedger.Seq()
 	validatedSeq := e.validatedSeqLocked()
-	if validatedSeq >= prevSeq {
+	trusted, quorum := e.adaptor.GetTrustedValidatorsAndQuorum()
+	totalValidators := len(trusted)
+	// The scan also expires stale support needed by the next consensus check.
+	laggards, offline := e.countLaggardsAndOfflineLocked(prevSeq, trusted)
+	// The first validated ledger can arrive during the scan. Only the phase
+	// uses the earlier sequence.
+	if validatedSeq >= prevSeq || laggards == 0 || totalValidators == 0 ||
+		!e.validatorConfigured() || e.validatedSeqLocked() == 0 {
+		return false
+	}
+	if e.timing.LedgerMaxConsensus > 0 && roundTime.Truncate(time.Millisecond) > e.timing.LedgerMaxConsensus {
 		return false
 	}
 	ahead := prevSeq - validatedSeq
-	if ahead == 0 {
-		return false
-	}
 
-	trusted, quorum := e.adaptor.GetTrustedValidatorsAndQuorum()
-	totalValidators := len(trusted)
-	if totalValidators == 0 {
-		return false
-	}
-	if quorum == 0 {
-		return false
-	}
-
-	laggards, offline := e.countLaggardsAndOfflineLocked(prevSeq, trusted)
-	if laggards == 0 {
-		return false
-	}
-
-	// Phase-progressive threshold: each ledger we're ahead cycles through 5
-	// phases of increasing strictness — phase 0 pauses on a single laggard,
-	// maxPausePhase pauses unconditionally.
+	// Each ledger ahead advances the threshold from quorum to unanimity.
 	const maxPausePhase = 4
 	phase := int(ahead-1) % (maxPausePhase + 1)
 
 	switch phase {
 	case 0:
-		// Pause when laggards+offline exceed quorum slack.
-		if laggards+offline > totalValidators-quorum {
+		// An unavailable quorum exceeds the trusted count, so its unsigned slack wraps.
+		if quorum <= totalValidators && laggards+offline > totalValidators-quorum {
 			return logPauseLocked(e, ahead, laggards, offline, totalValidators, quorum, phase)
 		}
 	case maxPausePhase:
 		// No tolerance — strictest phase.
 		return logPauseLocked(e, ahead, laggards, offline, totalValidators, quorum, phase)
 	default:
-		// Intermediate: require the non-laggard ratio to clear quorum + a
-		// linear share of slack.
-		nonLaggards := float64(totalValidators - laggards - offline)
-		quorumRatio := float64(quorum) / float64(totalValidators)
+		// Round the product separately to preserve the single-precision pause threshold.
+		total := float32(totalValidators)
+		nonLaggards := float32(totalValidators - laggards - offline)
+		quorumRatio := float32(quorum) / total
 		allowedDissent := 1.0 - quorumRatio
-		phaseFactor := float64(phase) / float64(maxPausePhase)
-		if nonLaggards/float64(totalValidators) < quorumRatio+(allowedDissent*phaseFactor) {
+		phaseFactor := float32(phase) / maxPausePhase
+		threshold := quorumRatio + float32(allowedDissent*phaseFactor)
+		if nonLaggards/total < threshold {
 			return logPauseLocked(e, ahead, laggards, offline, totalValidators, quorum, phase)
 		}
 	}
 	return false
 }
 
-// validatedSeqLocked returns the most-recently fully-validated seq (0 if
-// none), from the adaptor's validated hash+ledger. Caller must hold e.mu.
+func (e *Engine) validatorConfigured() bool {
+	if source, ok := e.adaptor.(interface{ HasValidatorKeys() bool }); ok {
+		return source.HasValidatorKeys()
+	}
+	return e.adaptor.IsValidator()
+}
+
+// The installed validated ledger can outlive its entry in the history cache.
 func (e *Engine) validatedSeqLocked() uint32 {
+	if source, ok := e.adaptor.(interface{ GetValidatedLedgerIndex() uint32 }); ok {
+		return source.GetValidatedLedgerIndex()
+	}
 	vh := e.adaptor.GetValidatedLedgerHash()
 	if vh == (consensus.LedgerID{}) {
 		return 0
@@ -296,13 +284,6 @@ func (e *Engine) canReplaceFastLoadProvisionalLocked(candidate consensus.Ledger)
 // time within 5 minutes of network time, and seq at most
 // validated+10+elapsed/2 ahead. Caller must hold e.mu.
 func (e *Engine) canBeCurrentLocked(candidate consensus.Ledger) bool {
-	if reporter, ok := candidate.(closeResolutionReporter); ok {
-		resolution := reporter.CloseTimeResolution()
-		seconds := uint32(resolution / time.Second)
-		if !protocol.ValidCloseTimeResolution(seconds) || time.Duration(seconds)*time.Second != resolution {
-			return false
-		}
-	}
 	now := e.adaptor.Now()
 	var validated consensus.Ledger
 	if vh := e.adaptor.GetValidatedLedgerHash(); vh != (consensus.LedgerID{}) {
@@ -310,16 +291,48 @@ func (e *Engine) canBeCurrentLocked(candidate consensus.Ledger) bool {
 			validated = vl
 		}
 	}
-	if validated != nil && candidate.Seq() < validated.Seq() {
+	return CanBeCurrent(candidate, validated, now)
+}
+
+// CanBeCurrent checks whether a ledger is close enough to the network tip
+// for a switch or an acceptance check.
+func CanBeCurrent(candidate, validated consensus.Ledger, now time.Time) bool {
+	return canBeCurrent(candidate, timingOf(validated), now)
+}
+
+type ledgerTiming struct {
+	seq         uint32
+	parentClose time.Time
+}
+
+func timingOf(l consensus.Ledger) ledgerTiming {
+	if l == nil {
+		return ledgerTiming{}
+	}
+	closeTime := l.CloseTime()
+	if reporter, ok := l.(parentCloseTimeReporter); ok && !reporter.ParentCloseTime().IsZero() {
+		closeTime = reporter.ParentCloseTime()
+	}
+	return ledgerTiming{seq: l.Seq(), parentClose: closeTime}
+}
+
+func canBeCurrent(candidate consensus.Ledger, validated ledgerTiming, now time.Time) bool {
+	if candidate == nil {
 		return false
 	}
-	if validated != nil || candidate.Seq() > 10 {
-		closeTime := candidate.CloseTime()
-		if reporter, ok := candidate.(parentCloseTimeReporter); ok &&
-			!reporter.ParentCloseTime().IsZero() {
-			closeTime = reporter.ParentCloseTime()
+	now = now.Truncate(time.Second)
+	if reporter, ok := candidate.(closeResolutionReporter); ok {
+		resolution := reporter.CloseTimeResolution()
+		seconds := uint32(resolution / time.Second)
+		if !protocol.ValidCloseTimeResolution(seconds) || time.Duration(seconds)*time.Second != resolution {
+			return false
 		}
-		gap := now.Sub(closeTime)
+	}
+	if candidate.Seq() < validated.seq {
+		return false
+	}
+	if validated.seq != 0 || candidate.Seq() > 10 {
+		gap := now.Sub(timingOf(candidate).parentClose)
 		if gap < 0 {
 			gap = -gap
 		}
@@ -327,14 +340,9 @@ func (e *Engine) canBeCurrentLocked(candidate consensus.Ledger) bool {
 			return false
 		}
 	}
-	if validated != nil {
-		maxSeq := validated.Seq() + 10
-		validatedCloseTime := validated.CloseTime()
-		if reporter, ok := validated.(parentCloseTimeReporter); ok &&
-			!reporter.ParentCloseTime().IsZero() {
-			validatedCloseTime = reporter.ParentCloseTime()
-		}
-		if elapsed := now.Sub(validatedCloseTime); elapsed > 0 {
+	if validated.seq != 0 {
+		maxSeq := validated.seq + 10
+		if elapsed := now.Sub(validated.parentClose); elapsed > 0 {
 			maxSeq += uint32(elapsed / (2 * time.Second))
 		}
 		if candidate.Seq() > maxSeq {
@@ -344,12 +352,10 @@ func (e *Engine) canBeCurrentLocked(candidate consensus.Ledger) bool {
 	return true
 }
 
-// validationLaggardFreshness (20s): a validation older than this counts
-// the peer as offline, not a laggard. Shorter than the 3m/5m isCurrent
-// windows — laggard accounting wants "validated in the last interval".
+// The pause uses a shorter freshness window than validation admission.
 const validationLaggardFreshness = 20 * time.Second
 
-// countLaggardsAndOfflineLocked partitions trusted validators (except us)
+// countLaggardsAndOfflineLocked partitions all trusted validators
 // by their latest fresh validation: laggards have a fresh validation at
 // seq < prevSeq (haven't advanced past our prev); offline have none or
 // only a stale one. seq >= prevSeq counts as neither. Caller must hold e.mu.
@@ -357,29 +363,27 @@ func (e *Engine) countLaggardsAndOfflineLocked(prevSeq uint32, trusted []consens
 	if e.validationTracker == nil {
 		return 0, 0
 	}
-	self, _ := e.adaptor.GetValidatorKey()
-	now := e.adaptor.Now()
-	for _, k := range trusted {
-		if k == self {
-			continue
+	vt := e.validationTracker
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
+	pending := make(map[consensus.NodeID]struct{}, len(trusted))
+	for _, id := range trusted {
+		pending[id] = struct{}{}
+	}
+	// The admission cutoff is fixed, but freshness can expire during the scan.
+	vt.visitCurrentLocked(e.adaptor.Now().Truncate(time.Second), func(id consensus.NodeID, v *consensus.Validation) {
+		if e.adaptor.Now().Unix() >= v.SeenTime.Add(validationLaggardFreshness).Unix() {
+			return
 		}
-		v := e.validationTracker.latestValidation(k)
-		if v == nil {
-			offline++
-			continue
+		if _, ok := pending[id]; !ok {
+			return
 		}
-		seen := v.SeenTime
-		if seen.IsZero() {
-			seen = v.SignTime
-		}
-		if !seen.IsZero() && now.Sub(seen) > validationLaggardFreshness {
-			offline++
-			continue
-		}
+		delete(pending, id)
 		if v.LedgerSeq < prevSeq {
 			laggards++
 		}
-	}
+	})
+	offline = len(pending)
 	return laggards, offline
 }
 
@@ -447,7 +451,7 @@ const (
 // close-time gate, exactly as in rippled where haveConsensus returns true
 // for all three and phaseEstablish then returns on !haveCloseTimeConsensus_
 // (Consensus.h:1406-1411). No→retry next heartbeat.
-func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
+func (e *Engine) checkConvergence(networkNow time.Time, stages *[]slowHeartbeatStage) {
 	if e.phase != consensus.PhaseEstablish {
 		return
 	}
@@ -460,11 +464,11 @@ func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
 		return
 	}
 
-	roundTime := e.now().Sub(e.roundStartTime)
+	roundTime := e.currentRoundTime
 	agree, disagree := e.countAgreement()
 	total := agree + disagree
 
-	state := e.checkConsensusState(roundTime, agree, total)
+	state, finished := e.checkConsensusState(roundTime, agree, total)
 
 	if state == consensusStateNo {
 		return
@@ -506,18 +510,12 @@ func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
 				Timestamp: e.adaptor.Now(),
 			})
 		}
-		e.leaveConsensusLocked()
+		e.leaveConsensusAtLocked(networkNow)
 	}
 
-	// Close-time consensus gates every accept path. Re-try once here in case
-	// the caller (OnProposal/OnTxSet) skipped phaseEstablish.
+	// A revised local position first counts on the next establish tick.
 	if !e.closeTime.haveConsensus {
-		e.recordHeartbeatStageLocked(stages, "close-time-consensus", func() {
-			e.updateCloseTimePosition()
-		})
-		if !e.closeTime.haveConsensus {
-			return
-		}
+		return
 	}
 
 	switch state {
@@ -526,10 +524,6 @@ func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
 			e.acceptLedger(consensus.ResultSuccess)
 		})
 	case consensusStateMovedOn:
-		finished := 0
-		if e.validationTracker != nil && e.prevLedger != nil {
-			finished = e.validationTracker.proposersFinished(e.prevLedger)
-		}
 		slog.Info("consensus moved on, accepting",
 			"t", "consensus",
 			"event", "moved-on",
@@ -554,56 +548,86 @@ func (e *Engine) checkConvergence(stages *[]slowHeartbeatStage) {
 // next round doesn't count us, without touching phase or prevLedger.
 // Idempotent. Caller holds e.mu.
 func (e *Engine) leaveConsensusLocked() {
+	e.leaveConsensusAtLocked(e.adaptor.Now())
+}
+
+func (e *Engine) leaveConsensusAtLocked(now time.Time) {
 	if e.mode != consensus.ModeProposing {
 		return
 	}
 	// Broadcast a bow-out (seqLeave) so peers immediately unVote and drop
 	// our position instead of counting it for up to ProposeFreshness after
 	// we've left (rippled leaveConsensus → position.bowOut + propose,
-	// Consensus.h:1807-1810).
-	if e.state != nil && e.state.OurPosition != nil && e.prevLedger != nil {
-		nodeID, err := e.adaptor.GetValidatorKey()
-		if err == nil {
-			bow := &consensus.Proposal{
-				Round:          e.state.Round,
-				NodeID:         nodeID,
-				Position:       0xFFFFFFFF, // seqLeave
-				TxSet:          e.state.OurPosition.TxSet,
-				CloseTime:      e.state.OurPosition.CloseTime,
-				PreviousLedger: e.prevLedger.ID(),
-				Timestamp:      e.adaptor.Now(),
-			}
-			if err := e.adaptor.SignProposal(bow); err == nil {
-				e.state.OurPosition = bow
-				e.enqueueProposalBroadcastLocked(bow)
-			}
+	// Consensus.h:1807-1810). An accepted round has no position to withdraw.
+	if e.phase != consensus.PhaseAccepted && e.prevLedger != nil &&
+		e.state != nil && e.state.OurPosition != nil && e.state.OurPosition.Position != 0xFFFFFFFF {
+		bow := &consensus.Proposal{
+			Round:          e.state.Round,
+			Position:       0xFFFFFFFF, // seqLeave
+			TxSet:          e.state.OurPosition.TxSet,
+			CloseTime:      e.state.OurPosition.CloseTime,
+			PreviousLedger: e.state.OurPosition.PreviousLedger,
+			Timestamp:      now,
 		}
+		e.state.OurPosition = bow
+		e.signAndBroadcastProposalLocked(bow)
 	}
 	e.setMode(consensus.ModeObserving)
 }
 
-// reproposeCurrentLocked re-emits our current position unchanged with a
-// bumped seq and fresh timestamp (rippled's freshness re-proposal). Caller
-// holds e.mu; caller guarantees OurPosition and prevLedger are non-nil.
-func (e *Engine) reproposeCurrentLocked() {
-	cur := e.state.OurPosition
-	nodeID, err := e.adaptor.GetValidatorKey()
-	if err != nil {
+// One position carries every change from this establish tick. Only a
+// proposer broadcasts it, and a bow-out stays final for the round.
+func (e *Engine) publishPositionLocked(now time.Time) {
+	if !e.needsProposalLocked(now) {
 		return
+	}
+	cur := e.state.OurPosition
+	txSet := cur.TxSet
+	if e.ourTxSet != nil {
+		txSet = e.ourTxSet.ID()
 	}
 	proposal := &consensus.Proposal{
 		Round:          e.state.Round,
-		NodeID:         nodeID,
-		Position:       cur.Position + 1,
-		TxSet:          cur.TxSet,
-		CloseTime:      cur.CloseTime,
-		PreviousLedger: e.prevLedger.ID(),
-		Timestamp:      e.adaptor.Now(),
+		Position:       cur.Position,
+		TxSet:          txSet,
+		CloseTime:      e.closeTime.consensusCloseTime,
+		PreviousLedger: cur.PreviousLedger,
+		Timestamp:      now,
 	}
-	if err := e.adaptor.SignProposal(proposal); err == nil {
-		e.state.OurPosition = proposal
-		e.enqueueProposalBroadcastLocked(proposal)
+	if proposal.Position != 0xFFFFFFFF {
+		proposal.Position++
 	}
+	e.state.OurPosition = proposal
+	if proposal.Position == 0xFFFFFFFF || !e.signAndBroadcastProposalLocked(proposal) {
+		return
+	}
+	if !proposal.CloseTime.Equal(cur.CloseTime) {
+		slog.Info("our close-time bumped",
+			"t", "consensus",
+			"event", "ct-bump",
+			"seq", e.state.Round.Seq,
+			"old_ct_xrpl", protocol.RippleSeconds(cur.CloseTime),
+			"new_ct_xrpl", protocol.RippleSeconds(proposal.CloseTime),
+			"new_pos_seq", proposal.Position,
+		)
+	}
+}
+
+// A position change is local even when we cannot send it to peers.
+func (e *Engine) signAndBroadcastProposalLocked(proposal *consensus.Proposal) bool {
+	if e.mode != consensus.ModeProposing {
+		return false
+	}
+	nodeID, err := e.adaptor.GetValidatorKey()
+	if err != nil {
+		return false
+	}
+	proposal.NodeID = nodeID
+	if err := e.adaptor.SignProposal(proposal); err != nil {
+		return false
+	}
+	e.enqueueProposalBroadcastLocked(proposal)
+	return true
 }
 
 // checkConsensusState mirrors rippled's checkConsensus, returning
@@ -618,9 +642,14 @@ func (e *Engine) reproposeCurrentLocked() {
 //  6. else                                                     → No
 //
 // "stalled" requires haveCloseTimeConsensus and every dispute Stalled.
-func (e *Engine) checkConsensusState(roundTime time.Duration, agree, currentProposers int) consensusState {
+func (e *Engine) checkConsensusState(roundTime time.Duration, agree, currentProposers int) (consensusState, int) {
+	// Counting successors also expires stale support, even when agreement wins.
+	finished := 0
+	if e.prevLedger != nil && e.validationTracker != nil {
+		finished = e.validationTracker.proposersFinished(e.prevLedger)
+	}
 	if roundTime <= e.timing.LedgerMinConsensus {
-		return consensusStateNo
+		return consensusStateNo, finished
 	}
 
 	// 3/4 prev-proposers pause: with fewer than 3/4 of last round's proposers
@@ -628,7 +657,7 @@ func (e *Engine) checkConsensusState(roundTime time.Duration, agree, currentProp
 	// Skipped at prevProposers==0 so a 1-node soak can't freeze.
 	if e.prevProposers > 0 && currentProposers < (e.prevProposers*3/4) {
 		if roundTime < (e.prevRoundTime + e.timing.LedgerMinConsensus) {
-			return consensusStateNo
+			return consensusStateNo, finished
 		}
 	}
 
@@ -646,23 +675,22 @@ func (e *Engine) checkConsensusState(roundTime time.Duration, agree, currentProp
 		stalled = e.disputeTracker.allStalled(e.parms, proposing, e.peerUnchangedCounter)
 	}
 	if checkConsensusReached(agree, currentProposers, proposing, e.thresholds.MinConsensusPct, reachedMax, stalled) {
-		return consensusStateYes
+		return consensusStateYes, finished
 	}
 
 	// MovedOn denominator is current-round proposers (not prevProposers):
 	// peers stop proposing for our round as they advance.
 	if e.prevLedger != nil && e.validationTracker != nil {
-		finished := e.validationTracker.proposersFinished(e.prevLedger)
 		if checkConsensusReached(finished, currentProposers, false, e.thresholds.MinConsensusPct, reachedMax, false) {
-			return consensusStateMovedOn
+			return consensusStateMovedOn, finished
 		}
 	}
 
 	if e.timing.LedgerAbandonConsensus > 0 && e.abandonDeadlineExceeded(roundTime) {
-		return consensusStateExpired
+		return consensusStateExpired, finished
 	}
 
-	return consensusStateNo
+	return consensusStateNo, finished
 }
 
 // checkConsensusReached: true when agreeing/total meets minPct. Empty set
@@ -736,9 +764,8 @@ func (e *Engine) countAgreement() (agree, disagree int) {
 	return agree, disagree
 }
 
-// updatePosition runs the per-tx dispute re-vote and, if any vote flipped,
-// rebuilds ourTxSet from the inclusion decisions and rebroadcasts our
-// position. Caller must hold e.mu.
+// updatePosition rebuilds our transaction set when a dispute vote flips.
+// Caller must hold e.mu.
 func (e *Engine) updatePosition() {
 	e.purgePendingTrustLocked()
 	if e.state == nil {
@@ -751,7 +778,7 @@ func (e *Engine) updatePosition() {
 
 	proposing := e.mode == consensus.ModeProposing
 	disputeCount := e.disputeTracker.count()
-	changed := e.disputeTracker.updateOurVote(e.convergePercent(), proposing, e.parms)
+	changed := e.disputeTracker.updateOurVote(e.lastConvergePercent, proposing, e.parms)
 
 	if disputeCount > 0 || proposing {
 		var ourSetID consensus.TxSetID
@@ -765,7 +792,7 @@ func (e *Engine) updatePosition() {
 			"event", "update-position",
 			"seq", e.state.Round.Seq,
 			"mode", e.mode.String(),
-			"converge_pct", e.convergePercent(),
+			"converge_pct", e.lastConvergePercent,
 			"disputes", disputeCount,
 			"flipped", len(changed),
 			"our_txset", fmt.Sprintf("%x", ourSetID[:8]),
@@ -775,16 +802,7 @@ func (e *Engine) updatePosition() {
 		)
 	}
 
-	// Freshness re-proposal (rippled Consensus.h:1636-1642): when nothing
-	// flipped but our position has gone stale (older than ProposeInterval),
-	// re-emit it with a bumped seq and fresh timestamp so peers don't prune
-	// it at ProposeFreshness during a long round — losing it would drop our
-	// vote from every peer's tally exactly when convergence is hardest.
 	if len(changed) == 0 {
-		if proposing && e.state.OurPosition != nil && e.prevLedger != nil &&
-			e.adaptor.Now().Sub(e.state.OurPosition.Timestamp) >= e.timing.ProposeInterval {
-			e.reproposeCurrentLocked()
-		}
 		return
 	}
 
@@ -851,25 +869,6 @@ func (e *Engine) updatePosition() {
 
 	e.ourTxSet = newTxSet
 	e.acquiredTxSets[newTxSet.ID()] = newTxSet
-	// Emitting needs both OurPosition (for the seq bump) and prevLedger; a
-	// test harness without Start() has prevLedger nil — still update ourTxSet,
-	// just don't emit.
-	if proposing && e.state.OurPosition != nil && e.prevLedger != nil {
-		nodeID, _ := e.adaptor.GetValidatorKey()
-		proposal := &consensus.Proposal{
-			Round:          e.state.Round,
-			NodeID:         nodeID,
-			Position:       e.state.OurPosition.Position + 1,
-			TxSet:          newTxSet.ID(),
-			CloseTime:      e.state.OurPosition.CloseTime,
-			PreviousLedger: e.prevLedger.ID(),
-			Timestamp:      e.adaptor.Now(),
-		}
-		if err := e.adaptor.SignProposal(proposal); err == nil {
-			e.state.OurPosition = proposal
-			e.enqueueProposalBroadcastLocked(proposal)
-		}
-	}
 
 	// Refresh per-peer votes for peers whose position matches the new set.
 	trusted := e.trustedPredicate()

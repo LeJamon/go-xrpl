@@ -225,7 +225,7 @@ func TestConsensusAcceptancePublishesOpenAndClosedTogether(t *testing.T) {
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
-	svc.SetTxRelay(func([]byte) { close(replaying); <-release })
+	svc.SetTxRelay(func([32]byte, []byte) { close(replaying); <-release })
 	accepted := make(chan error, 1)
 	go func() {
 		_, err := svc.AcceptConsensusResult(t.Context(), parent, nil, nil, parent.CloseTime().Add(10*time.Second), true)

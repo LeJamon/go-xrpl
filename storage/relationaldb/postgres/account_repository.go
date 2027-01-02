@@ -80,7 +80,11 @@ func (r *accountTransactionRepository) queryAccountTxsPage(ctx context.Context, 
 	query := accountTxSelect
 	args := []any{options.Account.String()}
 
-	if options.Marker == nil {
+	if options.Marker != nil && options.InclusiveMarker {
+		adjacent := options.MarkerRange(markerCmp == ">")
+		args = append(args, adjacent.Min, adjacent.Max, options.Marker.LedgerSeq, options.Marker.TxnSeq)
+		query += " AND (at.ledger_seq BETWEEN $2 AND $3 OR (at.ledger_seq = $4 AND at.txn_seq " + markerCmp + "= $5))"
+	} else {
 		if options.MinLedger > 0 {
 			args = append(args, options.MinLedger)
 			query += fmt.Sprintf(" AND at.ledger_seq >= $%d", len(args))
@@ -90,21 +94,17 @@ func (r *accountTransactionRepository) queryAccountTxsPage(ctx context.Context, 
 			args = append(args, options.MaxLedger)
 			query += fmt.Sprintf(" AND at.ledger_seq <= $%d", len(args))
 		}
-	} else {
-		// A changed range bounds the continuation but never excludes the marker ledger.
-		args = append(args, options.Marker.LedgerSeq)
-		seqArg := len(args)
-		continuationBound := ""
-		if markerCmp == ">" && options.MaxLedger > 0 {
-			args = append(args, options.MaxLedger)
-			continuationBound = fmt.Sprintf(" AND at.ledger_seq <= $%d", len(args))
-		} else if markerCmp == "<" && options.MinLedger > 0 {
-			args = append(args, options.MinLedger)
-			continuationBound = fmt.Sprintf(" AND at.ledger_seq >= $%d", len(args))
+
+		if options.Marker != nil {
+			args = append(args, options.Marker.LedgerSeq, options.Marker.TxnSeq)
+			seqArg, txnArg := len(args)-1, len(args)
+			sequenceCmp := markerCmp
+			if options.Delegate != nil {
+				sequenceCmp += "="
+			}
+			query += fmt.Sprintf(" AND (at.ledger_seq %s $%d OR (at.ledger_seq = $%d AND at.txn_seq %s $%d))",
+				markerCmp, seqArg, seqArg, sequenceCmp, txnArg)
 		}
-		args = append(args, options.Marker.TxnSeq)
-		query += fmt.Sprintf(" AND ((at.ledger_seq %s $%d%s) OR (at.ledger_seq = $%d AND at.txn_seq %s= $%d))",
-			markerCmp, seqArg, continuationBound, seqArg, markerCmp, len(args))
 	}
 
 	query += " ORDER BY at.ledger_seq " + orderDir + ", at.txn_seq " + orderDir

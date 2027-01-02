@@ -111,7 +111,7 @@ func TestVariableLengthEncoding(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			result, err := encodeVariableLength(tc.length)
+			result, err := appendVariableLength(nil, tc.length)
 
 			if tc.expectError {
 				require.Error(t, err)
@@ -227,7 +227,7 @@ func TestVariableLengthRoundtrip(t *testing.T) {
 	for _, length := range lengths {
 		t.Run("", func(t *testing.T) {
 			// Encode
-			encoded, err := encodeVariableLength(length)
+			encoded, err := appendVariableLength(nil, length)
 			require.NoError(t, err)
 
 			// Decode

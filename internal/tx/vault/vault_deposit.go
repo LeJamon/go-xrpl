@@ -10,6 +10,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // VaultDeposit deposits assets into a vault.
@@ -75,16 +76,6 @@ func (v *VaultDeposit) RequiredAmendments() [][32]byte {
 	return [][32]byte{amendment.FeatureSingleAssetVault}
 }
 
-func (v *VaultDeposit) vaultIDBytes() ([32]byte, bool) {
-	var id [32]byte
-	b, err := hex.DecodeString(v.VaultID)
-	if err != nil || len(b) != 32 {
-		return id, false
-	}
-	copy(id[:], b)
-	return id, true
-}
-
 // Preclaim checks the vault exists, the deposited asset matches, the depositor
 // is authorized (private vaults), and holds enough of the asset.
 // Reference: rippled VaultDeposit::preclaim.
@@ -93,8 +84,8 @@ func (v *VaultDeposit) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConf
 	if err != nil {
 		return ter.TemBAD_SRC_ACCOUNT
 	}
-	vaultID, ok := v.vaultIDBytes()
-	if !ok {
+	vaultID, err := protocol.Hash256FromHex(v.VaultID)
+	if err != nil {
 		return ter.TemMALFORMED
 	}
 	vd, verr := readVault(view, keylet.VaultByID(vaultID))
@@ -295,8 +286,8 @@ func clampDeposit(ctx *tx.ApplyContext, vd *vaultData, vinfo *VaultLending, tota
 // Apply mints shares to the depositor in exchange for the deposited asset.
 // Reference: rippled VaultDeposit::doApply.
 func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) ter.Result {
-	vaultID, ok := v.vaultIDBytes()
-	if !ok {
+	vaultID, err := protocol.Hash256FromHex(v.VaultID)
+	if err != nil {
 		return ter.TefINTERNAL
 	}
 	vaultKey := keylet.VaultByID(vaultID)
@@ -373,39 +364,26 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	}
 
-	// Update the vault totals.
-	newTotal := assetsTotalN.Add(assetsDepositedN)
-	availN, _ := vaultNumberForRules(vd.AssetsAvailable, rules)
-	if !vinfo.FixedPrecision() {
-		vd.AssetsTotal = numberToString(newTotal)
-		vd.AssetsAvailable = numberToString(availN.Add(assetsDepositedN))
-	}
-
-	// Enforce the maximum after the increment.
-	if vd.AssetsMaximum != "" {
-		maxN, _ := vaultNumberForRules(vd.AssetsMaximum, rules)
-		if maxN.Signum() != 0 && newTotal.Cmp(maxN) > 0 {
-			return ter.TecLIMIT_EXCEEDED
-		}
-	}
-
+	var newTotal state.XRPLNumber
 	if vinfo.FixedPrecision() {
 		if result = CheckOptionalVaultInflow(vinfo, assetsDepositedN, rules); result != ter.TesSUCCESS {
 			return result
 		}
-		if result = UpdateVaultFixedBalances(ctx, vaultKey, assetsDepositedN, zeroNumberForRules(rules), zeroNumberForRules(rules), zeroNumberForRules(rules)); result != ter.TesSUCCESS {
+		zero := zeroNumberForRules(rules)
+		if result = adjustVaultFixedBalances(vd, assetsDepositedN, zero, zero, zero, rules); result != ter.TesSUCCESS {
 			return result
 		}
+		newTotal = fixedTotal(mustVaultNumber(vd.AssetsAvailable, rules), mustVaultNumber(vd.AssetsDeployed, rules))
 	} else {
-		if err := associateVaultAsset(vd, rules); err != nil {
-			return ter.TefINTERNAL
-		}
-		newVault, serr := serializeVaultForRules(vd, rules)
-		if serr != nil {
-			return ter.TefINTERNAL
-		}
-		if uerr := ctx.View.Update(vaultKey, newVault); uerr != nil {
-			return ter.TefINTERNAL
+		newTotal = assetsTotalN.Add(assetsDepositedN)
+		availN, _ := vaultNumberForRules(vd.AssetsAvailable, rules)
+		vd.AssetsTotal = numberToString(newTotal)
+		vd.AssetsAvailable = numberToString(availN.Add(assetsDepositedN))
+	}
+	if vd.AssetsMaximum != "" {
+		maxN, _ := vaultNumberForRules(vd.AssetsMaximum, rules)
+		if maxN.Signum() != 0 && newTotal.Cmp(maxN) > 0 {
+			return ter.TecLIMIT_EXCEEDED
 		}
 	}
 
@@ -425,5 +403,5 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) ter.Result {
 		return res
 	}
 
-	return ter.TesSUCCESS
+	return storeVaultBalances(ctx, vaultKey, vd)
 }

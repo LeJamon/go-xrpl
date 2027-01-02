@@ -83,13 +83,13 @@ func TestConditionMet_StandaloneSyncedPasses(t *testing.T) {
 }
 
 func TestConditionMet_NonStandaloneStaleValidated(t *testing.T) {
+	// Networked node, full, with a closed ledger, but no validated ledger →
+	// validated-ledger-age check fails with noCurrent.
 	m := newMockLedgerService()
-	m.validatedLedgerAge = types.MaxValidatedLedgerAge + time.Second
 	m.serverInfo = types.LedgerServerInfo{
-		ServerState:              "full",
-		ClosedLedgerSeq:          100,
-		HaveValidated:            true,
-		ValidatedLedgerCloseTime: rippleNow(),
+		ServerState:     "full",
+		ClosedLedgerSeq: 100,
+		HaveValidated:   false,
 	}
 	rpcErr := conditionMet(types.NeedsCurrentLedger, ctxWith(types.ApiVersion1, m))
 	require.NotNil(t, rpcErr)
@@ -146,14 +146,13 @@ func TestConditionMet_AmendmentBlockedBeatsUNL(t *testing.T) {
 
 func TestConditionMet_NonStandaloneFreshPasses(t *testing.T) {
 	m := newMockLedgerService()
-	m.validatedLedgerAge = types.MaxValidatedLedgerAge
 	m.serverInfo = types.LedgerServerInfo{
 		ServerState:              "full",
 		OpenLedgerSeq:            200,
 		ClosedLedgerSeq:          199,
 		HaveValidated:            true,
 		ValidatedLedgerSeq:       199,
-		ValidatedLedgerCloseTime: rippleNow() - 600,
+		ValidatedLedgerCloseTime: rippleNow(),
 	}
 	assert.Nil(t, conditionMet(types.NeedsCurrentLedger, ctxWith(types.ApiVersion1, m)))
 }

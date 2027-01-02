@@ -46,6 +46,7 @@ func (a *issue2065EmptyPoolAdaptor) BuildLedger(
 	closeTime time.Time,
 	closeTimeCorrect bool,
 	disputedTxs [][]byte,
+	roundTime time.Duration,
 ) (consensus.Ledger, error) {
 	// Keep the agreed set empty while supplying one disputed transaction to
 	// the real adaptor callback. This exercises successor replay without
@@ -53,7 +54,7 @@ func (a *issue2065EmptyPoolAdaptor) BuildLedger(
 	if len(a.successorBlob) != 0 {
 		disputedTxs = [][]byte{a.successorBlob}
 	}
-	return a.Adaptor.BuildLedger(ctx, parent, txSet, closeTime, closeTimeCorrect, disputedTxs)
+	return a.Adaptor.BuildLedger(ctx, parent, txSet, closeTime, closeTimeCorrect, disputedTxs, roundTime)
 }
 
 func (a *issue2065EmptyPoolAdaptor) SignValidation(validation *consensus.Validation) error {
@@ -207,8 +208,8 @@ func TestIssue2065AdaptorValidationDoesNotWaitForSpeculativeSuccessor(t *testing
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			base := newTestAdaptor(t)
-			t.Cleanup(base.realService().Stop)
+			base, svc := newTestAdaptorWithService(t)
+			t.Cleanup(svc.Stop)
 			base.SetOperatingMode(consensus.OpModeFull)
 
 			account := jtx.MasterAccount()
@@ -292,7 +293,7 @@ func TestIssue2065AdaptorValidationDoesNotWaitForSpeculativeSuccessor(t *testing
 			require.Equal(t, consensus.LedgerID(accepted.Hash()), signedValidation.LedgerID)
 			require.Equal(t, [32]byte{}, accepted.Header().TxHash,
 				"the agreed empty set must remain empty while successor work is blocked")
-			require.Equal(t, accepted.Hash(), base.realService().GetOpenLedger().ParentHash())
+			require.Equal(t, accepted.Hash(), svc.GetOpenLedger().ParentHash())
 			exists, err := base.ledgerService.OpenLedgerHasTx(hash)
 			require.NoError(t, err)
 			require.False(t, exists, "local input belongs to the deferred successor, not the skeleton")

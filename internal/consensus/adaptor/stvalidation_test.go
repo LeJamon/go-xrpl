@@ -614,6 +614,34 @@ func TestSignVerifyRoundTrip_AllOptionalFields(t *testing.T) {
 		"signature must verify against the reparsed wire bytes — divergence here means serializer and signing preimage disagree on field order")
 }
 
+func TestSignValidation_ExplicitZeroConsensusHashRoundTrip(t *testing.T) {
+	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
+	require.NoError(t, err)
+
+	absent, err := parseSTValidation(serializeSTValidation(buildTestValidation()))
+	require.NoError(t, err)
+	assert.False(t, absent.HasConsensusHash())
+
+	validation := buildTestValidation()
+	validation.SetConsensusHash([32]byte{})
+	require.True(t, validation.HasConsensusHash())
+	require.NoError(t, identity.SignValidation(validation))
+
+	msg := validationToMessage(validation)
+	fields := decodeValidationWireFields(t, msg.Validation)
+	index := validationWireFieldIndex(t, fields, validationFieldKey(typeHash256, fieldConsensusHash))
+	wantWire := appendFieldHeader(nil, typeHash256, fieldConsensusHash)
+	wantWire = append(wantWire, make([]byte, 32)...)
+	assert.Equal(t, wantWire, fields[index].wire)
+
+	parsed, err := parseSTValidation(msg.Validation)
+	require.NoError(t, err)
+	assert.True(t, parsed.HasConsensusHash())
+	assert.Equal(t, [32]byte{}, parsed.ConsensusHash)
+	assert.True(t, bytes.Contains(parsed.SigningData, wantWire))
+	require.NoError(t, verifyValidation(parsed))
+}
+
 // TestSFieldTypeCodes_MatchRippled pins R6b.4: every type constant in
 // stvalidation.go must match rippled's SField.h values. Off-by-N is
 // latent only until a validation field of that type is added; a future

@@ -48,9 +48,14 @@ type Transaction struct {
 	Status           TransactionStatus `json:"status"`
 	ReceiveTimestamp uint64            `json:"receive_timestamp,omitempty"`
 	Deferred         bool              `json:"deferred,omitempty"`
+	DeferredSet      bool              `json:"-"`
 }
 
 func (t *Transaction) Type() MessageType { return TypeTransaction }
+
+func (t *Transaction) HasDeferred() bool {
+	return t != nil && (t.DeferredSet || t.Deferred)
+}
 
 // Transactions is a collection of transactions.
 type Transactions struct {

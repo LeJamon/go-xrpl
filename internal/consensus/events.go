@@ -104,7 +104,7 @@ type ProposalReceivedEvent struct {
 
 func (e *ProposalReceivedEvent) Type() EventType { return EventProposalReceived }
 
-// ValidationReceivedEvent is emitted when a validation is received.
+// ValidationReceivedEvent is emitted when a validation is received or issued.
 type ValidationReceivedEvent struct {
 	Validation *Validation
 	Trusted    bool
@@ -177,6 +177,8 @@ type EventBus struct {
 	subscribers []EventSubscriber
 	eventCh     chan Event
 	doneCh      chan struct{}
+	stopCh      chan struct{}
+	reliableWG  sync.WaitGroup
 	started     bool
 	stopped     bool
 	dropped     atomic.Uint64
@@ -192,6 +194,7 @@ func NewEventBus(bufferSize int) *EventBus {
 		subscribers: make([]EventSubscriber, 0),
 		eventCh:     make(chan Event, bufferSize),
 		doneCh:      make(chan struct{}),
+		stopCh:      make(chan struct{}),
 	}
 }
 
@@ -229,6 +232,27 @@ func (eb *EventBus) Publish(event Event) bool {
 	}
 }
 
+// PublishReliable queues an event, waiting for buffer space when necessary.
+func (eb *EventBus) PublishReliable(event Event) bool {
+	eb.mu.Lock()
+	if !eb.started || eb.stopped {
+		eb.mu.Unlock()
+		return false
+	}
+	eb.reliableWG.Add(1)
+	eventCh := eb.eventCh
+	stopCh := eb.stopCh
+	eb.mu.Unlock()
+	defer eb.reliableWG.Done()
+
+	select {
+	case eventCh <- event:
+		return true
+	case <-stopCh:
+		return false
+	}
+}
+
 // DroppedEvents returns the cumulative count of events shed because the buffer
 // was full.
 func (eb *EventBus) DroppedEvents() uint64 { return eb.dropped.Load() }
@@ -254,14 +278,24 @@ func (eb *EventBus) Start() error {
 // Stop stops the event bus after delivering every event accepted before stop.
 func (eb *EventBus) Stop() {
 	eb.mu.Lock()
-	if !eb.stopped {
-		eb.stopped = true
-		close(eb.eventCh)
-		if !eb.started {
-			close(eb.doneCh)
-		}
+	if eb.stopped {
+		done := eb.doneCh
+		eb.mu.Unlock()
+		<-done
+		return
 	}
+	eb.stopped = true
+	started := eb.started
 	done := eb.doneCh
+	close(eb.stopCh)
+	eb.mu.Unlock()
+
+	eb.reliableWG.Wait()
+	eb.mu.Lock()
+	close(eb.eventCh)
+	if !started {
+		close(eb.doneCh)
+	}
 	eb.mu.Unlock()
 	<-done
 }

@@ -50,13 +50,12 @@ type Components struct {
 	ValidatorListPoller *validatorlist.SitePoller
 
 	// trustMergeMu serializes source snapshots through their adaptor update.
-	// Publisher callbacks already hold the aggregator mutex, so reload must
-	// merge from the cached publisher snapshot rather than call back into it.
 	trustMergeMu                 sync.Mutex
 	staticValidators             []consensus.NodeID
 	staticMasterKeys             [][33]byte
 	publisherValidators          []consensus.NodeID
 	publisherMasterKeys          [][33]byte
+	publisherListings            [][33]byte
 	configuredPublisherKeys      [][33]byte
 	configuredPublisherSites     []string
 	configuredPublisherThreshold int
@@ -87,8 +86,8 @@ type Components struct {
 }
 
 // validatorListTickInterval is how often Components.Start fires
-// ValidatorList.Tick to promote future-dated rotations and re-emit
-// OnChange. 30s keeps the wake-up cost low while still bounding the lag
+// ValidatorList.Tick to promote future-dated rotations.
+// 30s keeps the wake-up cost low while still bounding the lag
 // between a rotation's effective time and trusted-set update to half a
 // minute in the worst case.
 const validatorListTickInterval = 30 * time.Second
@@ -352,7 +351,7 @@ func (c *Components) stop() {
 		if c.manifestStore != nil {
 			stored := manifest.StoredManifests{
 				Validators: persistedManifests(c.ValidatorManifests, func(master [33]byte) bool {
-					if c.Adaptor != nil && c.Adaptor.IsTrusted(consensus.CalcNodeID(master)) {
+					if c.Adaptor != nil && c.Adaptor.IsListed(consensus.CalcNodeID(master)) {
 						return true
 					}
 					return c.ValidatorList != nil && c.ValidatorList.IsMasterListed(master)
@@ -373,15 +372,14 @@ func (c *Components) stop() {
 }
 
 func persistedManifests(cache *manifest.Cache, keep func([33]byte) bool) [][]byte {
-	if cache == nil {
+	if cache == nil || keep == nil {
 		return nil
 	}
 	var out [][]byte
 	for _, entry := range cache.Snapshot() {
-		if !entry.Revoked() && (keep == nil || !keep(entry.MasterKey())) {
-			continue
+		if keep(entry.MasterKey()) {
+			out = append(out, entry.Serialized())
 		}
-		out = append(out, entry.Serialized())
 	}
 	return out
 }
@@ -507,12 +505,6 @@ func NewFromConfig(
 		for i, k := range publisherKeys {
 			pkSlice[i] = validatorlist.PublisherKey(k)
 		}
-		var saveRevocation func([]byte) error
-		if adder, ok := manifestStore.(manifest.PublisherAdder); ok {
-			saveRevocation = func(raw []byte) error {
-				return adder.AddPublisher(context.Background(), raw)
-			}
-		}
 		vlAgg, err = validatorlist.New(validatorlist.Config{
 			PublisherKeys:        pkSlice,
 			SiteURIs:             append([]string(nil), appCfg.Validators.ValidatorListSites...),
@@ -520,8 +512,10 @@ func NewFromConfig(
 			StaticValidatorCount: len(masterKeys),
 			ValidatorManifests:   validatorManifests,
 			PublisherManifests:   publisherManifests,
-			SaveRevocation:       saveRevocation,
-			Logger:               slog.Default().With("component", "validator-list-aggregator"),
+			SaveRevocation: func(raw []byte) error {
+				return manifestStore.Add(context.Background(), manifest.StoredManifests{Publishers: [][]byte{raw}})
+			},
+			Logger: slog.Default().With("component", "validator-list-aggregator"),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("validator-list aggregator: %w", err)
@@ -543,22 +537,22 @@ func NewFromConfig(
 		// Source vote stances from the same amendment table the ledger service
 		// resyncs from validated ledgers, so operator veto/upvote ([amendments]
 		// config) drives consensus voting.
-		Table: ledgerSvc.Table(),
-		// The operator's [voting] stanza.
-		FeeVote:          feeVoteFromConfig(appCfg.Voting, appCfg.FeeDefault),
+		Table:            ledgerSvc.Table(),
+		FeeVote:          feeVoteFromConfig(appCfg.Voting),
 		RelayValidations: parseRelayValidationsPolicy(appCfg.RelayValidations),
 		RelayProposals:   parseRelayProposalsPolicy(appCfg.RelayProposals),
 	}
 	if vlAgg != nil {
 		adaptorCfg.UNLBlocked = vlAgg.IsUNLBlocked
 		adaptorCfg.QuorumUnavailable = vlAgg.IsQuorumUnavailable
-		adaptorCfg.RefreshUNL = vlAgg.Tick
+		adaptorCfg.RefreshUNL = vlAgg.RefreshTrust
 		// Listed-but-untrusted signers (published below the trust
 		// threshold) get their validations stored by the engine so a later
 		// trust change promotes what was already seen.
 		adaptorCfg.Listed = vlAgg.IsListed
 	}
 	adaptor := New(adaptorCfg)
+	overlay.SetProposalOffset(adaptor.CloseOffset)
 
 	// Seed the local token manifest after durable validator state has loaded.
 	if identity != nil && identity.Manifest != nil {
@@ -570,7 +564,9 @@ func NewFromConfig(
 			"t", "adaptor.NewFromConfig")
 	}
 
-	engine := rcl.NewEngine(adaptor, rcl.DefaultConfig())
+	engineConfig := rcl.DefaultConfig()
+	engineConfig.ValidationSweepInterval = appCfg.ResolvedSweepInterval()
+	engine := rcl.NewEngine(adaptor, engineConfig)
 
 	engine.SetLedgerAncestryProvider(newAncestryProvider(ledgerSvc))
 
@@ -582,6 +578,7 @@ func NewFromConfig(
 		inboundClock:         inbound.SystemClock,
 		inboundSweepInterval: appCfg.ResolvedSweepInterval(),
 	}, routerDeps{
+		ledgers:               ledgerSvc,
 		consensusControlInbox: overlay.ConsensusControlMessages(),
 		serviceInbox:          overlay.Messages(),
 		txInbox:               overlay.TxMessages(),
@@ -590,16 +587,19 @@ func NewFromConfig(
 		manifests:             validatorManifests,
 		overlay:               overlay,
 		manifestClassify: func(master [33]byte) manifest.ManifestRateLimitCapPolicy {
-			nodeID := consensus.CalcNodeID(master)
-			if adaptor.IsTrusted(nodeID) || adaptor.IsListed(nodeID) {
+			if adaptor.IsListed(consensus.CalcNodeID(master)) {
 				return manifest.Uncapped
 			}
 			return manifest.Capped
+		},
+		saveListedManifests: func(wires [][]byte) error {
+			return manifestStore.Add(context.Background(), manifest.StoredManifests{Validators: wires})
 		},
 		manifestUntrustedLimit: &maxUntrustedCount,
 		validatorList:          vlAgg,
 		serveMemory:            res.ServeMemory,
 		catchupDeps: catchupDeps{
+			ledgers:      ledgerSvc,
 			peerSessions: overlay,
 			floor:        res.Floor,
 			history: &historyPolicy{
@@ -740,12 +740,8 @@ func wireValidatorListTrust(c *Components) {
 	if c.ValidatorList == nil {
 		return
 	}
-	c.ValidatorList.OnChange(func(publisherNodes []consensus.NodeID, publisherMasters [][33]byte) {
-		c.updatePublisherTrust(publisherNodes, publisherMasters)
-	})
+	c.ValidatorList.OnMembershipChange(c.updatePublisherTrust)
 	c.ValidatorList.Tick()
-	publisherNodes, publisherMasters := c.ValidatorList.TrustedValidators()
-	c.updatePublisherTrust(publisherNodes, publisherMasters)
 }
 
 // consensusServerState maps the operating mode and consensus role to the
@@ -788,10 +784,6 @@ func (c *Components) StaticTrustedMasterKeys() [][33]byte {
 // When a publisher-trust aggregator is wired, the push is the union of
 // the new static set and the latest publisher callback snapshot. When no
 // aggregator is wired the static set is pushed verbatim.
-//
-// SIGHUP-driven config reload calls this; publisher events do NOT —
-// they go through the aggregator's OnChange callback wired in
-// NewFromConfig.
 func (c *Components) ReloadStaticValidators(validators []consensus.NodeID, masterKeys [][33]byte) {
 	var identity *ValidatorIdentity
 	if c.Adaptor != nil {
@@ -810,12 +802,13 @@ func (c *Components) ReloadStaticValidators(validators []consensus.NodeID, maste
 	}
 }
 
-func (c *Components) updatePublisherTrust(validators []consensus.NodeID, masterKeys [][33]byte) {
+func (c *Components) updatePublisherTrust(validators []consensus.NodeID, masterKeys, listed [][33]byte) {
 	c.trustMergeMu.Lock()
 	defer c.trustMergeMu.Unlock()
 
 	c.publisherValidators = append([]consensus.NodeID(nil), validators...)
 	c.publisherMasterKeys = append([][33]byte(nil), masterKeys...)
+	c.publisherListings = append([][33]byte(nil), listed...)
 	c.applyMergedTrustLocked()
 }
 
@@ -834,7 +827,7 @@ func (c *Components) applyMergedTrustLocked() {
 		c.publisherValidators,
 		c.publisherMasterKeys,
 	)
-	c.Adaptor.SetTrustedValidators(merged, mergedMasters)
+	c.Adaptor.setTrustedValidators(merged, mergedMasters, c.publisherListings)
 }
 
 func (c *Components) ValidateValidatorReload(publisherKeys [][33]byte, publisherSites []string, publisherThreshold, staticValidatorCount int) error {
@@ -916,9 +909,7 @@ func excludeLocalValidator(validators []consensus.NodeID, masterKeys [][33]byte,
 
 // mergeValidators returns the deduplicated union of two
 // (validators, masterKeys) pairs, sorted by master key for
-// determinism. Used to combine the static [validators] config (held
-// constant across publisher-list churn) with the publisher-derived
-// trusted set on every aggregator OnChange callback.
+// determinism.
 //
 // The two inputs are assumed already index-aligned (validators[i]
 // derives from masterKeys[i] via consensus.CalcNodeID); the merged
@@ -1011,6 +1002,10 @@ func OverlayOptionsFromConfig(appCfg *config.Config) []peermanagement.Option {
 		peermanagement.WithMaxInbound(maxInbound),
 		peermanagement.WithMaxOutbound(maxOutbound),
 		peermanagement.WithIPLimit(appCfg.Overlay.IPLimit),
+		peermanagement.WithTrackingTimeouts(
+			time.Duration(appCfg.Overlay.MaxUnknownTime)*time.Second,
+			time.Duration(appCfg.Overlay.MaxDivergedTime)*time.Second,
+		),
 		peermanagement.WithOutboundRetainedBytes(outboundRetainedBytes),
 	)
 
@@ -1116,10 +1111,8 @@ func peerLimits(maxPeers int, wantIncoming bool) (int, int, int) {
 	return maxPeers, maxPeers - maxOutbound, maxOutbound
 }
 
-// feeVoteFromConfig maps the effective fee configuration onto the adaptor's
-// stance while retaining per-field presence.
-func feeVoteFromConfig(v config.VotingConfig, feeDefault *int) FeeVoteStance {
-	stance := FeeVoteStance{
+func feeVoteFromConfig(v config.VotingConfig) FeeVoteStance {
+	return FeeVoteStance{
 		SmartEscrow:         v.SmartEscrowVotes(),
 		BaseFee:             uint64(v.ReferenceFee),
 		ReserveBase:         uint32(v.AccountReserve),
@@ -1128,11 +1121,6 @@ func feeVoteFromConfig(v config.VotingConfig, feeDefault *int) FeeVoteStance {
 		ReserveBaseSet:      v.AccountReserveSet,
 		ReserveIncrementSet: v.OwnerReserveSet,
 	}
-	if feeDefault != nil {
-		stance.BaseFee = uint64(*feeDefault)
-		stance.BaseFeeSet = true
-	}
-	return stance
 }
 
 // ParseValidatorListPublisherKeys decodes the `validator_list_keys`

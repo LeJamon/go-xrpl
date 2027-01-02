@@ -7,24 +7,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/servestats"
 )
 
 const maxRetainedBytes = int64(^uint64(0) >> 1)
-
-var serveDurationBucketBounds = [...]float64{1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1, 10}
-
-// ServeDurationStats is a bounded cumulative duration distribution. Buckets
-// use seconds as their upper bounds; observations above the final bound are
-// represented by Count without an additional bucket.
-type ServeDurationStats struct {
-	Count   uint64
-	Sum     time.Duration
-	Buckets [8]uint64
-}
-
-// ServeDurationBucketBounds returns the upper bounds, in seconds, for
-// ServeDurationStats.Buckets.
-func ServeDurationBucketBounds() [8]float64 { return serveDurationBucketBounds }
 
 // ServeSchedulerConfig controls a ServeScheduler's worker and retention
 // limits. A zero MaxBytes or PerPeerBytes disables that byte limit.
@@ -35,19 +22,6 @@ type ServeSchedulerConfig struct {
 	PerPeerActive int
 	MaxBytes      int64
 	PerPeerBytes  int64
-}
-
-// ServeSchedulerStats is a point-in-time view of scheduler occupancy and
-// cumulative task outcomes.
-type ServeSchedulerStats struct {
-	Queued        int
-	Active        int
-	RetainedBytes int64
-	Dropped       uint64
-	Completed     uint64
-	Canceled      uint64
-	QueueWait     ServeDurationStats
-	Service       ServeDurationStats
 }
 
 // ServeScheduler bounds expensive peer-serving work independently from the
@@ -88,8 +62,8 @@ type ServeScheduler struct {
 	dropped   atomic.Uint64
 	completed atomic.Uint64
 	canceled  atomic.Uint64
-	queueWait ServeDurationStats
-	service   ServeDurationStats
+	queueWait servestats.Duration
+	service   servestats.Duration
 
 	stopContextHook func() bool
 
@@ -169,9 +143,9 @@ func (s *ServeScheduler) Pending() int {
 }
 
 // Snapshot returns scheduler occupancy and cumulative task outcomes.
-func (s *ServeScheduler) Snapshot() ServeSchedulerStats {
+func (s *ServeScheduler) Snapshot() servestats.Scheduler {
 	s.mu.Lock()
-	stats := ServeSchedulerStats{
+	stats := servestats.Scheduler{
 		Queued:        s.pending,
 		Active:        s.activeCount,
 		RetainedBytes: s.retainedBytes,
@@ -279,20 +253,6 @@ func (s *ServeScheduler) submitOwned(
 	s.signalLocked()
 	s.mu.Unlock()
 	return serveAccepted
-}
-
-func recordServeDuration(stats *ServeDurationStats, elapsed time.Duration) {
-	if elapsed < 0 {
-		elapsed = 0
-	}
-	stats.Count++
-	stats.Sum += elapsed
-	seconds := elapsed.Seconds()
-	for i, bound := range serveDurationBucketBounds {
-		if seconds <= bound {
-			stats.Buckets[i]++
-		}
-	}
 }
 
 func (s *ServeScheduler) bytesAvailableLocked(peerID PeerID, retainedBytes int64) bool {
@@ -553,7 +513,7 @@ func (s *ServeScheduler) takeLocked() (serveTask, bool) {
 		queue[0] = serveTask{}
 		now := time.Now()
 		if !task.submittedAt.IsZero() {
-			recordServeDuration(&s.queueWait, now.Sub(task.submittedAt))
+			s.queueWait.Observe(now.Sub(task.submittedAt))
 		}
 		task.startedAt = now
 		if len(queue) == 1 {
@@ -606,7 +566,7 @@ func (s *ServeScheduler) finish(task serveTask, completed bool) {
 	}
 	s.releaseRetainedBytesLocked(task.peerID, task.retainedBytes)
 	if !task.startedAt.IsZero() {
-		recordServeDuration(&s.service, finishedAt.Sub(task.startedAt))
+		s.service.Observe(finishedAt.Sub(task.startedAt))
 	}
 	if completed {
 		s.completed.Add(1)

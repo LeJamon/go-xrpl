@@ -168,7 +168,7 @@ func testCheckCashFlowDeletedLine(t *testing.T, issuerSeed, casherSeed, limitFie
 	} else {
 		require.Greater(t, state.CompareAccountIDs(casher.ID, issuer.ID), 0)
 	}
-	limit, ok := deletedLine.FinalFields[limitField].(map[string]any)
+	limit, ok := deletedLine.FinalFields()[limitField].(map[string]any)
 	require.True(t, ok, "%s must be an issued amount", limitField)
 	require.Equal(t, "9999999999999999e80", limit["value"])
 	require.Equal(t, "USD", limit["currency"])

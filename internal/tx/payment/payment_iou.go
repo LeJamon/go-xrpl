@@ -335,6 +335,7 @@ func (p *Payment) ApplyExactIOUFlow(ctx *tx.ApplyContext, senderID, destID [20]b
 		WithOpenLedger(ctx.Config.IsViewOpen()),
 		WithNumberContext(ctx.NumberContext()),
 		WithOffersConsidered(ctx.Config.OffersConsidered),
+		WithoutRippleCalcCatch(),
 	)
 	if rc.Result != ter.TesSUCCESS {
 		return rc.Result

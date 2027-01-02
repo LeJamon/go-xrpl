@@ -34,7 +34,7 @@ func (s *Service) rememberLocalChildReplayProof(ctx context.Context, parent, chi
 	if err != nil {
 		return false, err
 	}
-	if !stateMap.IsBacked() {
+	if !stateMap.IsBacked() || stateMap.HasResidentOnlyLeaves() {
 		return false, nil
 	}
 	stateRoot, err := child.StateMapHash()

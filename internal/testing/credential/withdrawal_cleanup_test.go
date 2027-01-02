@@ -147,8 +147,8 @@ func TestCleanupCredentialWithdrawals(t *testing.T) {
 				if strings.EqualFold(node.LedgerIndex, hex.EncodeToString(f.object.Key[:])) {
 					found = true
 					require.Equal(t, "ModifiedNode", node.NodeType)
-					require.Equal(t, "1000000", fmt.Sprint(node.PreviousFields[field]))
-					require.Equal(t, "999900", fmt.Sprint(node.FinalFields[field]))
+					require.Equal(t, "1000000", fmt.Sprint(node.PreviousFields()[field]))
+					require.Equal(t, "999900", fmt.Sprint(node.FinalFields()[field]))
 				}
 			}
 			require.True(t, found)

@@ -220,8 +220,8 @@ func assertWithdrawalObjectTransition(t *testing.T, result jtx.TxResult, object 
 		if node.LedgerIndex != wantIndex || node.LedgerEntryType != objectType(field) || node.NodeType != "ModifiedNode" {
 			continue
 		}
-		require.Equal(t, fmt.Sprint(assetWithdrawalDeposit), fmt.Sprint(node.PreviousFields[field]))
-		require.Equal(t, fmt.Sprint(assetWithdrawalDeposit-assetWithdrawalAmount), fmt.Sprint(node.FinalFields[field]))
+		require.Equal(t, fmt.Sprint(assetWithdrawalDeposit), fmt.Sprint(node.PreviousFields()[field]))
+		require.Equal(t, fmt.Sprint(assetWithdrawalDeposit-assetWithdrawalAmount), fmt.Sprint(node.FinalFields()[field]))
 		return
 	}
 	t.Fatalf("modified %s node %s missing from withdrawal metadata", field, wantIndex)

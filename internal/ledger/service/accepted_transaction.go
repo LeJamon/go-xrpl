@@ -7,7 +7,9 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 const (
@@ -86,6 +88,19 @@ func ParseAcceptedTransaction(data []byte) *AcceptedTransaction {
 		accepted.result = ter.TemMALFORMED
 	}
 	return accepted
+}
+
+func (a *AcceptedTransaction) amendmentActivation() ([32]byte, bool) {
+	if a.result != ter.TesSUCCESS || a.transaction["TransactionType"] != "EnableAmendment" {
+		return [32]byte{}, false
+	}
+	flags, _ := a.transaction["Flags"].(uint32)
+	if flags&(pseudo.TfGotMajority|pseudo.TfLostMajority) != 0 {
+		return [32]byte{}, false
+	}
+	hash, _ := a.transaction["Amendment"].(string)
+	id, err := protocol.Hash256FromHex(hash)
+	return id, err == nil
 }
 
 func validateAcceptedTransaction(blob []byte, fields map[string]any) error {

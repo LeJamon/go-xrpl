@@ -19,6 +19,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
+	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/keylet"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -592,14 +593,22 @@ func TestService_FastLoadRestoresPersistedValidatedLedger(t *testing.T) {
 }
 
 func TestService_FastLoadSameHeightSwitchRemainsProvisionalUntilValidated(t *testing.T) {
+	t.Run("replacement reaches quorum", func(t *testing.T) { testFastLoadReplacement(t, false) })
+	t.Run("child reaches quorum first", func(t *testing.T) { testFastLoadReplacement(t, true) })
+}
+
+func testFastLoadReplacement(t *testing.T, validateChildFirst bool) {
 	ctx := context.Background()
 	db := newTestNodeStore(t, 10_000)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	rm := newTestRepositories(t, ctx)
 
+	startup := genesis.DefaultConfig()
+	startup.Amendments = [][32]byte{amendment.FeatureDID}
 	writer, err := New(Config{
+		Startup:       StartupConfig{Mode: StartupFresh},
 		Standalone:    true,
-		GenesisConfig: genesis.DefaultConfig(),
+		GenesisConfig: startup,
 		NodeStore:     db,
 		SHAMapFamily:  backend.New(db),
 		RelationalDB:  rm,
@@ -611,7 +620,10 @@ func TestService_FastLoadSameHeightSwitchRemainsProvisionalUntilValidated(t *tes
 	writer.FlushPersists()
 	writer.Stop()
 
+	table := amendment.NewTable()
+	table.Veto(amendment.FeatureDID)
 	svc, err := New(Config{
+		Table:         table,
 		Standalone:    false,
 		GenesisConfig: genesis.DefaultConfig(),
 		NodeStore:     db,
@@ -626,6 +638,8 @@ func TestService_FastLoadSameHeightSwitchRemainsProvisionalUntilValidated(t *tes
 	loaded := svc.GetValidatedLedger()
 	require.NotNil(t, loaded)
 	loadedHash := loaded.Hash()
+	require.True(t, table.IsEnabled(amendment.FeatureDID))
+	require.False(t, table.IsEnabled(amendment.FeatureAMM))
 	require.True(t, svc.IsFastLoadProvisional())
 	require.False(t, svc.NeedsInitialSync())
 
@@ -638,7 +652,12 @@ func TestService_FastLoadSameHeightSwitchRemainsProvisionalUntilValidated(t *tes
 	require.NoError(t, err)
 	txMap, err := loaded.TxMapSnapshot()
 	require.NoError(t, err)
+	data, err := pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{Amendments: [][32]byte{amendment.FeatureAMM}})
+	require.NoError(t, err)
+	require.NoError(t, stateMap.Put(keylet.Amendments().Key, data))
 	replacementHeader := loaded.Header()
+	replacementHeader.AccountHash, err = stateMap.Hash()
+	require.NoError(t, err)
 	replacementHeader.Validated = false
 	replacementHeader.CloseFlags ^= header.LCFNoConsensusTime
 	replacementHeader.Hash = header.CalculateHash(replacementHeader)
@@ -662,6 +681,21 @@ func TestService_FastLoadSameHeightSwitchRemainsProvisionalUntilValidated(t *tes
 	require.Same(t, loaded, svc.GetValidatedLedger())
 	require.True(t, svc.IsFastLoadProvisional())
 
+	require.True(t, table.IsEnabled(amendment.FeatureDID))
+	require.False(t, table.IsEnabled(amendment.FeatureAMM))
+	if validateChildFirst {
+		seq, err := svc.AcceptConsensusResult(ctx, replacement, nil, nil, replacement.CloseTime().Add(time.Second), true)
+		require.NoError(t, err)
+		child := svc.GetClosedLedger()
+		require.Equal(t, replacementHash, child.ParentHash())
+		svc.SetValidatedLedgerAt(seq, child.Hash(), child.CloseTime())
+		require.Equal(t, child.Hash(), svc.GetValidatedLedger().Hash())
+		require.False(t, svc.IsFastLoadProvisional())
+		require.False(t, table.IsEnabled(amendment.FeatureDID))
+		require.True(t, table.IsEnabled(amendment.FeatureAMM))
+		require.True(t, table.IsVetoed(amendment.FeatureDID))
+		return
+	}
 	validated := make(chan [32]byte, 1)
 	svc.SetOnValidatedLedger(func(seq uint32, hash, _ [32]byte) {
 		if seq == replacement.Sequence() {
@@ -678,6 +712,9 @@ func TestService_FastLoadSameHeightSwitchRemainsProvisionalUntilValidated(t *tes
 		t.Fatal("same-height validated-ledger replacement was not notified")
 	}
 	require.True(t, svc.GetValidatedLedger().IsValidated())
+	require.False(t, table.IsEnabled(amendment.FeatureDID))
+	require.True(t, table.IsEnabled(amendment.FeatureAMM))
+	require.True(t, table.IsVetoed(amendment.FeatureDID))
 	require.False(t, svc.IsFastLoadProvisional())
 	require.False(t, svc.NeedsInitialSync())
 
@@ -760,7 +797,7 @@ func TestService_VerifyStoredSHAMapRebalancesBelowRoot(t *testing.T) {
 	require.NoError(t, err)
 	frontier, _, err := svc.buildStoredSHAMapFrontier(
 		ctx,
-		[][32]byte{rootChild},
+		[]storedSHAMapNode{{hash: rootChild, depth: 1}},
 		4*storedSHAMapFrontierTasksPerWorker,
 		shamap.TypeState,
 		svc.nodeStore.database().Fetch,
@@ -1077,7 +1114,7 @@ func TestService_StoredSHAMapFrontierIsBounded(t *testing.T) {
 	const target = 32
 	frontier, outstanding, err := svc.buildStoredSHAMapFrontier(
 		ctx,
-		[][32]byte{rootChild},
+		[]storedSHAMapNode{{hash: rootChild, depth: 1}},
 		target,
 		shamap.TypeState,
 		svc.nodeStore.database().Fetch,
@@ -1114,11 +1151,11 @@ func TestService_StoredSHAMapFrontierSplitsEveryRootBranch(t *testing.T) {
 	require.NoError(t, err)
 	inner, ok := rootNode.(shamap.InnerNodeReader)
 	require.True(t, ok)
-	branches := make([][32]byte, 0, shamap.BranchFactor)
+	branches := make([]storedSHAMapNode, 0, shamap.BranchFactor)
 	for branch := range shamap.BranchFactor {
 		child, childErr := inner.ChildHash(branch)
 		require.NoError(t, childErr)
-		branches = append(branches, child)
+		branches = append(branches, storedSHAMapNode{hash: child, depth: 1})
 	}
 
 	frontier, outstanding, err := svc.buildStoredSHAMapFrontier(
@@ -1170,11 +1207,11 @@ func TestService_StoredSHAMapFrontierRedistributesUnusedCapacity(t *testing.T) {
 	require.NoError(t, err)
 	inner, ok := rootNode.(shamap.InnerNodeReader)
 	require.True(t, ok)
-	branches := make([][32]byte, 0, shamap.BranchFactor)
+	branches := make([]storedSHAMapNode, 0, shamap.BranchFactor)
 	for branch := range shamap.BranchFactor {
 		child, childErr := inner.ChildHash(branch)
 		require.NoError(t, childErr)
-		branches = append(branches, child)
+		branches = append(branches, storedSHAMapNode{hash: child, depth: 1})
 	}
 
 	const target = 4 * storedSHAMapFrontierTasksPerWorker

@@ -47,7 +47,7 @@ func (p *issue1677EngineProbe) CanAcceptLedger(id consensus.LedgerID) (bool, err
 }
 
 func TestRouter_Issue1677ConsensusRecoveryCallbackDoesNotReenterEngineLock(t *testing.T) {
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	a, _ := newRecordingAdaptor(t, svc)
 	a.SetOperatingMode(consensus.OpModeFull)
 
@@ -71,7 +71,7 @@ func TestRouter_Issue1677ConsensusRecoveryCallbackDoesNotReenterEngineLock(t *te
 		entered: make(chan consensus.LedgerID, 1),
 		result:  make(chan issue1677CanAcceptResult, 1),
 	}
-	r := NewRouter(probe, a, nil)
+	r := NewRouter(probe, a, nil, withService(svc))
 	require.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
 
 	type builtTarget struct {

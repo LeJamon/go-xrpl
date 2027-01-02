@@ -19,11 +19,10 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus/adaptor"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/internal/rpc"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
+	"github.com/LeJamon/go-xrpl/protocol"
 	kvpebble "github.com/LeJamon/go-xrpl/storage/kvstore/pebble"
 	"github.com/LeJamon/go-xrpl/storage/nodestore"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
@@ -380,28 +379,32 @@ func setupStorage(
 	}
 
 	dbPath := cfg.DatabasePath
+	if dbPath == "" {
+		return db, nil, nil
+	}
+	initialVotes := configuredAmendmentVotes(cfg.Amendments, log)
 	if strings.HasPrefix(dbPath, "postgres://") || strings.HasPrefix(dbPath, "postgresql://") {
 		pgConfig := relationaldb.NewConfig()
 		pgConfig.ConnectionString = dbPath
 
 		var err error
-		repoManager, err = postgres.NewRepositoryManager(ctx, pgConfig)
+		repoManager, err = postgres.NewRepositoryManagerWithVotes(ctx, pgConfig, initialVotes)
 		if err != nil {
 			return db, nil, fmt.Errorf("initialize PostgreSQL database: %w", err)
 		}
 		log.Info("PostgreSQL connected", "purpose", "transaction indexing")
-	} else if dbPath != "" {
+	} else {
 		// Default: auto-create SQLite databases at the given directory
 		// path, applying the operator's [sqlite] tuning.
 		journalMode, synchronous, tempStore := cfg.SQLite.EffectiveSettings()
 		var err error
-		repoManager, err = sqlitedb.NewRepositoryManager(ctx, dbPath, sqlitedb.Settings{
+		repoManager, err = sqlitedb.NewRepositoryManagerWithVotes(ctx, dbPath, sqlitedb.Settings{
 			JournalMode:      journalMode,
 			Synchronous:      synchronous,
 			TempStore:        tempStore,
 			PageSize:         cfg.SQLite.PageSize,
 			JournalSizeLimit: cfg.SQLite.JournalSizeLimit,
-		})
+		}, initialVotes)
 		if err != nil {
 			return db, nil, fmt.Errorf("initialize SQLite database at %q: %w", dbPath, err)
 		}
@@ -412,23 +415,6 @@ func setupStorage(
 	}
 
 	return db, repoManager, nil
-}
-
-// newTxBroadcaster returns a callback that wire-encodes a raw transaction blob
-// and broadcasts it to peers. Shared by the RPC-submit relay (SetTxBroadcaster)
-// and the post-LCL recovered-tx relay (SetTxRelay), which are byte-identical.
-func newTxBroadcaster(overlay *peermanagement.Overlay) func([]byte) {
-	return func(txBlob []byte) {
-		txMsg := &message.Transaction{
-			RawTransaction: txBlob,
-			Status:         message.TxStatusCurrent,
-		}
-		frame, err := message.EncodeFrame(txMsg)
-		if err != nil {
-			return
-		}
-		overlay.Broadcast(frame)
-	}
 }
 
 // HTTP transport timeouts. httpWriteTimeout must stay strictly greater than
@@ -666,55 +652,79 @@ func applyValidatorReloadContextWithGate(
 	)
 }
 
-// buildTable constructs the live amendment table from the operator's
-// [amendments] config and any persisted runtime votes. Config preferences are
-// applied first, then persisted votes (from the `feature` RPC) override them so
-// runtime changes win across restarts — mirroring rippled, where the FeatureVotes
-// DB takes precedence over the config stanzas. Unknown names are logged and
-// ignored. The returned table owns operator veto/upvote and the enabled/blocked
-// state, and is shared between the ledger service and the consensus adaptor.
-func buildTable(ctx context.Context, cfg config.AmendmentsConfig, repo relationaldb.RepositoryManager, log xrpllog.Logger) *amendment.Table {
-	t := amendment.NewTable()
-	for _, name := range cfg.Upvote {
+func configuredAmendmentVotes(cfg config.AmendmentsConfig, log xrpllog.Logger) []relationaldb.AmendmentVoteRecord {
+	var votes []relationaldb.AmendmentVoteRecord
+	upvotes := make(map[[32]byte]bool, len(cfg.Upvote))
+	add := func(name string, vetoed bool) {
 		f := amendment.FeatureByName(name)
 		if f == nil {
-			log.Warn("unknown amendment in [amendments].upvote; ignoring", "name", name)
-			continue
+			log.Warn("unknown amendment in [amendments], ignoring", "name", name)
+			return
 		}
-		t.UpVote(f.ID)
-		t.AddEntry(f.ID, f.Name)
+		if !vetoed {
+			upvotes[f.ID] = true
+		} else if upvotes[f.ID] {
+			log.Warn("ignoring configured veto for an upvoted amendment", "name", name)
+			return
+		}
+		votes = append(votes, relationaldb.AmendmentVoteRecord{
+			Amendment: protocol.Hash256Hex(f.ID), Name: f.Name, Vetoed: vetoed,
+		})
+	}
+	for _, name := range cfg.Upvote {
+		add(name, false)
 	}
 	for _, name := range cfg.Veto {
-		f := amendment.FeatureByName(name)
-		if f == nil {
-			log.Warn("unknown amendment in [amendments].veto; ignoring", "name", name)
-			continue
+		add(name, true)
+	}
+	return votes
+}
+
+// A persistent vote store owns all preferences, including an empty set.
+// Replaying config here would recreate unsupported entries after a veto.
+func buildTable(ctx context.Context, cfg config.AmendmentsConfig, repo relationaldb.RepositoryManager, log xrpllog.Logger) (*amendment.Table, error) {
+	var votes []*relationaldb.AmendmentVoteRecord
+	if repo == nil {
+		for _, vote := range configuredAmendmentVotes(cfg, log) {
+			votes = append(votes, &vote)
 		}
-		t.Veto(f.ID)
+	} else {
+		store := repo.Amendment()
+		if store == nil {
+			return nil, errors.New("amendment vote repository unavailable")
+		}
+		var err error
+		votes, err = store.LoadAmendmentVotes(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("load amendment votes: %w", err)
+		}
 	}
 
-	if repo == nil || repo.Amendment() == nil {
-		return t
-	}
-	recs, err := repo.Amendment().LoadAmendmentVotes(ctx)
-	if err != nil {
-		log.Warn("failed to load persisted amendment votes; using config only", "err", err)
-		return t
-	}
-	for _, rec := range recs {
-		idBytes, derr := hex.DecodeString(rec.Amendment)
-		if derr != nil || len(idBytes) != 32 {
-			log.Warn("skipping malformed persisted amendment vote", "amendment", rec.Amendment)
+	t := amendment.NewTable()
+	for _, vote := range votes {
+		if vote == nil {
+			return nil, errors.New("empty amendment vote record")
+		}
+		id, err := protocol.Hash256FromHex(vote.Amendment)
+		if err != nil {
+			return nil, fmt.Errorf("invalid amendment ID %q: %w", vote.Amendment, err)
+		}
+		feature := amendment.FeatureByID(id)
+		supported := feature != nil && feature.IsSupported()
+		if !supported && vote.Vetoed {
 			continue
 		}
-		var id [32]byte
-		copy(id[:], idBytes)
-		if rec.Vetoed {
+		if !supported || vote.Name != "" {
+			t.AddEntry(id, vote.Name)
+		}
+		if supported && feature.Vote == amendment.VoteObsolete {
+			continue
+		}
+		if vote.Vetoed {
 			t.Veto(id)
 		} else {
 			t.UpVote(id)
-			t.AddEntry(id, rec.Name)
 		}
 	}
-	return t
+	return t, nil
 }

@@ -109,6 +109,12 @@ func (c *catchupReplayCoordinator) armHistoryBackfill() {
 		if skipped == historySkipBudget {
 			return
 		}
+		// A save can overtake an active walk. Re-resolve the next gap on
+		// the next tick unless this ledger is needed as a skip-list anchor.
+		if cursor.resume == 0 && svc.HasSavedHistoryOnly(target.seq, target.hash) {
+			c.historyBackfill.Finish(cursor)
+			return
+		}
 		var (
 			held     *ledger.Ledger
 			err      error
@@ -197,7 +203,8 @@ func (c *catchupReplayCoordinator) armHistoryBackfill() {
 			c.discardHistoryAcquisition(candidate, "newer_history_target")
 		}
 	}
-	if c.registry.CountReason(inbound.ReasonHistory) >= 1 || c.registry.isAcquiring(target.hash) {
+	if c.registry.CountReason(inbound.ReasonHistory) >= 1 || c.registry.isAcquiring(target.hash) ||
+		c.admission.catchupRetryBlocked(target.hash, time.Now()) {
 		return
 	}
 	peer, ok := c.admission.resolveAcquisitionPeer(target.seq, target.hash, target.peerID)

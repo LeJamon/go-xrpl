@@ -1,5 +1,8 @@
 # NFT invariant page reuse
 
+> The Go 1.24.4 commands date from [revision `21b29e5a9`](https://github.com/LeJamon/go-xrpl/tree/21b29e5a901c6416841f2a64a4fca142401b2da4).
+> Use that checkout when reproducing this report.
+
 `checkValidNFTokenPage` retains the initial successful before/after parses for
 one entry and reuses them for the lost-link check. It does not cache decoded
 pages across entries or transactions. Parse errors, validation order, the
@@ -44,7 +47,7 @@ although a production apply table may prune an unchanged entry earlier.
 | deleted | 1 | 0 | 2,111 → 2,275 | 1,648 → 1,648 | 32 → 32 |
 | deleted | 32 | 256 | 215,096 → 215,695 | 175,681 → 175,681 | 1,056 → 1,056 |
 
-[All 36 measured cases](nft-invariant-page-reuse.csv) include parse counts and
+[All 36 measured cases](https://github.com/LeJamon/go-xrpl/blob/main/docs/performance/nft-invariant-page-reuse.csv) include parse counts and
 allocation results. For modified 32-token pages with 256-byte URIs, the median
 fell from 849,382 to 431,432 ns/op (49.2%), and allocations from 4,232 to 2,116.
 Insertion/deletion retains one parse and unchanged allocation counts; timing

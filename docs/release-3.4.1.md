@@ -73,7 +73,7 @@ default votes. Its generator requires the clean private checkout and pins
 Go-only entries under both capability profiles.
 
 The seven source inputs in
-[`internal/testutil/rippled/source.go`](../internal/testutil/rippled/source.go)
+[`internal/testutil/rippled/source.go`](https://github.com/LeJamon/go-xrpl/blob/main/internal/testutil/rippled/source.go)
 are also byte-identical. Definitions, ledger flags and schema/style tests now
 check their pinned 3.4.1 SHA-256 values. They prefer the clean private checkout;
 `GOXRPL_ORACLE_DIR` can select its absolute path explicitly. A selected wrong

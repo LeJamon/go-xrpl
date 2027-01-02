@@ -90,34 +90,46 @@ func TestTxQForkCopiesQueueStateAndAliases(t *testing.T) {
 	}
 }
 
-func TestTxQForkRejectsMalformedSyntheticCandidate(t *testing.T) {
-	q := mustNew(DefaultConfig())
-	accountID := [20]byte{1}
-	accountQueue := newAccountQueue(accountID)
-	sourceTxn := &seqTx{seq: 1, fee: "10"}
-	candidate := &candidate{
-		Txn:              sourceTxn,
-		blob:             []byte{0x01},
-		TxID:             [32]byte{1},
-		Account:          accountID,
-		FeeLevel:         FeeLevel(BaseLevel),
-		SeqProxy:         NewSeqProxySequence(1),
-		RetriesRemaining: RetriesAllowed,
-	}
-	accountQueue.Add(candidate)
-	q.byAccount[accountID] = accountQueue
-	q.insertByFee(candidate)
-	originalBlob := bytes.Clone(candidate.blob)
+func TestTxQForkRejectsMalformedCandidate(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		txn       tx.Transaction
+		blob      []byte
+		validated bool
+	}{
+		{name: "synthetic", txn: &seqTx{seq: 1, fee: "10"}, blob: []byte{1}},
+		{name: "unvalidated", blob: []byte{1}},
+		{name: "missing validated blob", validated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := mustNew(DefaultConfig())
+			accountID := [20]byte{1}
+			accountQueue := newAccountQueue(accountID)
+			c := &candidate{
+				Txn:              tc.txn,
+				blob:             bytes.Clone(tc.blob),
+				blobValidated:    tc.validated,
+				TxID:             [32]byte{1},
+				Account:          accountID,
+				FeeLevel:         FeeLevel(BaseLevel),
+				SeqProxy:         NewSeqProxySequence(1),
+				RetriesRemaining: RetriesAllowed,
+			}
+			accountQueue.Add(c)
+			q.byAccount[accountID] = accountQueue
+			q.insertByFee(c)
 
-	fork, err := q.Fork()
-	if err == nil || fork != nil {
-		t.Fatalf("Fork = (%p, %v), want no fork and a malformed-transaction error", fork, err)
-	}
-	if q.Size() != 1 || q.byFee[0] != candidate || q.byID[candidate.TxID] != candidate {
-		t.Fatal("source indexes changed after rejected fork")
-	}
-	if !bytes.Equal(candidate.blob, originalBlob) || candidate.Txn != sourceTxn {
-		t.Fatal("source candidate changed after rejected fork")
+			fork, err := q.Fork()
+			if err == nil || fork != nil {
+				t.Fatalf("Fork = (%p, %v), want no fork and a malformed-transaction error", fork, err)
+			}
+			if q.Size() != 1 || q.byFee[0] != c || q.byID[c.TxID] != c {
+				t.Fatal("source indexes changed after rejected fork")
+			}
+			if !bytes.Equal(c.blob, tc.blob) || c.Txn != tc.txn {
+				t.Fatal("source candidate changed after rejected fork")
+			}
+		})
 	}
 }
 

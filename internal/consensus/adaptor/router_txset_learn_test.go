@@ -19,6 +19,7 @@ import (
 )
 
 type failingOpenLedgerTxLookup struct {
+	adaptorLedgers
 	err error
 }
 
@@ -35,10 +36,10 @@ func (f failingOpenLedgerTxLookup) OpenLedgerHasTx([32]byte) (bool, error) {
 // un-sourceable, prolonging the network-wide stall this issue tracks.
 func TestRouter_TxSetAcquire_LearnsTransaction(t *testing.T) {
 	engine := &mockEngine{}
-	a := newTestAdaptor(t)
+	a, svc := newTestAdaptorWithService(t)
 	inbox := make(chan *peermanagement.InboundMessage, 10)
 
-	router := newTestRouter(engine, a, inbox)
+	router := newTestRouter(engine, a, inbox, withService(svc))
 	ctx := t.Context()
 	go router.Run(ctx)
 
@@ -111,10 +112,38 @@ func TestRouter_TxSetAcquire_LearnsTransaction(t *testing.T) {
 		"acquired relay must consume peers already known to hold the transaction")
 }
 
-func TestRouterLearnTxFromLeafStopsOnMembershipError(t *testing.T) {
+func TestRouterLearnTxFromLeafUsesCanonicalIdentity(t *testing.T) {
 	f := newRouterFixture(t, withEngine(&mockEngine{}))
-	a, router := f.adaptor, f.router
-	a.txLookup = failingOpenLedgerTxLookup{err: errors.New("injected transaction membership failure")}
+	overlay := &transactionRelayRecorder{}
+	f.router.overlay = overlay
+	_, id, blob := txSetLearningTestData(t)
+	require.Contains(t, []byte{0x22, 0x24}, blob[3])
+	reordered := append([]byte(nil), blob[3:8]...)
+	reordered = append(reordered, blob[:3]...)
+	reordered = append(reordered, blob[8:]...)
+
+	f.router.txSeen.claim(id, 6)
+	f.router.txSetAcquirer.learnTxFromLeaf(5, txLeafWire(reordered))
+	require.True(t, adaptorHasTx(t, f.adaptor, id))
+	got, included, deferred, ok := f.svc.TransactionForRelay(id)
+	require.True(t, ok)
+	require.True(t, included)
+	require.False(t, deferred)
+	require.Equal(t, blob, got)
+	f.router.RelayRecoveredTransaction(id, blob)
+	require.Len(t, overlay.relays, 1)
+	require.Equal(t, map[peermanagement.PeerID]struct{}{6: {}}, overlay.relays[0].toSkip)
+	_, decoded := decodeFrame(t, overlay.relays[0].frame)
+	require.Equal(t, blob, decoded.(*message.Transaction).RawTransaction)
+}
+
+func TestRouterLearnTxFromLeafStopsOnMembershipError(t *testing.T) {
+	f := newRouterFixture(t, withEngine(&mockEngine{}), withAdaptorConfig(func(cfg *Config) {
+		cfg.LedgerService = failingOpenLedgerTxLookup{
+			adaptorLedgers: cfg.LedgerService,
+			err:            errors.New("injected transaction membership failure"),
+		}
+	}))
 
 	env := jtx.NewTestEnv(t)
 	env.SetVerifySignatures(true)
@@ -136,10 +165,10 @@ func TestRouterLearnTxFromLeafStopsOnMembershipError(t *testing.T) {
 	wireNodes, err := sm.WalkWireNodes()
 	require.NoError(t, err)
 	for _, node := range wireNodes {
-		router.txSetAcquirer.learnTxFromLeaf(5, node.Data)
+		f.router.txSetAcquirer.learnTxFromLeaf(5, node.Data)
 	}
 
-	exists, err := a.ledgerService.OpenLedgerHasTx(txHash)
+	exists, err := f.svc.OpenLedgerHasTx(txHash)
 	require.NoError(t, err)
 	require.False(t, exists, "membership lookup failure must stop before resubmission")
 }

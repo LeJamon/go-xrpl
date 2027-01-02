@@ -77,8 +77,7 @@ func TestReproByteDiff_DirPagination(t *testing.T) {
 		t.Fatalf("SerializeMetadata pagination: %v", err)
 	}
 	fmt.Printf("\nGOXRPL_PAGINATION_META_HEX (%d bytes): %s\n", len(pb), strings.ToUpper(hex.EncodeToString(pb)))
-	metaMap := tx.MetadataToMap(pag.Metadata)
-	jsonBytes, _ := json.MarshalIndent(metaMap, "", "  ")
+	jsonBytes, _ := json.MarshalIndent(pag.Metadata, "", "  ")
 	fmt.Printf("\n=== GOXRPL META JSON (33rd TS — pagination) ===\n%s\n", string(jsonBytes))
 	env.Close()
 }
@@ -127,8 +126,7 @@ func TestReproByteDiff_ModifyExistingTrustLine(t *testing.T) {
 			t.Fatalf("SerializeMetadata first: %v", err)
 		}
 		fmt.Printf("\nGOXRPL FIRST_META_BLOB_HEX (%d bytes): %s\n", len(fb), strings.ToUpper(hex.EncodeToString(fb)))
-		metaMap := tx.MetadataToMap(first.Metadata)
-		jsonBytes, _ := json.MarshalIndent(metaMap, "", "  ")
+		jsonBytes, _ := json.MarshalIndent(first.Metadata, "", "  ")
 		fmt.Printf("\n=== GOXRPL META JSON (1st tx — 5-node CREATE) ===\n%s\n", string(jsonBytes))
 	}
 	env.Close()
@@ -147,8 +145,7 @@ func TestReproByteDiff_ModifyExistingTrustLine(t *testing.T) {
 		}
 		t.Logf("META_BLOB hex (%d bytes): %s", len(metaBlob), strings.ToUpper(hex.EncodeToString(metaBlob)))
 		// Dump as JSON for structural compare with rippled JSON
-		metaMap := tx.MetadataToMap(target.Metadata)
-		jsonBytes, _ := json.MarshalIndent(metaMap, "", "  ")
+		jsonBytes, _ := json.MarshalIndent(target.Metadata, "", "  ")
 		fmt.Printf("\n=== GOXRPL META JSON ===\n%s\n", string(jsonBytes))
 	}
 	env.Close()

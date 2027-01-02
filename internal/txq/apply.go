@@ -107,6 +107,7 @@ func (q *TxQ) Apply(ctx ApplyContext, txn tx.Transaction, txID [32]byte, account
 	storedFlags := originalFlags &^ tx.TapRETRY
 	isDryRun := originalFlags&tx.TapDRY_RUN != 0
 	var blob []byte
+	var blobValidated bool
 	if !isDryRun {
 		canonicalTxn, canonicalBlob, canonicalID, canonicalAccount, canonicalErr := canonicalSubmission(txn, txID, account)
 		if canonicalErr != nil {
@@ -119,6 +120,8 @@ func (q *TxQ) Apply(ctx ApplyContext, txn tx.Transaction, txID [32]byte, account
 			canonicalBlob = append([]byte(nil), txn.GetRawBytes()...)
 			canonicalID = txID
 			canonicalAccount = account
+		} else {
+			blobValidated = true
 		}
 		txn = canonicalTxn
 		blob = canonicalBlob
@@ -324,10 +327,10 @@ func (q *TxQ) Apply(ctx ApplyContext, txn tx.Transaction, txID [32]byte, account
 			return ApplyResult{Result: ter.TelCAN_NOT_QUEUE_BLOCKED, Applied: false}
 		}
 
-		// Check replacement fee (requires higher fee to replace).
-		// Reference: TxQ.cpp:898-930
 		if replacingCandidate != nil {
-			requiredRetryLevel := FeeLevel(mulDiv(uint64(replacingCandidate.FeeLevel), 100+uint64(q.config.RetrySequencePercent), 100))
+			// The retry factor wraps at 32 bits before the wider multiplication.
+			factor := 100 + q.config.RetrySequencePercent
+			requiredRetryLevel := FeeLevel(mulDiv(uint64(replacingCandidate.FeeLevel), uint64(factor), 100))
 			if feeLevel <= requiredRetryLevel {
 				return ApplyResult{Result: ter.TelCAN_NOT_QUEUE_FEE, Applied: false}
 			}
@@ -594,6 +597,7 @@ func (q *TxQ) Apply(ctx ApplyContext, txn tx.Transaction, txID [32]byte, account
 		consequences,
 	)
 	candidate.blob = append([]byte(nil), blob...)
+	candidate.blobValidated = blobValidated
 	if _, ok := txn.(syntheticTransaction); ok {
 		candidate.Txn = txn
 	}

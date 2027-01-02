@@ -31,17 +31,8 @@ func BindStandaloneAcquisitions(ctx context.Context, services *types.ServiceCont
 
 // GetLedgerBySequence returns a ledger by its sequence number
 func (a *LedgerServiceAdapter) GetLedgerBySequence(seq uint32) (types.LedgerReader, error) {
-	l, err := a.svc.GetLedgerBySequence(seq)
-	if err != nil {
-		return nil, err
-	}
-	if l.IsOpen() {
-		l, err = l.Snapshot()
-		if err != nil {
-			return nil, err
-		}
-	}
-	return &ledgerReaderAdapter{l: l}, nil
+	_, reader, err := a.GetLedgerViewBySeq(seq)
+	return reader, err
 }
 
 // GetLedgerByHash returns a ledger by its hash
@@ -72,6 +63,8 @@ type ledgerReaderAdapter struct {
 }
 
 var _ types.LedgerDataSource = (*ledgerReaderAdapter)(nil)
+
+func (a *ledgerReaderAdapter) LedgerView() types.LedgerStateView { return a.l }
 
 func (a *ledgerReaderAdapter) Sequence() uint32 {
 	return a.l.Sequence()
@@ -175,25 +168,26 @@ func (a *LedgerServiceAdapter) GetClosedLedgerView() (types.LedgerStateView, err
 	return l, nil
 }
 
-// GetValidatedLedgerView returns nil until the first validated ledger is available.
-func (a *LedgerServiceAdapter) GetValidatedLedgerView() types.LedgerStateReader {
-	if l := a.svc.GetValidatedLedger(); l != nil {
-		return l
+func (a *LedgerServiceAdapter) GetLedgerViewByShortcut(ctx context.Context, shortcut string) (types.LedgerStateView, types.LedgerReader, error) {
+	l, _, err := a.svc.ResolveLedger(ctx, shortcut)
+	if err != nil {
+		return nil, nil, err
 	}
-	return nil
+	return l, &ledgerReaderAdapter{l: l}, nil
 }
 
-// GetOpenLedgerView returns an immutable snapshot of the current open ledger.
-func (a *LedgerServiceAdapter) GetOpenLedgerView() (types.LedgerStateView, error) {
+// GetOpenLedgerView returns an immutable snapshot of the current open ledger,
+// plus its metadata reader.
+func (a *LedgerServiceAdapter) GetOpenLedgerView() (types.LedgerStateView, types.LedgerReader, error) {
 	l := a.svc.GetOpenLedger()
 	if l == nil {
-		return nil, fmt.Errorf("no open ledger available")
+		return nil, nil, fmt.Errorf("no open ledger available")
 	}
 	snapshot, err := l.Snapshot()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return snapshot, nil
+	return snapshot, &ledgerReaderAdapter{l: snapshot}, nil
 }
 
 // GetLedgerViewBySeq returns a state view of the ledger with the given
@@ -202,6 +196,12 @@ func (a *LedgerServiceAdapter) GetLedgerViewBySeq(seq uint32) (types.LedgerState
 	l, err := a.svc.GetLedgerBySequence(seq)
 	if err != nil {
 		return nil, nil, err
+	}
+	if l.IsOpen() {
+		l, err = l.Snapshot()
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	return l, &ledgerReaderAdapter{l: l}, nil
 }

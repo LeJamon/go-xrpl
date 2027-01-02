@@ -16,3 +16,12 @@ record rather than editing history.
 | [0007](0007-native-secp256k1.md) | Native libsecp256k1 for all secp256k1 operations | Accepted |
 | [0008](0008-sync-and-ledger-acquisition.md) | Sync, catch-up and ledger acquisition | Accepted |
 | [0009](0009-concurrency-model.md) | Concurrency model | Accepted |
+| [0010](0010-portable-codecs.md) | Portable codecs and native seed decoding | Accepted |
+
+## Current source locations
+
+The source locations in older records reflect the tree at the time.
+For the reference checkout used by [0001](0001-rippled-as-specification.md),
+see the [current pin and upgrade procedure](../upgrading-rippled.md).
+The engine described in [0003](0003-single-writer-engine.md) now lives in
+[`internal/tx/engine`](https://github.com/LeJamon/go-xrpl/tree/main/internal/tx/engine).

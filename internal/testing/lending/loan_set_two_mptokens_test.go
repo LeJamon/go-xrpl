@@ -53,18 +53,18 @@ func requireLoanSetAccountMetadata(t *testing.T, node *tx.AffectedNode, beforeBa
 	require.Equal(t, "ModifiedNode", node.NodeType)
 	require.Equal(t, "AccountRoot", node.LedgerEntryType)
 	if fee != 0 {
-		require.Equal(t, fmt.Sprint(beforeBalance), node.PreviousFields["Balance"])
-		require.Equal(t, fmt.Sprint(beforeBalance-fee), node.FinalFields["Balance"])
-		require.Equal(t, beforeSequence, node.PreviousFields["Sequence"])
-		require.Equal(t, beforeSequence+1, node.FinalFields["Sequence"])
+		require.Equal(t, fmt.Sprint(beforeBalance), node.PreviousFields()["Balance"])
+		require.Equal(t, fmt.Sprint(beforeBalance-fee), node.FinalFields()["Balance"])
+		require.Equal(t, beforeSequence, node.PreviousFields()["Sequence"])
+		require.Equal(t, beforeSequence+1, node.FinalFields()["Sequence"])
 	} else {
-		require.NotContains(t, node.PreviousFields, "Balance")
-		require.NotContains(t, node.PreviousFields, "Sequence")
-		require.Equal(t, fmt.Sprint(beforeBalance), node.FinalFields["Balance"])
-		require.Equal(t, beforeSequence, node.FinalFields["Sequence"])
+		require.NotContains(t, node.PreviousFields(), "Balance")
+		require.NotContains(t, node.PreviousFields(), "Sequence")
+		require.Equal(t, fmt.Sprint(beforeBalance), node.FinalFields()["Balance"])
+		require.Equal(t, beforeSequence, node.FinalFields()["Sequence"])
 	}
-	require.Equal(t, beforeOwnerCount, node.PreviousFields["OwnerCount"])
-	require.Equal(t, uint32(int64(beforeOwnerCount)+int64(ownerDelta)), node.FinalFields["OwnerCount"])
+	require.Equal(t, beforeOwnerCount, node.PreviousFields()["OwnerCount"])
+	require.Equal(t, uint32(int64(beforeOwnerCount)+int64(ownerDelta)), node.FinalFields()["OwnerCount"])
 }
 
 func requireLoanSetFailureMetadata(t *testing.T, result jtx.TxResult, account *jtx.Account, beforeBalance uint64, beforeSequence uint32) {
@@ -77,10 +77,10 @@ func requireLoanSetFailureMetadata(t *testing.T, result jtx.TxResult, account *j
 	require.Equal(t, "AccountRoot", node.LedgerEntryType)
 	accountKey := keylet.Account(account.AccountID())
 	require.Equal(t, strings.ToUpper(hex.EncodeToString(accountKey.Key[:])), node.LedgerIndex)
-	require.Equal(t, fmt.Sprint(beforeBalance), node.PreviousFields["Balance"])
-	require.Equal(t, fmt.Sprint(beforeBalance-result.Fee), node.FinalFields["Balance"])
-	require.Equal(t, beforeSequence, node.PreviousFields["Sequence"])
-	require.Equal(t, beforeSequence+1, node.FinalFields["Sequence"])
+	require.Equal(t, fmt.Sprint(beforeBalance), node.PreviousFields()["Balance"])
+	require.Equal(t, fmt.Sprint(beforeBalance-result.Fee), node.FinalFields()["Balance"])
+	require.Equal(t, beforeSequence, node.PreviousFields()["Sequence"])
+	require.Equal(t, beforeSequence+1, node.FinalFields()["Sequence"])
 }
 
 func requireLoanSetLedgerRollback(t *testing.T, f *loanSetAssetFixture, before map[[32]byte][]byte) {
@@ -102,43 +102,43 @@ func requireLoanSetSuccessMetadata(t *testing.T, result jtx.TxResult, f *loanSet
 	require.NotNil(t, loanNode)
 	require.Equal(t, "CreatedNode", loanNode.NodeType)
 	require.Equal(t, "Loan", loanNode.LedgerEntryType)
-	require.Equal(t, f.borrower.Address, loanNode.NewFields["Borrower"])
-	require.Equal(t, "1", loanNode.NewFields["LoanOriginationFee"])
-	require.Equal(t, "1000", loanNode.NewFields["PrincipalOutstanding"])
-	require.Equal(t, uint32(1), loanNode.NewFields["PaymentRemaining"])
+	require.Equal(t, f.borrower.Address, loanNode.NewFields()["Borrower"])
+	require.Equal(t, "1", loanNode.NewFields()["LoanOriginationFee"])
+	require.Equal(t, "1000", loanNode.NewFields()["PrincipalOutstanding"])
+	require.Equal(t, uint32(1), loanNode.NewFields()["PaymentRemaining"])
 
 	brokerNode := loanSetMetadataNode(result, keylet.Keylet{Key: f.brokerKey})
 	require.NotNil(t, brokerNode)
 	require.Equal(t, "ModifiedNode", brokerNode.NodeType)
 	require.Equal(t, "LoanBroker", brokerNode.LedgerEntryType)
-	require.Equal(t, "1000", brokerNode.FinalFields["DebtTotal"])
-	require.Equal(t, uint32(2), brokerNode.FinalFields["LoanSequence"])
-	require.Equal(t, uint32(1), brokerNode.FinalFields["OwnerCount"])
+	require.Equal(t, "1000", brokerNode.FinalFields()["DebtTotal"])
+	require.Equal(t, uint32(2), brokerNode.FinalFields()["LoanSequence"])
+	require.Equal(t, uint32(1), brokerNode.FinalFields()["OwnerCount"])
 
 	vaultNode := loanSetMetadataNode(result, f.vaultKey)
 	require.NotNil(t, vaultNode)
 	require.Equal(t, "ModifiedNode", vaultNode.NodeType)
 	require.Equal(t, "Vault", vaultNode.LedgerEntryType)
-	require.Equal(t, "9000", vaultNode.FinalFields["AssetsAvailable"])
-	require.Equal(t, "10000", vaultNode.FinalFields["AssetsTotal"])
+	require.Equal(t, "9000", vaultNode.FinalFields()["AssetsAvailable"])
+	require.Equal(t, "10000", vaultNode.FinalFields()["AssetsTotal"])
 
 	for _, account := range []*jtx.Account{f.borrower, f.owner} {
 		node := loanSetMetadataNode(result, f.holdingKey(account))
 		require.NotNil(t, node)
 		require.Equal(t, "CreatedNode", node.NodeType)
 		require.Equal(t, "MPToken", node.LedgerEntryType)
-		require.Equal(t, account.Address, node.NewFields["Account"])
+		require.Equal(t, account.Address, node.NewFields()["Account"])
 		wantAmount := "999"
 		if account == f.owner {
 			wantAmount = "1"
 		}
-		require.Equal(t, wantAmount, node.NewFields["MPTAmount"])
+		require.Equal(t, wantAmount, node.NewFields()["MPTAmount"])
 	}
 	vaultHoldingNode := loanSetMetadataNode(result, f.holdingKey(vaultAccount))
 	require.NotNil(t, vaultHoldingNode)
 	require.Equal(t, "ModifiedNode", vaultHoldingNode.NodeType)
 	require.Equal(t, "MPToken", vaultHoldingNode.LedgerEntryType)
-	require.Equal(t, "9000", vaultHoldingNode.FinalFields["MPTAmount"])
+	require.Equal(t, "9000", vaultHoldingNode.FinalFields()["MPTAmount"])
 
 	createdMPTokens := 0
 	deletedMPTokens := 0

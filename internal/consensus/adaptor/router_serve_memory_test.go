@@ -179,7 +179,7 @@ func TestLedgerServeOpenLedgerDoesNotFlushDirtyMaps(t *testing.T) {
 	for _, kind := range []message.LedgerInfoType{message.LedgerInfoBase, message.LedgerInfoAsNode, message.LedgerInfoTxNode} {
 		t.Run(fmt.Sprint(kind), func(t *testing.T) {
 			fixture := newRouterServeFixture(t, false)
-			svc := fixture.router.adaptor.realService()
+			svc := fixture.svc
 			open := svc.GetOpenLedger()
 			require.NotNil(t, open)
 			require.True(t, open.IsOpen())

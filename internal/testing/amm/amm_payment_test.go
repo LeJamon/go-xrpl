@@ -432,11 +432,11 @@ func TestAMMID(t *testing.T) {
 		if node.NodeType != "ModifiedNode" || node.LedgerEntryType != "AccountRoot" {
 			continue
 		}
-		if node.FinalFields == nil || node.FinalFields["Account"] != ammAcc.Address {
+		if node.FinalFields() == nil || node.FinalFields()["Account"] != ammAcc.Address {
 			continue
 		}
-		gotAMMID, ok := node.FinalFields["AMMID"].(string)
-		require.True(t, ok, "AMM AccountRoot metadata missing AMMID: %#v", node.FinalFields)
+		gotAMMID, ok := node.FinalFields()["AMMID"].(string)
+		require.True(t, ok, "AMM AccountRoot metadata missing AMMID: %#v", node.FinalFields())
 		require.Equal(t, ammIDHex, gotAMMID)
 		foundAMMAccount = true
 	}

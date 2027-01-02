@@ -226,9 +226,9 @@ func TestRouterSignatureSuppressionRetriesAfterCleanupTransition(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			adaptor, _ := routerMixedRuleService(t, tc.initialValidatedCleanup)
+			adaptor, svc := routerMixedRuleService(t, tc.initialValidatedCleanup)
 			nextAdaptor, _ := newRouterRuleService(t, tc.nextCleanup)
-			router := NewRouter(&mockEngine{}, adaptor, nil)
+			router := NewRouter(&mockEngine{}, adaptor, nil, withService(svc))
 			blob := routerRoleSignedLoanSet(t, tc.signatureCleanup)
 
 			direct := router.handleTransaction(routerTransactionMessage(t, blob, 1))
@@ -259,10 +259,10 @@ func TestRouterSignatureSuppressionRechecksRoleSignaturesAfterCleanupTransition(
 		{name: "validated cleanup open legacy", validatedCleanup: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			adaptor, _ := routerMixedRuleService(t, tc.validatedCleanup)
+			adaptor, svc := routerMixedRuleService(t, tc.validatedCleanup)
 			for _, signatureCleanup := range []bool{false, true} {
 				t.Run(map[bool]string{false: "legacy", true: "cleanup"}[signatureCleanup], func(t *testing.T) {
-					router := NewRouter(&mockEngine{}, adaptor, nil)
+					router := NewRouter(&mockEngine{}, adaptor, nil, withService(svc))
 					blob := routerRoleSignedLoanSet(t, signatureCleanup)
 
 					direct := router.handleTransaction(routerTransactionMessage(t, blob, 1))
@@ -274,7 +274,7 @@ func TestRouterSignatureSuppressionRechecksRoleSignaturesAfterCleanupTransition(
 					// A predecoded frame is the shape emitted by the
 					// TMTransactions fanout. It still gets the validated
 					// signature check before open-ledger admission.
-					fetchedRouter := NewRouter(&mockEngine{}, adaptor, nil)
+					fetchedRouter := NewRouter(&mockEngine{}, adaptor, nil, withService(svc))
 					fetched := fetchedRouter.handleTransaction(routerFetchedTransactionMessage(blob, 2))
 					require.Error(t, fetched.submitError)
 					require.ErrorIs(t, fetched.submitError, txengine.ErrInvalidSignature)
@@ -297,9 +297,9 @@ func TestRouterSignatureSuppressionRechecksGoodSignatureAfterCleanupTransition(t
 		{name: "cleanup signature becomes invalid after legacy", initialClean: true, signatureClean: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			adaptor, _ := newRouterRuleService(t, tc.initialClean)
+			adaptor, svc := newRouterRuleService(t, tc.initialClean)
 			nextAdaptor, _ := newRouterRuleService(t, !tc.initialClean)
-			router := NewRouter(&mockEngine{}, adaptor, nil)
+			router := NewRouter(&mockEngine{}, adaptor, nil, withService(svc))
 			blob := routerRoleSignedLoanSet(t, tc.signatureClean)
 
 			good := router.handleTransaction(routerTransactionMessage(t, blob, 1))
@@ -320,8 +320,8 @@ func TestRouterSignatureSuppressionRechecksGoodSignatureAfterCleanupTransition(t
 }
 
 func TestRouterLegacyRoleLocalFailureRemainsRetryable(t *testing.T) {
-	adaptor, _ := newRouterRuleService(t, false)
-	router := NewRouter(&mockEngine{}, adaptor, nil)
+	adaptor, svc := newRouterRuleService(t, false)
+	router := NewRouter(&mockEngine{}, adaptor, nil, withService(svc))
 	blob := routerRoleSignedLoanSetWithMemo(t, false, strings.Repeat("AA", tx.MaxSerializedMemosSize))
 
 	first := router.handleTransaction(routerFetchedTransactionMessage(blob, 1))
@@ -337,8 +337,8 @@ func TestRouterLegacyRoleLocalFailureRemainsRetryable(t *testing.T) {
 }
 
 func TestRouterLegacyRoleLocalFailureDoesNotPoisonCleanupTransition(t *testing.T) {
-	legacyAdaptor, _ := newRouterRuleService(t, false)
-	router := NewRouter(&mockEngine{}, legacyAdaptor, nil)
+	legacyAdaptor, svc := newRouterRuleService(t, false)
+	router := NewRouter(&mockEngine{}, legacyAdaptor, nil, withService(svc))
 	blob := routerRoleSignedLoanSetWithMemo(t, false, strings.Repeat("AA", tx.MaxSerializedMemosSize))
 
 	first := router.handleTransaction(routerFetchedTransactionMessage(blob, 1))
@@ -360,8 +360,8 @@ func TestRouterValidatedLocalFailurePrecedesOpenSignature(t *testing.T) {
 	oversizedMemo := strings.Repeat("AA", tx.MaxSerializedMemosSize)
 	for _, validatedCleanup := range []bool{false, true} {
 		t.Run(map[bool]string{false: "validated legacy", true: "validated cleanup"}[validatedCleanup], func(t *testing.T) {
-			adaptor, _ := routerMixedRuleService(t, validatedCleanup)
-			router := NewRouter(&mockEngine{}, adaptor, nil)
+			adaptor, svc := routerMixedRuleService(t, validatedCleanup)
+			router := NewRouter(&mockEngine{}, adaptor, nil, withService(svc))
 			blob := routerRoleSignedLoanSetWithMemo(t, validatedCleanup, oversizedMemo)
 
 			dispatch := router.handleTransaction(routerFetchedTransactionMessage(blob, 1))
@@ -384,8 +384,8 @@ func TestRouterCleanupRoleAndOrdinaryLocalFailuresUsePublicBad(t *testing.T) {
 		{name: "ordinary legacy", cleanup: false, role: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			adaptor, _ := newRouterRuleService(t, tc.cleanup)
-			router := NewRouter(&mockEngine{}, adaptor, nil)
+			adaptor, svc := newRouterRuleService(t, tc.cleanup)
+			router := NewRouter(&mockEngine{}, adaptor, nil, withService(svc))
 			blob := routerSignedPaymentWithMemo(t, oversizedMemo)
 			if tc.role {
 				blob = routerRoleSignedLoanSetWithMemo(t, tc.cleanup, oversizedMemo)

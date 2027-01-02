@@ -93,7 +93,7 @@ func issue2065TimedSuccessorParent(
 	return cold, delayed
 }
 
-func newIssue2065BenchmarkAdaptor(b *testing.B, initialAccounts []genesis.InitialAccount) *Adaptor {
+func newIssue2065BenchmarkAdaptor(b *testing.B, initialAccounts []genesis.InitialAccount) (*Adaptor, *service.Service) {
 	b.Helper()
 	svc, err := service.New(service.Config{
 		Standalone: true,
@@ -113,7 +113,7 @@ func newIssue2065BenchmarkAdaptor(b *testing.B, initialAccounts []genesis.Initia
 		LedgerService: svc,
 		Identity:      identity,
 		Validators:    []consensus.NodeID{identity.NodeID},
-	})
+	}), svc
 }
 
 func issue2065SignedOfferBlob(b testing.TB, env *jtx.TestEnv, sender *jtx.Account, amount uint64) ([]byte, [32]byte) {
@@ -163,7 +163,7 @@ func BenchmarkIssue2065AdaptorValidationLatency(b *testing.B) {
 			Balance: 100_000_000,
 		}
 	}
-	base := newIssue2065BenchmarkAdaptor(b, initialAccounts)
+	base, svc := newIssue2065BenchmarkAdaptor(b, initialAccounts)
 	base.SetOperatingMode(consensus.OpModeFull)
 	parent, delayed := issue2065TimedSuccessorParent(
 		b,
@@ -202,7 +202,7 @@ func BenchmarkIssue2065AdaptorValidationLatency(b *testing.B) {
 	defer func() {
 		delayed.delay = 0
 		_ = engine.Stop()
-		base.realService().Stop()
+		svc.Stop()
 	}()
 	b.Cleanup(func() {
 		delayed.delay = 0

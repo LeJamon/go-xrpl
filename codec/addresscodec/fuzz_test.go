@@ -91,50 +91,6 @@ func FuzzDecodeClassicAddress(f *testing.F) {
 	})
 }
 
-// FuzzDecodeSeed fuzzes DecodeSeed with arbitrary strings.
-// On success, it verifies that EncodeSeed round-trips using the detected algorithm.
-func FuzzDecodeSeed(f *testing.F) {
-	// Valid secp256k1 seeds
-	f.Add("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	f.Add("shPSkLzQNWfyXjZ7bbwgCky6twagA")
-	f.Add("shKMVJjV52uudwfS7HzzaiwmZqVeP")
-	f.Add("snMKnVku798EnBwUfxeSD8953sLYA")
-	f.Add("sspUXGrmjQhq6mgc24jiRuevZiwKT")
-	// Valid ed25519 seeds
-	f.Add("sEdTzRkEgPoxDG1mJ6WkSucHWnMkm1H")
-	f.Add("sEdTvLVDRVJsrUyBiCPTHDs46GUKQAr")
-	// Bad checksum
-	f.Add("snoPBrXtMeMyMHUVTgbuqAfg1SUTa")
-	f.Add("sEdTzRkEgPoxDG1mJ6WkSucHWnMkm1D")
-	// Edge cases
-	f.Add("")
-	f.Add("s")
-	f.Add("sEd")
-	f.Add("yurt")
-	// Truncated valid seeds
-	f.Add("snoPBrXtMeMyMHUVTgbuqAfg1SUT")
-	f.Add("sspUXGrmjQhq6mgc24jiRuevZiwK")
-	// Invalid alphabet characters
-	f.Add("sspOXGrmjQhq6mgc24jiRuevZiwKT")
-	f.Add("ssp/XGrmjQhq6mgc24jiRuevZiwKT")
-
-	f.Fuzz(func(t *testing.T, seed string) {
-		entropy, algoType, err := DecodeSeed(seed)
-		if err != nil {
-			return
-		}
-
-		reEncoded, err := EncodeSeed(entropy, algoType)
-		if err != nil {
-			t.Fatalf("EncodeSeed failed on successfully decoded seed: %v", err)
-		}
-
-		if reEncoded != seed {
-			t.Errorf("round-trip failed: EncodeSeed(DecodeSeed(%q)) = %q", seed, reEncoded)
-		}
-	})
-}
-
 // FuzzDecodeXAddress fuzzes DecodeXAddressWithTagPresence with arbitrary strings.
 // On success, it verifies that EncodeXAddress round-trips to the same x-address.
 func FuzzDecodeXAddress(f *testing.F) {

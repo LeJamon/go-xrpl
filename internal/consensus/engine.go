@@ -61,6 +61,7 @@ type engineObservability interface {
 	IsProposing() bool
 
 	GetLastCloseInfo() (proposers int, convergeTime time.Duration)
+	LastAcceptedClose() (proposers int, convergeTime time.Duration)
 
 	// GetJSON returns the consensus-round state as a JSON map backing the
 	// consensus_info RPC; full requests the detailed view.
@@ -154,6 +155,25 @@ const (
 	LedgerSwitchRejected
 )
 
+// PreferredLedger records a single selection. ParentID is zero when ancestry is unavailable.
+type PreferredLedger struct {
+	ID       LedgerID
+	Seq      uint32
+	ParentID LedgerID
+}
+
+func (p PreferredLedger) IsChildOf(current Ledger, getLedger func(LedgerID) (Ledger, error)) bool {
+	if p.Seq == 0 || p.Seq-1 != current.Seq() {
+		return false
+	}
+	if p.ParentID != (LedgerID{}) {
+		return p.ParentID == current.ID()
+	}
+	// A held ledger can still be waiting for its ancestry to load.
+	l, err := getLedger(p.ID)
+	return err == nil && l != nil && l.ParentID() == current.ID()
+}
+
 // ValidationHistorian exposes the validation subsystem to an adaptor:
 // per-ledger trusted-validation lookups and trie-based preferred-LCL
 // selection. Implemented by rcl.ValidationTracker, wired via WireableAdaptor.
@@ -164,18 +184,24 @@ type ValidationHistorian interface {
 	// happens to share a ledger hash.
 	GetTrustedFullValidations(ledgerID LedgerID, ledgerSeq uint32) []*Validation
 
-	GetPreferred(largestIssued uint32) (LedgerID, uint32, bool)
+	GetPreferred(largestIssued uint32) (PreferredLedger, bool)
 	PreferredFromValidations(minSeq uint32) (LedgerID, uint32, bool)
 
-	// SetSeqToKeep pins the validation range [low, high) against expiry so
-	// the negative-UNL vote's flag-ledger scan window survives a
-	// fast-advancing retention floor.
+	// SetSeqToKeep protects validations in [low, high) on future sweeps
+	// for the next Negative UNL vote.
 	SetSeqToKeep(low, high uint32)
 
 	// GetJSONTrie returns a JSON-serializable snapshot of the ancestry trie's
 	// support state for debugging preferred-ledger divergence, or nil when the
 	// trie is disabled.
 	GetJSONTrie() map[string]any
+}
+
+// ValidationQuorum requires 80% of active validators with a floor of 60%
+// of the full trusted set.
+func ValidationQuorum(trusted, disabled int) int {
+	effective := trusted - disabled
+	return max((effective*4+4)/5, (trusted*3+4)/5)
 }
 
 // ValidationQuorumRechecker is an optional historian capability used when a
@@ -340,7 +366,7 @@ type networkBroadcaster interface {
 	BroadcastProposal(proposal *Proposal) error
 
 	// BroadcastValidation sends our own validation to all peers (no squelch
-	// filter).
+	// filter). An error means it was withheld, not that a peer missed it.
 	BroadcastValidation(validation *Validation) error
 
 	// RelayProposal forwards a peer's proposal to others, honoring per-peer
@@ -391,7 +417,8 @@ type ledgerProvider interface {
 	// engine lifecycle context and is canceled when the engine shuts down.
 	// disputedTxs are the raw blobs of the round's disputed txs we voted NO
 	// on; they are replayed into the next open ledger ahead of the queue.
-	BuildLedger(ctx context.Context, parent Ledger, txSet TxSet, closeTime time.Time, closeTimeCorrect bool, disputedTxs [][]byte) (Ledger, error)
+	// roundTime is how long the round took to converge, excluding this build.
+	BuildLedger(ctx context.Context, parent Ledger, txSet TxSet, closeTime time.Time, closeTimeCorrect bool, disputedTxs [][]byte, roundTime time.Duration) (Ledger, error)
 
 	ValidateLedger(ledger Ledger) error
 
@@ -512,14 +539,12 @@ type trustOracle interface {
 	IsStandalone() bool
 
 	// IsUNLBlocked reports the validator-list lock-down: a configured
-	// publisher list expired or the trusted union went empty. Adaptors
-	// without publisher lists return false.
+	// publisher list expired or no listed validator is left to trust.
 	IsUNLBlocked() bool
 
-	// RefreshUNLState re-evaluates the validator-list trust view against the
-	// live clock so IsUNLBlocked reflects an expired list this round. Called
-	// once per round-start; no-op for adaptors without publisher lists.
-	RefreshUNLState()
+	// RefreshUNLState applies publisher changes and manifest revocations before
+	// round decisions. Run any returned callback after releasing the engine lock.
+	RefreshUNLState() func()
 
 	// GetCookie returns the validator's per-boot sfCookie value.
 	GetCookie() uint64
@@ -533,8 +558,8 @@ type trustOracle interface {
 
 	GetFeeVote(Ledger) FeeVoteResult
 
-	// GetAmendmentVote returns the amendment IDs to vote for on the next flag ledger.
-	GetAmendmentVote() [][32]byte
+	// GetAmendmentVote excludes amendments already enabled on the ledger being signed.
+	GetAmendmentVote(ledger Ledger) [][32]byte
 
 	// PeerReportedLedgers returns last-closed ledger hashes peers advertised
 	// via statusChange messages.
@@ -567,8 +592,7 @@ type statusEvents interface {
 	SetOperatingMode(mode OperatingMode)
 
 	// OnConsensusReached fires when a round completes locally — NOT network
-	// agreement (see OnLedgerFullyValidated). roundTime is the round's
-	// wall-clock duration, driving the TxQ slow-consensus timeLeap flag.
+	// agreement (see OnLedgerFullyValidated).
 	OnConsensusReached(ledger Ledger, validations []*Validation, roundTime time.Duration)
 
 	// OnLedgerFullyValidated fires once per ledger, when trusted validations

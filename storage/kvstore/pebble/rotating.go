@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/LeJamon/go-xrpl/storage/kvstore"
 	cockroachpebble "github.com/cockroachdb/pebble"
@@ -133,6 +134,7 @@ type RotatingStore struct {
 	// ascending order. Put-only operations skip archiveMu.
 	mu               sync.RWMutex
 	archiveMu        sync.RWMutex
+	archiveSynced    atomic.Bool
 	rotateMu         sync.Mutex
 	mutations        [rotatingStoreMutationStripes]sync.Mutex
 	mutationVersions [rotatingStoreMutationStripes]uint64 // guarded by the corresponding stripe
@@ -1118,17 +1120,27 @@ func (r *RotatingStore) NewIterator(prefix []byte, start []byte) (kvstore.Iterat
 	}, nil
 }
 
-// Sync flushes both generations.
+// Sync flushes the writable generation and any pending archive deletes.
 func (r *RotatingStore) Sync() error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if r.closed {
 		return kvstore.ErrClosed
 	}
-	return errors.Join(
-		r.syncGeneration(r.writable),
-		r.syncGeneration(r.archive),
-	)
+	writableErr := r.syncGeneration(r.writable)
+
+	// Concurrent syncs can share the read lock, but an archive delete must
+	// not land between the flush and marking the generation clean.
+	r.archiveMu.RLock()
+	defer r.archiveMu.RUnlock()
+	if r.archiveSynced.Load() {
+		return writableErr
+	}
+	archiveErr := r.syncGeneration(r.archive)
+	if archiveErr == nil {
+		r.archiveSynced.Store(true)
+	}
+	return errors.Join(writableErr, archiveErr)
 }
 
 // Close closes both generations.
@@ -1307,6 +1319,8 @@ func (r *RotatingStore) RotateWithRetirement(lastRotated, minimumOnline uint32) 
 		_ = r.removeOwnedGeneration(newPath)
 		return false, nil, saveErr
 	}
+	// The old writable generation was synced before publishing the swap.
+	r.archiveSynced.Store(true)
 	r.mu.Unlock()
 
 	retirement = sync.OnceValue(func() error {
@@ -1750,6 +1764,7 @@ func (b *rotatingBatch) Write() (resultErr error) {
 				return errors.Join(err, archiveBatch.Close())
 			}
 		}
+		b.store.archiveSynced.Store(false)
 		if err := archiveBatch.Write(); err != nil {
 			return errors.Join(err, archiveBatch.Close())
 		}

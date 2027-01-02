@@ -117,7 +117,7 @@ func (t *STArray) ToJSON(p *serdes.BinaryParser, opts ...int) (any, error) {
 		}
 
 		st := NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))
-		res, fieldOrder, err := st.toJSON(p, childDepth)
+		res, fieldOrder, err := st.toJSON(p, childDepth, fi.FieldName)
 		if err != nil {
 			return nil, err
 		}

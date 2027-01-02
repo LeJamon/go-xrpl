@@ -100,7 +100,7 @@ func TestAMMClawbackRoundsThroughHolderLine(t *testing.T) {
 					for _, node := range result.Metadata.AffectedNodes {
 						if node.LedgerIndex == fmt.Sprintf("%X", line.Key) {
 							require.Equal(t, "ModifiedNode", node.NodeType)
-							require.Contains(t, node.PreviousFields, "Balance")
+							require.Contains(t, node.PreviousFields(), "Balance")
 							found = true
 						}
 					}
@@ -271,12 +271,12 @@ func TestAMMClawbackIssuerReserveOnCreditCrossing(t *testing.T) {
 			if tc.wantRelease {
 				lineNode := ammClawbackRippleStateMetadataNode(result.Metadata, lineKey)
 				require.NotNil(t, lineNode)
-				require.NotZero(t, metadata.ToUint32(lineNode.PreviousFields["Flags"])&reserveFlag)
-				require.Zero(t, metadata.ToUint32(lineNode.FinalFields["Flags"])&reserveFlag)
+				require.NotZero(t, metadata.ToUint32(lineNode.PreviousFields()["Flags"])&reserveFlag)
+				require.Zero(t, metadata.ToUint32(lineNode.FinalFields()["Flags"])&reserveFlag)
 				issuerNode := accountRootMetadataNode(result.Metadata, env.GW.ID)
 				require.NotNil(t, issuerNode)
-				require.Equal(t, ownerCount, metadata.ToUint32(issuerNode.PreviousFields["OwnerCount"]))
-				require.Equal(t, ownerCount-1, metadata.ToUint32(issuerNode.FinalFields["OwnerCount"]))
+				require.Equal(t, ownerCount, metadata.ToUint32(issuerNode.PreviousFields()["OwnerCount"]))
+				require.Equal(t, ownerCount-1, metadata.ToUint32(issuerNode.FinalFields()["OwnerCount"]))
 			}
 		})
 	}

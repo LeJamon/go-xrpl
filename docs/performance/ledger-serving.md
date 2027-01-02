@@ -1,5 +1,8 @@
 # Ledger serving scheduler benchmark
 
+> The Go 1.24.4 commands date from [revision `a3e412ca5`](https://github.com/LeJamon/go-xrpl/tree/a3e412ca569f51d20686c7b68e5345cb29420112).
+> Use that checkout when reproducing this report.
+
 The benchmark compares the former shared FIFO with the two fair serving pools.
 Both receive the same 512 synthetic jobs: 448 ordinary ledger requests and 64
 transaction-set requests, using four workers and 256 total pending slots.

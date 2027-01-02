@@ -1,5 +1,5 @@
 # Stage 1: Build
-FROM golang:1.26-alpine AS builder
+FROM golang:1.26.12-alpine3.25@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd AS builder
 
 RUN apk add --no-cache \
     autoconf automake bash cmake g++ git libtool linux-headers make \
@@ -8,7 +8,8 @@ RUN apk add --no-cache \
 
 WORKDIR /src
 
-ENV CGO_ENABLED=1 \
+ENV GOTOOLCHAIN=local \
+    CGO_ENABLED=1 \
     PATH="/root/.local/bin:${PATH}" \
     PKG_CONFIG_PATH="/src/.mpt-crypto"
 

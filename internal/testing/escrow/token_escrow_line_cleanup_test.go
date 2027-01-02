@@ -114,7 +114,7 @@ func requireExhaustedLineDeleted(
 	if !holderDefaultRipple {
 		wantFlags = side.noRipple
 	}
-	require.Equal(t, wantFlags, metadata.ToUint32(deleted.FinalFields["Flags"]))
+	require.Equal(t, wantFlags, metadata.ToUint32(deleted.FinalFields()["Flags"]))
 
 	require.False(t, env.TrustLineExists(holder, issuer, "USD"))
 	requireOwnerDirContains(t, env, holder, lineKey.Key, false)
@@ -479,7 +479,7 @@ func TestIOUEscrow_UnlockReleasesIssuerHolding(t *testing.T) {
 					require.Equal(t, gwOwners-1, env.OwnerCount(gw))
 					gwNode := metadata.FindNodeByAccount(result.Metadata, gw.Address)
 					require.NotNil(t, gwNode)
-					require.Contains(t, gwNode.PreviousFields, "OwnerCount")
+					require.Contains(t, gwNode.PreviousFields(), "OwnerCount")
 				})
 			}
 		}

@@ -189,7 +189,7 @@ func TestBackgroundAncestryProvider_TrackerProgressesDuringBlockedRead(t *testin
 		go func() {
 			one := vt.Add(makeTrustedValidation(first, id, tip.seq, now))
 			two := vt.Add(makeTrustedValidation(second, id, tip.seq, now))
-			_, _, _ = vt.GetPreferred(0)
+			_, _ = vt.GetPreferred(0)
 			done <- one && two
 		}()
 		synctest.Wait()
@@ -201,8 +201,8 @@ func TestBackgroundAncestryProvider_TrackerProgressesDuringBlockedRead(t *testin
 		}
 		close(release)
 		require.Eventually(t, func() bool {
-			got, seq, ok := vt.GetPreferred(0)
-			return ok && got == id && seq == tip.seq
+			got, ok := vt.GetPreferred(0)
+			return ok && got.ID == id && got.Seq == tip.seq
 		}, progressTimeout, time.Millisecond)
 	})
 }

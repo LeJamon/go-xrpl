@@ -44,7 +44,7 @@ func newLifecycleTestComponents(
 	t.Helper()
 	overlay, err := peermanagement.New(peermanagement.WithListenAddr("127.0.0.1:0"))
 	require.NoError(t, err)
-	adaptor := newTestAdaptor(t)
+	adaptor, svc := newTestAdaptorWithService(t)
 	if inbox == nil {
 		inbox = overlay.ConsensusMessages()
 	}
@@ -52,7 +52,7 @@ func newLifecycleTestComponents(
 		Overlay: overlay,
 		Engine:  engine,
 		Adaptor: adaptor,
-		Router:  NewRouter(engine, adaptor, inbox),
+		Router:  NewRouter(engine, adaptor, inbox, withService(svc)),
 	}
 }
 

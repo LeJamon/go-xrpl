@@ -57,9 +57,7 @@ func TestNFTokenPageTypedCodec(t *testing.T) {
 				if !reflect.DeepEqual(decoded.ToMap(), page.ToMap()) {
 					t.Fatal("typed decoding changed values or field presence")
 				}
-				fields := make(map[string]any)
-				decoded.EmitNewFields(fields)
-				_, present := fields["NFTokens"]
+				_, present := metaFields(t, &decoded, MetaNewFields, nil)["NFTokens"]
 				if present != (count != 0) {
 					t.Fatal("NewFields did not omit the empty array")
 				}
@@ -119,14 +117,10 @@ func TestNFTokenPageTypedPresenceAndOwnership(t *testing.T) {
 	if uri, exists := emptyObject["URI"]; !exists || uri != "" {
 		t.Fatal("explicit empty URI disappeared from JSON")
 	}
-	previous := make(map[string]any)
-	empty.EmitPreviousFields(absent, previous)
-	if !reflect.DeepEqual(previous["NFTokens"], absent.ToMap()["NFTokens"]) {
+	if !reflect.DeepEqual(metaFields(t, absent, MetaPreviousFields, empty)["NFTokens"], absent.ToMap()["NFTokens"]) {
 		t.Fatal("absent to empty URI did not emit previous value")
 	}
-	previous = make(map[string]any)
-	absent.EmitPreviousFields(empty, previous)
-	if !reflect.DeepEqual(previous["NFTokens"], empty.ToMap()["NFTokens"]) {
+	if !reflect.DeepEqual(metaFields(t, empty, MetaPreviousFields, absent)["NFTokens"], empty.ToMap()["NFTokens"]) {
 		t.Fatal("empty to absent URI did not emit previous value")
 	}
 	page := nftCodecPage(t, 1, 64)

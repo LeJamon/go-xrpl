@@ -41,7 +41,12 @@ type successorOptions struct {
 	retrySalt          *[32]byte
 	anyDisputes        bool
 	feeLevels          []txq.FeeLevel
+	roundTime          time.Duration
 	check              func(*Service) error
+}
+
+func (o successorOptions) timeLeap() bool {
+	return o.preferred || o.allowReplayFault || o.roundTime.Truncate(time.Millisecond) > slowConsensusThreshold
 }
 
 type preferredRelay struct {
@@ -86,14 +91,14 @@ type PreparedPreferredLedger struct {
 	locals     []openledger.PendingTx
 	unfinished *speculativeSuccessor
 
-	networkID     uint32
-	lastRoundSlow bool
+	networkID uint32
 
 	openView     *openledger.OpenLedger
 	queue        *txq.TxQ
 	staged       *stagedTransactionResults
+	ancestors    []ancestorHash
 	relay        []preferredRelay
-	relayFn      func(blob []byte)
+	relayFn      func(hash [32]byte, blob []byte)
 	privateBytes uint64
 
 	releaseWork   func()
@@ -313,7 +318,6 @@ func (s *Service) prepareSuccessorOnce(ctx context.Context, parent *ledger.Ledge
 	p.captureFrontierLocked()
 	p.unfinished = s.speculativeSuccessor
 	p.networkID = s.config.NetworkID
-	p.lastRoundSlow = options.preferred || options.allowReplayFault || s.lastConsensusRoundTime > slowConsensusThreshold
 	p.relayFn = s.txRelay
 	p.provisionalReplace = s.networkLedgerState == networkLedgerFastLoadProvisional &&
 		parent.Sequence() == s.closedLedger.Sequence() && parent.Hash() != s.closedLedger.Hash()
@@ -657,7 +661,7 @@ func (p *PreparedPreferredLedger) publishPreferredLocked() error {
 	s.historyComponent.mu.Lock()
 	p.timings.historyWait = time.Since(historyStarted)
 
-	s.fixMismatchLocked(p.parent)
+	s.fixMismatchLocked(p.parent, p.ancestors)
 	s.purgeConflictingHistoryLocked(p.parent)
 	s.putHistoryLocked(p.parent)
 	s.cachePersistedLedgerLocked(p.parent)
@@ -741,7 +745,7 @@ func (p *PreparedPreferredLedger) Finish() {
 		p.logTimings()
 		for _, item := range relay {
 			if relayFn != nil {
-				relayFn(item.blob)
+				relayFn(item.hash, item.blob)
 			}
 		}
 		notify.notify()
@@ -820,6 +824,11 @@ func (p *PreparedPreferredLedger) run() {
 	stageStarted := time.Now()
 	if !p.options.allowReplayFault && !p.options.replaySpeculation {
 		p.staged, err = stageTransactionResultsContext(p.ctx, p.parent, p.parent.Sequence(), p.parent.Hash())
+	}
+	// Only preferred transitions are published through publishPreferredLocked.
+	if err == nil && p.options.preferred {
+		p.ancestors = p.service.ancestorHashes(p.ctx, p.parent)
+		err = p.ctx.Err()
 	}
 	p.timings.stageResults = time.Since(stageStarted)
 	if err == nil && p.options.deferSpeculation {
@@ -955,7 +964,7 @@ func (p *PreparedPreferredLedger) processClosedLedger() {
 	p.queue.ProcessClosedLedger(&closedLedgerCtx{
 		ledger: p.parent, baseFee: baseFee, reserveBase: reserveBase, reserveIncrement: reserveIncrement,
 		feeLevels: p.options.feeLevels,
-	}, p.lastRoundSlow)
+	}, p.options.timeLeap())
 	p.options.feeLevels = nil
 	p.timings.feeLevels += time.Since(started)
 }

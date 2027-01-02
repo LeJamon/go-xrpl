@@ -2,7 +2,6 @@ package did
 
 import (
 	"encoding/hex"
-	"fmt"
 
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/tx/did"
@@ -10,12 +9,11 @@ import (
 
 // DIDSetBuilder provides a fluent interface for building DIDSet transactions.
 type DIDSetBuilder struct {
+	options     jtx.BuilderOptions
 	account     *jtx.Account
 	uri         *string
 	didDocument *string
 	data        *string
-	fee         uint64
-	sequence    *uint32
 	flags       uint32
 }
 
@@ -23,7 +21,7 @@ type DIDSetBuilder struct {
 func DIDSet(account *jtx.Account) *DIDSetBuilder {
 	return &DIDSetBuilder{
 		account: account,
-		fee:     10, // Default fee: 10 drops
+		options: jtx.BuilderOptions{Fee: 10},
 	}
 }
 
@@ -74,13 +72,13 @@ func (b *DIDSetBuilder) DataHex(dataHex string) *DIDSetBuilder {
 
 // Fee sets the transaction fee in drops.
 func (b *DIDSetBuilder) Fee(f uint64) *DIDSetBuilder {
-	b.fee = f
+	b.options.Fee = f
 	return b
 }
 
 // Sequence sets the sequence number explicitly.
 func (b *DIDSetBuilder) Sequence(seq uint32) *DIDSetBuilder {
-	b.sequence = &seq
+	b.options.Sequence = &seq
 	return b
 }
 
@@ -93,7 +91,7 @@ func (b *DIDSetBuilder) Flags(flags uint32) *DIDSetBuilder {
 // Build constructs the DIDSet transaction.
 func (b *DIDSetBuilder) Build() *did.DIDSet {
 	d := did.NewDIDSet(b.account.Address)
-	d.Fee = fmt.Sprintf("%d", b.fee)
+	b.options.Apply(d.GetCommon())
 
 	if b.uri != nil || b.didDocument != nil || b.data != nil {
 		d.Common.PresentFields = make(map[string]bool)
@@ -110,41 +108,36 @@ func (b *DIDSetBuilder) Build() *did.DIDSet {
 		d.Data = *b.data
 		d.Common.PresentFields["Data"] = true
 	}
-	if b.sequence != nil {
-		d.SetSequence(*b.sequence)
-	}
 	if b.flags != 0 {
 		d.SetFlags(b.flags)
 	}
-
 	return d
 }
 
 // DIDDeleteBuilder provides a fluent interface for building DIDDelete transactions.
 type DIDDeleteBuilder struct {
-	account  *jtx.Account
-	fee      uint64
-	sequence *uint32
-	flags    uint32
+	options jtx.BuilderOptions
+	account *jtx.Account
+	flags   uint32
 }
 
 // DIDDelete creates a new DIDDeleteBuilder.
 func DIDDelete(account *jtx.Account) *DIDDeleteBuilder {
 	return &DIDDeleteBuilder{
 		account: account,
-		fee:     10, // Default fee: 10 drops
+		options: jtx.BuilderOptions{Fee: 10},
 	}
 }
 
 // Fee sets the transaction fee in drops.
 func (b *DIDDeleteBuilder) Fee(f uint64) *DIDDeleteBuilder {
-	b.fee = f
+	b.options.Fee = f
 	return b
 }
 
 // Sequence sets the sequence number explicitly.
 func (b *DIDDeleteBuilder) Sequence(seq uint32) *DIDDeleteBuilder {
-	b.sequence = &seq
+	b.options.Sequence = &seq
 	return b
 }
 
@@ -157,11 +150,7 @@ func (b *DIDDeleteBuilder) Flags(flags uint32) *DIDDeleteBuilder {
 // Build constructs the DIDDelete transaction.
 func (b *DIDDeleteBuilder) Build() *did.DIDDelete {
 	d := did.NewDIDDelete(b.account.Address)
-	d.Fee = fmt.Sprintf("%d", b.fee)
-
-	if b.sequence != nil {
-		d.SetSequence(*b.sequence)
-	}
+	b.options.Apply(d.GetCommon())
 	if b.flags != 0 {
 		d.SetFlags(b.flags)
 	}

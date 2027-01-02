@@ -4,14 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
-	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
+	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
@@ -26,6 +28,13 @@ func (s *Service) AcceptLedger(ctx context.Context) (uint32, error) {
 // acceptLedgerAt lets replay tests keep close_time byte-identical without
 // exposing deterministic clock control through the RPC service or wire.
 func (s *Service) acceptLedgerAt(ctx context.Context, explicitCloseTime time.Time) (sequence uint32, retErr error) {
+	var onBlock func()
+	defer func() {
+		if onBlock != nil {
+			onBlock()
+		}
+	}()
+	unlBlocked := s.amendmentUNLBlocked()
 	if s.config.Standalone && ctx.Err() == nil {
 		s.RetryHeldTransactions()
 	}
@@ -67,7 +76,7 @@ func (s *Service) acceptLedgerAt(ctx context.Context, explicitCloseTime time.Tim
 	closeTime := explicitCloseTime
 	if closeTime.IsZero() {
 		resolution := time.Duration(s.currentOpenLedgerLocked().CloseTimeResolution()) * time.Second
-		closeTime = consensus.EffCloseTime(time.Now(), resolution, s.closedLedger.CloseTime())
+		closeTime = ledgertime.EffectiveCloseTime(time.Now(), resolution, s.closedLedger.CloseTime())
 	}
 
 	// Re-apply pending in canonical order on a fresh ledger built from the LCL.
@@ -145,8 +154,9 @@ func (s *Service) acceptLedgerAt(ctx context.Context, explicitCloseTime time.Tim
 	s.putHistoryLocked(closed)
 	s.evictOldHistoryLocked(closedSeq)
 	s.openLedger = newOpen
+	onBlock = s.recordFeatureActivations(stagedResults)
 	// Fold the validated ledger into the amendment table.
-	s.syncTable(s.validatedLedger)
+	s.syncTable(s.validatedLedger, false, unlBlocked)
 
 	s.commitTransactionResultsLocked(stagedResults)
 	if s.localTxs != nil {
@@ -276,138 +286,98 @@ func ledgerInfo(closed *ledger.Ledger) *LedgerInfo {
 	}
 }
 
-// fixMismatchLocked invalidates the tail of ledgerHistory when adopted does not
-// chain to the entry at adopted.Sequence()-1. On mismatch it purges the prev-seq
-// slot and every seq > adoptedSeq (orphaned forward entries), drops their
-// tx-index entries, and clears s.closedLedger if it pointed at a purged slot. A
-// purged *validated* entry is logged at ERROR rather than silently reset — it
-// signals a fork needing operator attention. Caller must hold s.mu (write); no-op
-// on the happy path (parent chain matches or no prev entry).
-//
-// Scope: only the immediate prev-seq mismatch and forward orphans are
-// invalidated; deeper history is left to be re-tripped on later adopts.
-func (s *Service) fixMismatchLocked(adopted *ledger.Ledger) {
+type ancestorHash struct {
+	seq   uint32
+	hash  [32]byte
+	known bool
+}
+
+// Resolve older resident ledgers before publication. Historical anchors may
+// require disk reads, so only copy the sequence numbers under the history lock.
+func (s *Service) ancestorHashes(ctx context.Context, l *ledger.Ledger) []ancestorHash {
+	seq := l.Sequence()
+	if seq == 0 {
+		return nil
+	}
+	hashes, err := l.SkipListHashes()
+	if err != nil {
+		s.logger.Warn("fixMismatch cannot read the skip list", "seq", seq, "err", err)
+	}
+	if err != nil || len(hashes) == 0 || uint32(len(hashes)) > seq || hashes[len(hashes)-1] != l.ParentHash() {
+		hashes = [][32]byte{l.ParentHash()}
+	}
+	first := seq - uint32(len(hashes))
+	var older []uint32
+	s.historyComponent.mu.RLock()
+	for held := range s.ledgerHistory {
+		if held < first {
+			older = append(older, held)
+		}
+	}
+	s.historyComponent.mu.RUnlock()
+	slices.Sort(older)
+
+	ancestors := make([]ancestorHash, 0, len(older)+len(hashes))
+	anchors := make(map[[32]byte]canonicalAnchorResult)
+	for _, held := range older {
+		if ctx.Err() != nil {
+			return nil
+		}
+		hash, ok, err := s.canonicalLedgerHashFromTipCached(ctx, l, held, anchors)
+		if err != nil {
+			s.logger.Warn("fixMismatch cannot resolve historical ancestor", "seq", held, "adopted_seq", seq, "err", err)
+		}
+		ancestors = append(ancestors, ancestorHash{seq: held, hash: hash, known: ok && err == nil})
+	}
+	for i, hash := range hashes {
+		ancestors = append(ancestors, ancestorHash{seq: first + uint32(i), hash: hash, known: true})
+	}
+	return ancestors
+}
+
+// fixMismatchLocked purges held ledgers that differ from adopted's ancestors. Caller holds s.mu and historyComponent.mu.
+func (s *Service) fixMismatchLocked(adopted *ledger.Ledger, ancestors []ancestorHash) {
 	adoptedSeq := adopted.Sequence()
-	if adoptedSeq == 0 {
-		return
-	}
-
-	prev, havePrev := s.ledgerHistory[adoptedSeq-1]
-	if !havePrev {
-		return
-	}
-	if prev.Hash() == adopted.ParentHash() {
-		// Happy path: adopted chains correctly.
-		return
-	}
-
-	// A below-tip backfill the canonical entry above chains to: the entries
-	// above are NOT orphans of this adopt — purge only the fork ledger below.
-	if next, ok := s.ledgerHistory[adoptedSeq+1]; ok && next.ParentHash() == adopted.Hash() {
-		staleHash := prev.Hash()
-		if prev.IsValidated() {
-			s.logger.Error("history backfill contradicts a validated ledger — possible fork",
-				"seq", adoptedSeq-1,
-				"hash", fmt.Sprintf("%x", staleHash),
-			)
-		}
-		s.unindexLedgerTxsLocked(adoptedSeq - 1)
-		s.invalidateCompleteLedger(adoptedSeq - 1)
-		s.dropValidationCandidateLocked(adoptedSeq - 1)
-		s.drainPendingValidationLocked(staleHash)
-		s.deleteHistoryLocked(adoptedSeq - 1)
-		s.logger.Warn("history backfill replaced a stale fork ledger below it",
-			"seq", adoptedSeq-1,
-			"stale_hash", fmt.Sprintf("%x", staleHash[:8]),
-			"adopted_seq", adoptedSeq,
-		)
-		return
-	}
-
-	// Purge: the mismatched prev-seq, the same-seq alt (caller overwrites it
-	// anyway, but its tx-index must go), and every seq > adoptedSeq (orphans).
-	s.invalidateCompleteLedgerRange(adoptedSeq-1, ^uint32(0))
-	s.dropValidationCandidateRangeLocked(adoptedSeq-1, adoptedSeq, adopted.Hash())
-	var toRemove []uint32
-	toRemove = append(toRemove, adoptedSeq-1)
-	if sameSeq, ok := s.ledgerHistory[adoptedSeq]; ok && sameSeq.Hash() != adopted.Hash() {
-		toRemove = append(toRemove, adoptedSeq)
-	}
-	for seq := range s.ledgerHistory {
-		if seq > adoptedSeq {
-			toRemove = append(toRemove, seq)
-		}
-	}
-
-	// Collect purge diagnostics before mutation for the WARN log.
-	type purged struct {
-		Seq       uint32
-		Hash      string
-		Validated bool
-	}
-	purgedDetails := make([]purged, 0, len(toRemove))
-	validatedSeqPurged := uint32(0)
-	validatedHashPurged := [32]byte{}
-	hitValidated := false
-
-	for _, seq := range toRemove {
-		l, ok := s.ledgerHistory[seq]
-		if !ok {
+	adoptedHash := adopted.Hash()
+	purged := 0
+	for _, a := range ancestors {
+		seq, ancestor := a.seq, a.hash
+		l := s.ledgerHistory[seq]
+		// Missing anchors cannot establish a speculative close as an ancestor
+		// or overturn a ledger already confirmed by validation.
+		if !a.known && (l == nil || l.IsValidated() || s.HasCompleteLedgerHash(seq, l.Hash())) {
 			continue
 		}
-		h := l.Hash()
-		purgedDetails = append(purgedDetails, purged{
-			Seq:       seq,
-			Hash:      fmt.Sprintf("%x", h[:8]),
-			Validated: l.IsValidated(),
-		})
-		if l.IsValidated() {
-			hitValidated = true
-			validatedSeqPurged = seq
-			validatedHashPurged = h
-		}
-
-		s.unindexLedgerTxsLocked(seq)
-		s.deleteHistoryLocked(seq)
-	}
-
-	// Defense-in-depth: clear closedLedger if it pointed at a purged slot
-	// (the caller reassigns it to adopted anyway).
-	if s.closedLedger != nil {
-		closedSeq := s.closedLedger.Sequence()
-		if _, purged := s.ledgerHistory[closedSeq]; !purged && closedSeq != adoptedSeq {
-			if closedSeq == adoptedSeq-1 || closedSeq > adoptedSeq {
-				s.closedLedger = nil
+		if l != nil && (!a.known || l.Hash() != ancestor) {
+			staleHash := l.Hash()
+			if l.IsValidated() {
+				s.logger.Error("fixMismatch purged a validated ledger, possible fork detected",
+					"seq", seq,
+					"hash", fmt.Sprintf("%x", staleHash),
+					"adopted_seq", adoptedSeq,
+					"adopted_hash", fmt.Sprintf("%x", adoptedHash),
+				)
 			}
+			// Consensus walks parents by hash, so the abandoned chain stays cached.
+			s.cachePersistedLedgerLocked(l)
+			s.invalidateCompleteLedgerHash(seq, staleHash)
+			s.drainValidationCandidateLocked(seq, staleHash)
+			s.drainPendingValidationLocked(staleHash)
+			s.unindexLedgerTxsLocked(seq)
+			s.deleteHistoryLocked(seq)
+			purged++
+		}
+		if a.known && s.historyHashMismatch(seq, ancestor) {
+			s.invalidateCompleteLedger(seq)
 		}
 	}
-
-	// Never silently reset validatedLedger: a purged validated entry means a
-	// quorum-validated hash now contradicted — log ERROR, leave the pointer for
-	// downstream divergence handling.
-	if hitValidated {
-		s.logger.Error("fixMismatch purged a validated ledger — possible fork detected",
+	if purged != 0 {
+		s.logger.Warn("fixMismatch invalidated diverged history",
 			"adopted_seq", adoptedSeq,
-			"adopted_hash", fmt.Sprintf("%x", adopted.Hash()),
-			"adopted_parent_hash", fmt.Sprintf("%x", adopted.ParentHash()),
-			"prev_seq", adoptedSeq-1,
-			"prev_hash", fmt.Sprintf("%x", prev.Hash()),
-			"purged_validated_seq", validatedSeqPurged,
-			"purged_validated_hash", fmt.Sprintf("%x", validatedHashPurged),
+			"adopted_hash", fmt.Sprintf("%x", adoptedHash[:8]),
+			"purged_count", purged,
 		)
 	}
-
-	adoptedHash := adopted.Hash()
-	adoptedParent := adopted.ParentHash()
-	prevHash := prev.Hash()
-	s.logger.Warn("fixMismatch invalidated diverged history tail",
-		"adopted_seq", adoptedSeq,
-		"adopted_hash", fmt.Sprintf("%x", adoptedHash[:8]),
-		"adopted_parent_hash", fmt.Sprintf("%x", adoptedParent[:8]),
-		"stored_prev_hash", fmt.Sprintf("%x", prevHash[:8]),
-		"purged_count", len(purgedDetails),
-		"purged", purgedDetails,
-	)
 }
 
 // AcceptConsensusResult closes the open ledger from a consensus-agreed tx set and
@@ -421,7 +391,11 @@ func (s *Service) fixMismatchLocked(adopted *ledger.Ledger) {
 // replay completes asynchronously; ingress waits for that replay outside the
 // publication gate, while later consensus acceptances can advance the frontier.
 func (s *Service) AcceptConsensusResult(ctx context.Context, parent *ledger.Ledger, txBlobs, disputedBlobs [][]byte, closeTime time.Time, closeTimeCorrect bool) (uint32, error) {
-	return s.acceptConsensusResult(ctx, parent, txBlobs, disputedBlobs, closeTime, closeTimeCorrect, nil)
+	closed, err := s.acceptConsensusResult(ctx, parent, txBlobs, disputedBlobs, closeTime, closeTimeCorrect, 0, nil)
+	if err != nil {
+		return 0, err
+	}
+	return closed.Sequence(), nil
 }
 
 // SwitchToPreferredLedger installs the complete ledger selected by consensus as
@@ -504,6 +478,14 @@ func (s *Service) PromoteStoredValidatedLedgerAtContext(ctx context.Context, seq
 }
 
 func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expectedHash [32]byte, signTime time.Time, allowStored bool) {
+	var onBlock func()
+	var notification validatedLedgerNotification
+	defer func() {
+		if onBlock != nil {
+			onBlock()
+		}
+		notification.notify()
+	}()
 	workCtx, cancel := s.ledgerWorkContext(ctx)
 	defer cancel()
 	releaseAdmission, err := s.acquireLedgerWork(workCtx)
@@ -529,7 +511,12 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		historicalVerified bool
 		storedVerified     bool
 		storedVerifiedHash [32]byte
+		storedAncestors    []ancestorHash
 		gateHeld           bool
+		amendments         *amendment.LedgerUpdate
+		unlBlocked         bool
+		verifiedAnchor     *amendmentAnchor
+		replaceAmendments  bool
 	)
 	defer func() {
 		if gateHeld {
@@ -537,13 +524,37 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		}
 	}()
 	acquireGateAndRetry := func() error {
+		anchor := s.amendmentAnchor
+		needQuorumState := anchor != nil && !anchor.haveQuorumState
 		s.historyComponent.mu.Unlock()
 		s.mu.Unlock()
+		if s.amendmentTable != nil && amendments == nil &&
+			(previousValidated == nil || seq >= previousValidated.Sequence()) {
+			if anchor != nil && verifiedAnchor == nil {
+				hash, known, err := s.canonicalLedgerHashFromTip(workCtx, l, anchor.seq)
+				if err == nil && known && hash != ([32]byte{}) {
+					verifiedAnchor = anchor
+					replaceAmendments = hash != anchor.hash
+				}
+			}
+			force := replaceAmendments || (verifiedAnchor == nil && needQuorumState)
+			amendments = s.readAmendments(workCtx, l, force)
+		}
+		unlBlocked = s.amendmentUNLBlocked()
 		if _, err := s.lockOpenLedgerIfRunningTimed(workCtx, openLedgerValidation); err != nil {
 			return err
 		}
 		gateHeld = true
 		return nil
+	}
+	applyValidatedAmendments := func() {
+		if verifiedAnchor != nil && s.amendmentAnchor == verifiedAnchor {
+			s.amendmentTable.ResolveProvisionalLedger(replaceAmendments)
+			s.amendmentAnchor = nil
+		}
+		if s.applyAmendments(l, amendments, unlBlocked) {
+			onBlock = s.onAmendmentBlocked
+		}
 	}
 	unlockForLookup := func() {
 		s.historyComponent.mu.Unlock()
@@ -564,6 +575,10 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		candidate := l
 		unlockForLookup()
 		if err := s.VerifyDetachedLedger(workCtx, candidate); err != nil {
+			return true, err
+		}
+		storedAncestors = s.ancestorHashes(workCtx, candidate)
+		if err := workCtx.Err(); err != nil {
 			return true, err
 		}
 		storedVerified = true
@@ -733,6 +748,7 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 	provisionalWorkingTip := s.networkLedgerState == networkLedgerFastLoadProvisional &&
 		s.closedLedger != nil && seq == s.closedLedger.Sequence() && expectedHash == s.closedLedger.Hash()
 	if sameValidatedTip && !provisionalWorkingTip {
+		applyValidatedAmendments()
 		s.historyComponent.mu.Unlock()
 		s.mu.Unlock()
 		return
@@ -746,6 +762,9 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		if !fromStored {
 			_ = l.SetValidated()
 			s.confirmFastLoadLocked(seq, expectedHash)
+			if sameValidatedTip {
+				applyValidatedAmendments()
+			}
 			s.enqueueValidatedHistoryPersist(l)
 			s.dispatchLedgerEvent(s.validatedLedgerEventLocked(l))
 		}
@@ -770,6 +789,7 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 	}
 	_ = l.SetValidated()
 	if fromStored {
+		s.fixMismatchLocked(l, storedAncestors)
 		s.purgeConflictingHistoryLocked(l)
 		s.putHistoryLocked(l)
 		s.commitTransactionResultsLocked(stagedResults)
@@ -777,6 +797,7 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		s.confirmFastLoadLocked(seq, expectedHash)
 	}
 	s.validatedLedger = l
+	applyValidatedAmendments()
 	if signTime.IsZero() {
 		signTime = l.CloseTime()
 	}
@@ -798,7 +819,7 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 		}
 	}
 	s.enqueuePersist(l)
-	notification := s.validatedLedgerNotificationLocked(previousValidated)
+	notification = s.validatedLedgerNotificationLocked(previousValidated)
 	s.dispatchLedgerEvent(event)
 	s.historyComponent.mu.Unlock()
 	s.mu.Unlock()
@@ -809,12 +830,10 @@ func (s *Service) setValidatedLedgerAt(ctx context.Context, seq uint32, expected
 	}
 	s.openLedgerMu.Unlock()
 	gateHeld = false
-	s.syncTable(l)
+	s.publishHeldLedgers(workCtx)
 
 	s.validationWG.Done()
 	updateFinished = true
-	releaseAdmission()
-	notification.notify()
 }
 
 func (s *Service) completeInitialSyncLocked() {
@@ -828,6 +847,10 @@ func (s *Service) confirmFastLoadLocked(seq uint32, hash [32]byte) {
 		return
 	}
 	if seq == s.validatedLedger.Sequence() && hash == s.validatedLedger.Hash() {
+		if anchor := s.amendmentAnchor; anchor != nil && seq == anchor.seq && hash == anchor.hash {
+			s.amendmentTable.ResolveProvisionalLedger(false)
+			s.amendmentAnchor = nil
+		}
 		s.networkLedgerState = networkLedgerReady
 		s.clearFastLoadBaseLocked()
 	}
@@ -918,10 +941,15 @@ func (s *Service) IngestHistoricalLedgerWithState(ctx context.Context, h *header
 	}
 	proof := s.skipListProvesHistory(ctx, h)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.historyComponent.mu.Lock()
-	defer s.historyComponent.mu.Unlock()
-	return s.ingestHistoricalLedgerWithStateLocked(ctx, h, stateMap, txMap, proof)
+	err = s.ingestHistoricalLedgerWithStateLocked(ctx, h, stateMap, txMap, proof)
+	s.historyComponent.mu.Unlock()
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	s.publishHeldLedgers(ctx)
+	return nil
 }
 
 // skipListProvesHistory reports whether the validated ledger's skip list names
@@ -1087,6 +1115,13 @@ func (s *Service) storeLedgerWithStateLocked(ctx context.Context, h *header.Ledg
 		return err
 	}
 
+	// A reacquired copy can repair unreadable nodes without changing the
+	// validated frontier. Preserve validation when replacing its cache entry.
+	if tip := s.validatedLedger; tip != nil && tip.Hash() == stored.Hash() && tip.IsValidated() && !stored.IsValidated() {
+		if err := stored.SetValidated(); err != nil {
+			return err
+		}
+	}
 	s.replayAcquiredHash = stored.Hash()
 	s.cachePersistedLedgerLocked(stored)
 	s.enqueueNodePersist(stored)

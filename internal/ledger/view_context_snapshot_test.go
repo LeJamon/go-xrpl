@@ -69,6 +69,50 @@ func TestSnapshotContextPropagatesCancellationAcrossMapCopies(t *testing.T) {
 	}
 }
 
+func TestIterateStateFromImmutableDoesNotFlush(t *testing.T) {
+	l, want := newPersistenceLedger(t, shamap.TypeState, StateClosed, false, 0x71)
+	family := &canceledSnapshotFamily{}
+	l.SetStateMapFamily(family)
+	var visited int
+	err := l.IterateStateFrom(t.Context(), [32]byte{}, func(key [32]byte, _ []byte) bool {
+		if key != want {
+			t.Fatalf("visited %x, want %x", key, want)
+		}
+		visited++
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if visited != 1 || family.storeCalls != 0 {
+		t.Fatalf("visited %d entries with %d writes, want one entry and no writes", visited, family.storeCalls)
+	}
+}
+
+func TestIterateStateFromMutableUsesSnapshot(t *testing.T) {
+	l, first := newPersistenceLedger(t, shamap.TypeState, StateOpen, true, 0x01)
+	later := mutAcct(0x91)
+	if err := l.Insert(later, mutData(0x31)); err != nil {
+		t.Fatal(err)
+	}
+	var visited [][32]byte
+	err := l.IterateStateFrom(t.Context(), [32]byte{}, func(key [32]byte, _ []byte) bool {
+		visited = append(visited, key)
+		if key == first {
+			if err := l.Erase(later); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(visited) != 2 || visited[0] != first || visited[1] != later.Key {
+		t.Fatalf("walk did not preserve the original snapshot, visited %x", visited)
+	}
+}
+
 func TestContextIterationCancelsDirtySnapshotBeforeTraversal(t *testing.T) {
 	family := &canceledSnapshotFamily{}
 	stateMap, err := shamap.NewBacked(shamap.TypeState, family)
