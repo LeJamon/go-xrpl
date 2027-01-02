@@ -411,7 +411,7 @@ func rippledSeverityName(l xrpllog.Level) string {
 func (m *LogLevelMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
 	var request struct {
 		Severity  jsonCppStringField `json:"severity"`
-		Partition jsonCppStringField `json:"partition"`
+		Partition json.RawMessage    `json:"partition"`
 	}
 
 	if rpcErr := decodeRequestObject(params, &request); rpcErr != nil {
@@ -436,10 +436,17 @@ func (m *LogLevelMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 	}
 
-	if request.Partition.present && !strings.EqualFold(request.Partition.value, "base") {
-		xrpllog.SetPartitionLevel(request.Partition.value, lvl)
-	} else {
+	partition := "base"
+	if request.Partition != nil {
+		partition, ok = jsonCppStringRaw(request.Partition)
+		if !ok {
+			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		}
+	}
+	if strings.EqualFold(partition, "base") {
 		xrpllog.SetLevel(lvl)
+	} else {
+		xrpllog.SetPartitionLevel(partition, lvl)
 	}
 
 	return map[string]any{}, nil
