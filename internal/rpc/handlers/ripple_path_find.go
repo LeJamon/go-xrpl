@@ -142,7 +142,7 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 
 	request, rpcErr := ParsePathFindRequest(probe)
 	if rpcErr != nil {
-		return nil, rpcErr
+		return nil, meta.withLedger(rpcErr)
 	}
 	if view == nil {
 		return nil, rpcerrors.NewRpcError(rpcerrors.RpcNO_CURRENT, "noCurrent", "noCurrent", "Current ledger is unavailable.")
@@ -150,7 +150,7 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 
 	// Existence checks. Reference: rippled PathRequest::isValid.
 	if rpcErr := ValidatePathFindAccounts(view, request.SourceAccount, request.DestinationAccount, request.DestinationAmount, request.ConvertAll, "ripple_path_find"); rpcErr != nil {
-		return nil, rpcErr
+		return nil, meta.withLedger(rpcErr)
 	}
 
 	// Run pathfinding at the production search level (rippled PATH_SEARCH).
@@ -460,6 +460,20 @@ type pathFindLedgerMeta struct {
 	seq       uint32
 	hash      [32]byte
 	validated bool
+}
+
+func (meta *pathFindLedgerMeta) withLedger(err *rpcerrors.RpcError) *rpcerrors.RpcError {
+	if meta == nil {
+		return err
+	}
+	fields := map[string]any{"validated": meta.validated}
+	if meta.current {
+		fields["ledger_current_index"] = meta.seq
+	} else {
+		fields["ledger_hash"] = FormatLedgerHash(meta.hash)
+		fields["ledger_index"] = meta.seq
+	}
+	return err.WithExtra(fields)
 }
 
 type selectedPathFindLedger struct {
