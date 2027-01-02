@@ -214,7 +214,8 @@ func (e *Engine) payExternalFeeOnTable(
 		return ter.TesSUCCESS
 	}
 
-	data, err := e.view.Read(st.feePayer.keylet)
+	// Consuming the ticket may already have changed the payer in table.
+	data, err := table.Read(st.feePayer.keylet)
 	if err != nil || data == nil {
 		return ter.TefINTERNAL
 	}

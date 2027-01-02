@@ -1,6 +1,7 @@
 package batch
 
 import (
+	"slices"
 	"testing"
 
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
@@ -197,6 +198,20 @@ func TestPreclaim(t *testing.T) {
 			MustBuild()
 		result := env.Submit(batch)
 		jtx.RequireTxFail(t, result, "tefBAD_QUORUM")
+		env.Close()
+	})
+
+	t.Run("checkBatchSign.checkMultiSign/tefBAD_SIGNATURE_out_of_order", func(t *testing.T) {
+		seq := env.Seq(alice)
+		batchFee := CalcBatchFeeFromEnv(env, 3, 2)
+		batch := NewBatchBuilder(alice, seq, batchFee, batchtx.BatchFlagAllOrNothing).
+			AddInnerTx(MakeInnerPaymentXRP(alice, bob, 10, seq+1)).
+			AddInnerTx(MakeInnerPaymentXRP(bob, alice, 5, env.Seq(bob))).
+			AddMultiSignBatchSigner(bob, []*jtx.Account{carol, dave}).
+			MustBuild()
+		slices.Reverse(batch.BatchSigners[0].BatchSigner.Signers)
+		result := env.Submit(batch)
+		jtx.RequireTxFail(t, result, "tefBAD_SIGNATURE")
 		env.Close()
 	})
 

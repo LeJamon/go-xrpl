@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/hex"
+	"slices"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
@@ -803,17 +804,10 @@ func (e *Engine) checkBatchMultiSign(accountID [20]byte, txSigners []txcore.Sign
 		return ter.TefINTERNAL
 	}
 
-	// Build a map from r-address to signer entry for O(1) lookup.
-	// This avoids ordering issues between binary AccountID sort (rippled/ledger)
-	// and r-address string sort (Go's AddMultiSigner).
-	authorizedSigners := make(map[string]state.AccountSignerEntry, len(signerList.SignerEntries))
-	for _, se := range signerList.SignerEntries {
-		authorizedSigners[se.Account] = se
-	}
-
 	// Verify each tx signer is authorized and accumulate weights.
 	// Reference: rippled checkMultiSign — all signers must be valid.
 	var weightSum uint32
+	remaining := signerList.SignerEntries
 
 	for _, txSigner := range txSigners {
 		txSignerAccountID, decErr := state.DecodeAccountID(txSigner.Account)
@@ -821,11 +815,14 @@ func (e *Engine) checkBatchMultiSign(accountID [20]byte, txSigners []txcore.Sign
 			return ter.TefBAD_SIGNATURE
 		}
 
-		// Look up the signer in the authorized signers map
-		authEntry, found := authorizedSigners[txSigner.Account]
-		if !found {
+		// Ledger entries are sorted by account ID, so signers must come in that order.
+		match := slices.IndexFunc(remaining, func(signer state.AccountSignerEntry) bool {
+			return signer.Account == txSigner.Account
+		})
+		if match < 0 {
 			return ter.TefBAD_SIGNATURE
 		}
+		remaining = remaining[match:]
 
 		// Derive account from the signer's public key
 		var signingAcctIDFromPubKey string
@@ -862,7 +859,7 @@ func (e *Engine) checkBatchMultiSign(accountID [20]byte, txSigners []txcore.Sign
 		}
 
 		// Signer is legitimate — add weight
-		weightSum += uint32(authEntry.SignerWeight)
+		weightSum += uint32(remaining[0].SignerWeight)
 	}
 
 	// Check quorum
