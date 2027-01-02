@@ -237,14 +237,12 @@ func xrpTransferInSandbox(sb *PaymentSandbox, from, to [20]byte, drops int64) er
 
 	// Debit source (skip if zero account — XRPEndpointStep handles actual source)
 	if from != zeroAccount {
-		fromKey := keylet.Account(from)
-		fromData, err := sb.Read(fromKey)
-		if err != nil || fromData == nil {
-			return errors.New("source account not found")
-		}
-		fromAcct, err := state.ParseAccountRoot(fromData)
+		fromAcct, err := sb.readXRPAccount(from)
 		if err != nil {
 			return err
+		}
+		if fromAcct == nil {
+			return errors.New("source account not found")
 		}
 		// Insufficient-balance guard, mirroring rippled accountSendIOU's native
 		// path (View.cpp: sender balance < amount). Defensive: the flow caps the
@@ -253,25 +251,23 @@ func xrpTransferInSandbox(sb *PaymentSandbox, from, to [20]byte, drops int64) er
 			sb.markFundsFailure()
 			return errInsufficientFunds
 		}
-		fromAcct.Balance = fromAcct.Balance - uint64(drops)
-		newFromData, _ := state.SerializeAccountRoot(fromAcct)
-		sb.Update(fromKey, newFromData)
+		if err := sb.updateXRPBalance(from, fromAcct, fromAcct.Balance-uint64(drops)); err != nil {
+			return err
+		}
 	}
 
 	// Credit destination (skip if zero account — XRPEndpointStep handles actual dest)
 	if to != zeroAccount {
-		toKey := keylet.Account(to)
-		toData, err := sb.Read(toKey)
-		if err != nil || toData == nil {
-			return errors.New("destination account not found")
-		}
-		toAcct, err := state.ParseAccountRoot(toData)
+		toAcct, err := sb.readXRPAccount(to)
 		if err != nil {
 			return err
 		}
-		toAcct.Balance = toAcct.Balance + uint64(drops)
-		newToData, _ := state.SerializeAccountRoot(toAcct)
-		sb.Update(toKey, newToData)
+		if toAcct == nil {
+			return errors.New("destination account not found")
+		}
+		if err := sb.creditXRP(to, toAcct, drops); err != nil {
+			return err
+		}
 	}
 
 	return nil

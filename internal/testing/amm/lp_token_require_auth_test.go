@@ -352,6 +352,43 @@ func TestLPTokenRequireAuthSellOfferUnauthorized(t *testing.T) {
 	})
 }
 
+func TestLPTokenRequireAuthOfferBehindFullTake(t *testing.T) {
+	for _, bobXRP := range []int64{100, 50} {
+		t.Run(fmt.Sprintf("bobPays=%d", bobXRP), func(t *testing.T) {
+			forCleanup350(t, func(t *testing.T, cleanup bool) {
+				env := newLPAuthEnv(t, false)
+				p := setupRequireAuthPool(t, env, false)
+				p.authorize(t, env.Carol)
+				env.TestEnv.Trust(env.Bob, p.eur(100))
+				env.TestEnv.Trust(env.Bob, p.lp(1_000_000))
+				env.Close()
+				jtx.RequireTxSuccess(t, env.Submit(offertest.OfferCreate(env.Carol, p.lp(100), ammtest.XRPAmount(100)).Build()))
+				env.Close()
+				bobSeq := env.Seq(env.Bob)
+				jtx.RequireTxSuccess(t, env.Submit(offertest.OfferCreate(env.Bob, p.lp(100), ammtest.XRPAmount(bobXRP)).Build()))
+				env.Close()
+				if cleanup {
+					env.EnableFeature("fixCleanup3_5_0")
+					env.Close()
+				}
+				bobOwned := env.OwnerCount(env.Bob)
+
+				jtx.RequireTxSuccess(t, env.Submit(offertest.OfferCreate(env.Alice, ammtest.XRPAmount(100), p.lp(100)).Build()))
+				env.Close()
+
+				p.requireLPHolding(t, env.Carol, 100)
+				jtx.RequireOffers(t, env.TestEnv, env.Carol, 0)
+				jtx.RequireOffers(t, env.TestEnv, env.Alice, 0)
+				requireOfferExists(t, env, env.Bob, bobSeq, !cleanup)
+				if cleanup {
+					bobOwned--
+				}
+				require.Equal(t, bobOwned, env.OwnerCount(env.Bob))
+			})
+		})
+	}
+}
+
 // Reference: rippled LPTokenTransfer_test.cpp testRequireAuthPoolAssetStep
 func TestLPTokenRequireAuthPoolAssetStep(t *testing.T) {
 	forCleanup350(t, func(t *testing.T, cleanup bool) {

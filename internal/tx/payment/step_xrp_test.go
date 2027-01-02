@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
-	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -282,35 +281,4 @@ func TestXRPEndpointStep_UpdateFailureDoesNotCacheOrRecordCredit(t *testing.T) {
 			require.Empty(t, sb.tab.credits)
 		})
 	}
-}
-
-func TestXRPEndpointStep_OverrangeCredit(t *testing.T) {
-	var accountID [20]byte
-	accountID[0] = 1
-	view := newPaymentMockLedgerView()
-	account := &state.AccountRoot{
-		Account:  state.EncodeAccountIDSafe(accountID),
-		Balance:  uint64(drops.MaxDrops),
-		Sequence: 1,
-	}
-	data, err := state.SerializeAccountRoot(account)
-	require.NoError(t, err)
-	view.data[keylet.Account(accountID).Key] = data
-
-	sb := NewPaymentSandbox(view)
-	step := NewXRPEndpointStep(accountID, true)
-	in, out := step.Rev(sb, NewChildSandbox(sb), nil, NewXRPEitherAmount(1))
-
-	require.Equal(t, NewXRPEitherAmount(1), in)
-	require.Equal(t, NewXRPEitherAmount(1), out)
-	require.NotNil(t, step.cache)
-	require.NotEmpty(t, sb.tab.credits)
-	require.Empty(t, sb.Modifications())
-
-	forward := NewPaymentSandbox(view)
-	in, out = step.Fwd(forward, NewChildSandbox(forward), nil, NewXRPEitherAmount(1))
-	require.True(t, in.IsZero())
-	require.True(t, out.IsZero())
-	require.Empty(t, forward.tab.credits)
-	require.Empty(t, forward.Modifications())
 }

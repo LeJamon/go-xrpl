@@ -32,11 +32,11 @@ func (e *offerCleanupError) Unwrap() error {
 // as counter_.step() returning false ends OfferStream::step. The synthetic AMM
 // offer is generated outside this walk, so it never flows through here and is
 // never counted toward offersUsed.
-func (s *BookStep) stepOfferCounter() bool {
-	if s.offersUsed >= s.maxOffersToConsume {
+func (c *bookOfferCursor) stepOfferCounter(limit uint32) bool {
+	if c.offersUsed >= limit {
 		return false
 	}
-	s.offersUsed++
+	c.offersUsed++
 	return true
 }
 
@@ -56,7 +56,7 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 		}
 		// A reset restores the book. Each pass must count and classify its
 		// own tips even when an earlier pass marked them for removal.
-		if !s.stepOfferCounter() {
+		if !cursor.stepOfferCounter(s.maxOffersToConsume) {
 			cursor.done = true
 			return nil, [32]byte{}, nil
 		}
@@ -107,6 +107,13 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 								groomable, err = s.isDeepFrozenIssue(sb, ownerID, s.book.In)
 								if err != nil {
 									return nil, [32]byte{}, err
+								}
+								if !groomable {
+									authorized, authErr := s.ownerAuthorizedForLPTokens(sb, afView, ownerID)
+									if authErr != nil {
+										return nil, [32]byte{}, authErr
+									}
+									groomable = !authorized
 								}
 							}
 						}
@@ -169,10 +176,7 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 			if err := s.removeExpiredOffer(sb, offer, offerKey); err != nil {
 				return nil, [32]byte{}, &offerCleanupError{cause: err}
 			}
-			if ofrsToRm != nil {
-				ofrsToRm[offerKey] = true
-			}
-			s.recordPermRm(offerKey)
+			ofrsToRm[offerKey] = true
 			continue
 		}
 
@@ -201,6 +205,14 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 			return nil, [32]byte{}, err
 		}
 		if deepFrozen {
+			s.removeSteppedOffer(sb, offer, offerKey, offerOwner, ofrsToRm)
+			continue
+		}
+		authorized, err := s.ownerAuthorizedForLPTokens(sb, afView, offerOwner)
+		if err != nil {
+			return nil, [32]byte{}, err
+		}
+		if !authorized {
 			s.removeSteppedOffer(sb, offer, offerKey, offerOwner, ofrsToRm)
 			continue
 		}
@@ -388,7 +400,7 @@ func (s *BookStep) offerOutOfDomain(sb *PaymentSandbox, offer *state.LedgerOffer
 // unfunded or holds only a tiny/increased-quality residue, classifying the
 // removal by one comparison against the pristine afView:
 //   - FOUND (also unfunded/tiny in afView → this flow did not touch the owner):
-//     a permanent removal recorded in ofrsToRm/permRm, which survives a
+//     a permanent removal recorded in ofrsToRm, which survives a
 //     limiting-step reset and is erased from both views regardless of TER.
 //   - BECAME (funded in afView → this flow's crossing drained the owner): a plain
 //     working-sandbox delete via dropBecameOffer, which rides the sandbox
@@ -443,7 +455,6 @@ func (s *BookStep) groomUnfundedOffer(sb, afView *PaymentSandbox, offer *state.L
 // unlink those pages in a different order (testnet ledger 22465396).
 func (s *BookStep) removeSteppedOffer(sb *PaymentSandbox, offer *state.LedgerOffer, offerKey [32]byte, owner [20]byte, ofrsToRm map[[32]byte]bool) {
 	ofrsToRm[offerKey] = true
-	s.recordPermRm(offerKey)
 	_ = s.deleteOffer(sb, offer, owner)
 }
 
@@ -607,14 +618,28 @@ func (s *BookStep) offerOwnerMayHoldIn(sb, afView *PaymentSandbox, owner [20]byt
 			}
 		}
 	}
-	if rules := sb.Rules(); rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
-		for _, issue := range [...]Issue{s.book.In, s.book.Out} {
-			if !issue.IsXRP() && !issue.IsMPT && mptutil.CheckLPTokenAuthorization(afView, owner, issue.Issuer, issue.Currency, s.parentCloseTime) != ter.TesSUCCESS {
-				return false, nil
-			}
+	return s.checkMPTDEX(sb, owner), nil
+}
+
+// ownerAuthorizedForLPTokens reports whether the offer owner is authorized for
+// the pool assets behind each LPToken of the book.
+func (s *BookStep) ownerAuthorizedForLPTokens(sb, afView *PaymentSandbox, owner [20]byte) (bool, error) {
+	if rules := sb.Rules(); rules == nil || !rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+		return true, nil
+	}
+	for _, issue := range [...]Issue{s.book.In, s.book.Out} {
+		if issue.IsXRP() || issue.IsMPT {
+			continue
+		}
+		switch result := mptutil.CheckLPTokenAuthorization(afView, owner, issue.Issuer, issue.Currency, s.parentCloseTime); result {
+		case ter.TesSUCCESS:
+		case ter.TefINTERNAL:
+			return false, ter.Errorf(result, "reading LPToken authorization")
+		default:
+			return false, nil
 		}
 	}
-	return s.checkMPTDEX(sb, owner), nil
+	return true, nil
 }
 
 func (s *BookStep) isDeepFrozenIssue(sb *PaymentSandbox, account [20]byte, issue Issue) (bool, error) {

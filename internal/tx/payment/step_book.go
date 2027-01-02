@@ -3,6 +3,7 @@ package payment
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"slices"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -108,7 +109,7 @@ type BookStep struct {
 	lastConsumedTipKey   [32]byte
 	lastConsumedTipValid bool
 
-	// offersUsed tracks offers consumed in last execution
+	// offersUsed is the number of offers the last completed walk stepped over
 	offersUsed uint32
 
 	// cache holds results from the last Rev() call
@@ -132,25 +133,12 @@ type BookStep struct {
 	ammLiquidity *AMMLiquidity
 
 	// Per-strand removals survive reverse/forward resets within a liquidity pass.
-	permRm       map[[32]byte]bool
-	ranked       bool
-	removalsSeen uint32
-}
-
-// recordPermRm marks an offer key as an unconditional ("perm") removal — the
-// rippled FlowOfferStream::permToRemove semantics. Lazily allocates the set.
-func (s *BookStep) recordPermRm(key [32]byte) {
-	if s.permRm == nil {
-		s.permRm = make(map[[32]byte]bool)
-	}
-	s.permRm[key] = true
-	s.removalsSeen++
+	permRm map[[32]byte]bool
+	ranked bool
 }
 
 // PermRemovals returns the offers this BookStep removed unconditionally during
-// its reverse/forward walks (self-cross, auth, expiry, domain). The strand
-// executor restores these into ofrsToRm after a limiting-step reset so they are
-// never discarded as spurious over-walk removals.
+// its completed walks (self-cross, auth, expiry, domain).
 func (s *BookStep) PermRemovals() map[[32]byte]bool {
 	return s.permRm
 }
@@ -286,6 +274,7 @@ func NewBookStep(inIssue, outIssue Issue, strandSrc, strandDst [20]byte, prevSte
 		qualityLimit:         nil,
 		inactive:             false,
 		offersUsed:           0,
+		permRm:               make(map[[32]byte]bool),
 		cache:                nil,
 	}
 }
@@ -399,12 +388,13 @@ func (s *BookStep) forEachOffer(
 ) {
 	visited := make(map[[32]byte]bool)
 	cursor := bookOfferCursor{root: s.bookBaseKey()}
+	// Handed over only once the walk returns: a walk that fails removes nothing.
+	removals := make(map[[32]byte]bool)
 
 	// Track the current quality level — forEachOffer processes one quality at a
 	// time. Reference: rippled BookStep.cpp forEachOffer lines 751-754:
 	//   if (!ofrQ) ofrQ = offer.quality();
 	//   else if (*ofrQ != offer.quality()) return false;
-	initialRemovals := s.removalsSeen
 	var rankedQuality *Quality
 	var currentQuality *Quality
 	offerAttempted := false
@@ -433,10 +423,7 @@ func (s *BookStep) forEachOffer(
 				}
 				// AMM offers have no ledger key.
 				if !isAMM {
-					if ofrsToRm != nil {
-						ofrsToRm[clobKey] = true
-					}
-					s.recordPermRm(clobKey)
+					removals[clobKey] = true
 				}
 				if !offerAttempted {
 					currentQuality = nil
@@ -469,8 +456,7 @@ func (s *BookStep) forEachOffer(
 		if !isAMM && s.defaultPath && s.qualityLimit != nil {
 			if !offerQuality.WorseThan(*s.qualityLimit) &&
 				s.strandSrc == offerOwner && s.strandDst == offerOwner {
-				ofrsToRm[clobKey] = true
-				s.recordPermRm(clobKey)
+				removals[clobKey] = true
 				if !offerAttempted {
 					currentQuality = nil
 				}
@@ -484,8 +470,7 @@ func (s *BookStep) forEachOffer(
 		}
 		if !mayHold {
 			if !isAMM {
-				ofrsToRm[clobKey] = true
-				s.recordPermRm(clobKey)
+				removals[clobKey] = true
 			}
 			if !offerAttempted {
 				currentQuality = nil
@@ -561,8 +546,7 @@ func (s *BookStep) forEachOffer(
 					throwConsumeFailure(fundsErr)
 				}
 				if fundsBefore.Compare(funds) == 0 {
-					ofrsToRm[clobKey] = true
-					s.recordPermRm(clobKey)
+					removals[clobKey] = true
 				}
 				if err := s.deleteOffer(sb, clobOffer, offerOwner); err != nil {
 					throwOfferCleanupFailure(err)
@@ -616,7 +600,7 @@ func (s *BookStep) forEachOffer(
 			)
 		}
 
-		if s.ranked && rankedQuality.Value != offerQuality.Value && s.removalsSeen != initialRemovals {
+		if s.ranked && rankedQuality.Value != offerQuality.Value && len(removals) > 0 {
 			return false
 		}
 		offerAttempted = true
@@ -698,8 +682,8 @@ func (s *BookStep) forEachOffer(
 	// grooms the trailing run in the SAME (committed) pass — before the next
 	// callback returns false and breaks. Reference: BookStep.cpp:855-865.
 	consumed := false
-	for s.offersUsed < s.maxOffersToConsume {
-		offer, offerKey, err := s.getNextOfferSkipVisited(sb, afView, ofrsToRm, visited, !consumed, &cursor)
+	for cursor.offersUsed < s.maxOffersToConsume {
+		offer, offerKey, err := s.getNextOfferSkipVisited(sb, afView, removals, visited, !consumed, &cursor)
 		if err != nil {
 			var cleanupErr *offerCleanupError
 			if errors.As(err, &cleanupErr) {
@@ -721,7 +705,7 @@ func (s *BookStep) forEachOffer(
 		if firstCLOB {
 			firstCLOB = false
 			lobQ := s.offerQuality(offer)
-			if s.ranked && s.removalsSeen != initialRemovals && cursor.rawTip != nil && lobQ.Value != cursor.rawTip.Value {
+			if s.ranked && len(removals) > 0 && cursor.rawTip != nil && lobQ.Value != cursor.rawTip.Value {
 				tryAMM(cursor.rawTip)
 				break
 			}
@@ -736,7 +720,7 @@ func (s *BookStep) forEachOffer(
 		ofrIn := s.offerTakerPays(offer)
 		ofrOut := s.offerTakerGets(offer)
 		offerQ := s.offerQuality(offer)
-		removalsBeforeOffer := s.removalsSeen
+		removalsBeforeOffer := len(removals)
 		if !execOffer(ofrIn, ofrOut, offerQ, ofrTrIn, ofrTrOut, false,
 			nil, offer, offerKey) {
 			break
@@ -750,7 +734,7 @@ func (s *BookStep) forEachOffer(
 		// offer-key order can differ from book order, changing adjacent deleted
 		// owner pages' link metadata (testnet ledger 21481628). This write stays
 		// in sb, so a reverse/forward reset discards it with the attempted pass.
-		if s.removalsSeen != removalsBeforeOffer {
+		if len(removals) != removalsBeforeOffer {
 			if err := DeleteOfferAtomically(sb, offerKey); err != nil {
 				throwOfferCleanupFailure(err)
 			}
@@ -780,7 +764,7 @@ func (s *BookStep) forEachOffer(
 
 	if firstCLOB {
 		var quality *Quality
-		if s.ranked && s.removalsSeen != initialRemovals {
+		if s.ranked && len(removals) > 0 {
 			quality = cursor.rawTip
 		} else if !cursor.done {
 			// A tip rejected by the taker's quality limit still prices the AMM.
@@ -793,6 +777,10 @@ func (s *BookStep) forEachOffer(
 		}
 		tryAMM(quality)
 	}
+
+	s.offersUsed = cursor.offersUsed
+	maps.Copy(s.permRm, removals)
+	maps.Copy(ofrsToRm, removals)
 }
 
 // removeConsumedTipIfUnfunded deletes the just-fully-consumed CLOB tip from the
@@ -866,7 +854,6 @@ func (s *BookStep) Rev(
 	out EitherAmount,
 ) (EitherAmount, EitherAmount) {
 	s.cache = nil
-	s.offersUsed = 0
 	s.lastTipFullyConsumed = false
 	s.lastConsumedTipValid = false
 	s.maxOffersToConsume = maxOffersToConsume()
@@ -976,7 +963,6 @@ func (s *BookStep) Fwd(
 ) (EitherAmount, EitherAmount) {
 	prevCache := s.cache
 	s.cache = nil
-	s.offersUsed = 0
 	s.lastTipFullyConsumed = false
 	s.lastConsumedTipValid = false
 	s.maxOffersToConsume = maxOffersToConsume()

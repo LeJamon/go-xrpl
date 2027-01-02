@@ -262,15 +262,14 @@ func TestBookStep_OfferCounterKeepsQualityRejectedTipForAMMProbe(t *testing.T) {
 	}
 
 	step.maxOffersToConsume = maxOffersToConsume()
-	step.offersUsed = maxOffersToConsume() - 1
-	cursor := &bookOfferCursor{root: step.bookBaseKey()}
+	cursor := &bookOfferCursor{root: step.bookBaseKey(), offersUsed: maxOffersToConsume() - 1}
 	offer, offerKey, err := step.getNextOfferSkipVisited(
 		sb, sb, ofrsToRm, visited, true, cursor,
 	)
 	require.NoError(t, err)
 	require.Nil(t, offer)
 	require.Zero(t, offerKey)
-	require.Equal(t, maxOffersToConsume(), step.OffersUsed())
+	require.Equal(t, maxOffersToConsume(), cursor.offersUsed)
 	require.False(t, visited[tipKey], "quality rejection must leave the tip visible to the AMM probe")
 
 	gotQuality, err := step.firstCrossableTipQuality(sb, ofrsToRm, visited)
@@ -279,15 +278,14 @@ func TestBookStep_OfferCounterKeepsQualityRejectedTipForAMMProbe(t *testing.T) {
 	require.Equal(t, wantQuality, *gotQuality)
 
 	tipBefore := append([]byte(nil), view.data[tipKey]...)
-	step.offersUsed = maxOffersToConsume()
-	cursor = &bookOfferCursor{root: step.bookBaseKey()}
+	cursor = &bookOfferCursor{root: step.bookBaseKey(), offersUsed: maxOffersToConsume()}
 	offer, offerKey, err = step.getNextOfferSkipVisited(
 		sb, sb, ofrsToRm, visited, true, cursor,
 	)
 	require.NoError(t, err)
 	require.Nil(t, offer)
 	require.Zero(t, offerKey)
-	require.Equal(t, maxOffersToConsume(), step.OffersUsed())
+	require.Equal(t, maxOffersToConsume(), cursor.offersUsed)
 	require.False(t, visited[tipKey])
 	tipAfter, err := sb.Read(keylet.Keylet{Key: tipKey})
 	require.NoError(t, err)

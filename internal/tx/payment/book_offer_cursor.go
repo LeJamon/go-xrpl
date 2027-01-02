@@ -18,6 +18,8 @@ type bookOfferCursor struct {
 	indexes  [][32]byte
 	nextPage uint64
 	done     bool
+
+	offersUsed uint32
 }
 
 func (c *bookOfferCursor) next(sb *PaymentSandbox) ([32]byte, bool) {

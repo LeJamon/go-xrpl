@@ -3,11 +3,9 @@ package payment
 import (
 	"errors"
 
-	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
-	"github.com/LeJamon/go-xrpl/keylet"
 )
 
 // transferFunds transfers an amount between two accounts.
@@ -101,18 +99,12 @@ func (s *BookStep) transferXRP(sb *PaymentSandbox, from, to [20]byte, drops int6
 
 	// Debit sender (skip if XRP pseudo-account)
 	if from != xrpAccount {
-		fromKey := keylet.Account(from)
-		fromData, err := sb.Read(fromKey)
+		fromAccount, err := sb.readXRPAccount(from)
 		if err != nil {
 			return err
 		}
-		if fromData == nil {
+		if fromAccount == nil {
 			return errors.New("sender account not found")
-		}
-
-		fromAccount, err := state.ParseAccountRoot(fromData)
-		if err != nil {
-			return err
 		}
 
 		// Insufficient-balance guard, mirroring rippled transferXRP
@@ -127,49 +119,31 @@ func (s *BookStep) transferXRP(sb *PaymentSandbox, from, to [20]byte, drops int6
 		preCreditBalance := tx.NewXRPAmount(int64(fromAccount.Balance))
 		sb.CreditHook(from, xrpAccount, amount, preCreditBalance)
 
-		fromAccount.Balance -= uint64(drops)
 		// Do NOT stamp PreviousTxnID/PreviousTxnLgrSeq here — the ApplyStateTable
 		// threads them after its no-op (Original == Current) check, which a net-zero
 		// autobridge pass-through would defeat (ghost ModifiedNode). Mirrors the
 		// IOU sibling paths.
-
-		fromAccountData, err := state.SerializeAccountRoot(fromAccount)
-		if err != nil {
-			return err
-		}
-		if err := sb.Update(fromKey, fromAccountData); err != nil {
+		if err := sb.updateXRPBalance(from, fromAccount, fromAccount.Balance-uint64(drops)); err != nil {
 			return err
 		}
 	}
 
 	// Credit receiver (skip if XRP pseudo-account)
 	if to != xrpAccount {
-		toKey := keylet.Account(to)
-		toData, err := sb.Read(toKey)
+		toAccount, err := sb.readXRPAccount(to)
 		if err != nil {
 			return err
 		}
-		if toData == nil {
+		if toAccount == nil {
 			return errors.New("receiver account not found")
-		}
-
-		toAccount, err := state.ParseAccountRoot(toData)
-		if err != nil {
-			return err
 		}
 
 		// Record the credit to receiver
 		receiverPreBalance := tx.NewXRPAmount(-int64(toAccount.Balance))
 		sb.CreditHook(xrpAccount, to, amount, receiverPreBalance)
 
-		toAccount.Balance += uint64(drops)
 		// No PreviousTxnID stamp — see the sender branch above.
-
-		toAccountData, err := state.SerializeAccountRoot(toAccount)
-		if err != nil {
-			return err
-		}
-		if err := sb.Update(toKey, toAccountData); err != nil {
+		if err := sb.creditXRP(to, toAccount, drops); err != nil {
 			return err
 		}
 	}

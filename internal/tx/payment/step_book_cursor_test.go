@@ -101,7 +101,6 @@ func TestBookOfferTraversalLinearReads(t *testing.T) {
 			step, view, keys := newBookCursorFixture(t, count, perQuality)
 			removals := make(map[[32]byte]bool)
 			for range 2 {
-				step.offersUsed = 0
 				view.successors, view.pages, view.offerReads = 0, 0, 0
 				sb := NewPaymentSandbox(view)
 				cursor := bookOfferCursor{root: step.bookBaseKey()}
@@ -116,7 +115,7 @@ func TestBookOfferTraversalLinearReads(t *testing.T) {
 				offer, _, err := step.getNextOfferSkipVisited(sb, sb, removals, visited, true, &cursor)
 				require.NoError(t, err)
 				require.Nil(t, offer)
-				require.Equal(t, uint32(count), step.offersUsed)
+				require.Equal(t, uint32(count), cursor.offersUsed)
 				require.Len(t, removals, count)
 				for _, key := range keys {
 					require.True(t, removals[key])
@@ -135,7 +134,6 @@ func TestBookOfferCursorDeletionAndRewind(t *testing.T) {
 			step, view, keys := newBookCursorFixture(t, 96, perQuality)
 			afView := NewPaymentSandbox(view)
 			for range 2 {
-				step.offersUsed = 0
 				sb := NewChildSandbox(afView)
 				cursor := bookOfferCursor{root: step.bookBaseKey()}
 				visited, removals := make(map[[32]byte]bool), make(map[[32]byte]bool)
@@ -149,7 +147,7 @@ func TestBookOfferCursorDeletionAndRewind(t *testing.T) {
 				offer, _, err := step.getNextOfferSkipVisited(sb, afView, removals, visited, true, &cursor)
 				require.NoError(t, err)
 				require.Nil(t, offer)
-				require.Equal(t, uint32(len(keys)), step.offersUsed)
+				require.Equal(t, uint32(len(keys)), cursor.offersUsed)
 				for key := range view.directories {
 					data, err := sb.Read(keylet.Keylet{Key: key})
 					require.NoError(t, err)
@@ -196,7 +194,7 @@ func TestBookOfferCursorDeletedEmptyTrailingPage(t *testing.T) {
 	data, err := sb.Read(emptyKey)
 	require.NoError(t, err)
 	require.Nil(t, data)
-	require.Equal(t, uint32(len(keys)), step.offersUsed)
+	require.Equal(t, uint32(len(keys)), cursor.offersUsed)
 }
 
 func TestBookOfferCursorGroomsAcrossPages(t *testing.T) {
@@ -233,7 +231,7 @@ func TestBookOfferCursorGroomsAcrossPages(t *testing.T) {
 		require.NotNil(t, offer)
 		require.Equal(t, key, got)
 	}
-	require.Equal(t, uint32(len(keys)), step.offersUsed)
+	require.Equal(t, uint32(len(keys)), cursor.offersUsed)
 	for i, key := range keys[:70] {
 		require.True(t, visited[key])
 		if i%4 != 0 {
@@ -263,7 +261,7 @@ func TestBookOfferCursorReadsLiveFunding(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, offer)
 	require.Empty(t, removals, "became-unfunded removals must stay in the execution sandbox")
-	require.Equal(t, uint32(len(keys)), step.offersUsed)
+	require.Equal(t, uint32(len(keys)), cursor.offersUsed)
 	for _, key := range keys[1:] {
 		data, err := sb.Read(keylet.Keylet{Key: key})
 		require.NoError(t, err)
@@ -284,7 +282,7 @@ func TestBookOfferCursorSkipsVisitedBeforeMarkedRead(t *testing.T) {
 	require.NotNil(t, offer)
 	require.Equal(t, keys[95], got)
 	require.Equal(t, 1, view.offerReads)
-	require.Equal(t, uint32(1), step.offersUsed)
+	require.Equal(t, uint32(1), cursor.offersUsed)
 }
 
 func BenchmarkBookOfferTraversal(b *testing.B) {
@@ -302,7 +300,6 @@ func BenchmarkBookOfferTraversal(b *testing.B) {
 				b.ReportAllocs()
 				b.ResetTimer()
 				for range b.N {
-					step.offersUsed = 0
 					sb := NewPaymentSandbox(view)
 					step.forEachOffer(sb, sb, make(map[[32]byte]bool), QualityOne, QualityOne,
 						func(offerExec) bool { return true })
@@ -336,7 +333,6 @@ func TestBookWaitsForRerankingAfterExpiredTip(t *testing.T) {
 			base := NewPaymentSandbox(view)
 			removals := make(map[[32]byte]bool)
 			for range 2 {
-				step.offersUsed = 0
 				var filled bool
 				step.forEachOffer(NewChildSandbox(base), NewChildSandbox(base), removals, QualityOne, QualityOne,
 					func(e offerExec) bool {
