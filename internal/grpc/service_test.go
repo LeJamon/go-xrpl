@@ -299,8 +299,8 @@ func TestResolveLedgerSelectorRejectsStaleNetworkState(t *testing.T) {
 		ledgerShortcutSpec(rpcv1.LedgerSpecifier_SHORTCUT_VALIDATED),
 		ledgerSequenceSpec(newer.Sequence()),
 	} {
-		if got, err := srv.resolveLedger(spec); got != nil || status.Code(err) != codes.NotFound || status.Convert(err).Message() != "notSynced" {
-			t.Errorf("resolveLedger(%v) = (%v, %v), want NotFound notSynced", spec, got, err)
+		if got, err := srv.resolveLedger(spec); got != nil || status.Code(err) != codes.NotFound || status.Convert(err).Message() != "InsufficientNetworkMode" {
+			t.Errorf("resolveLedger(%v) = (%v, %v), want NotFound InsufficientNetworkMode", spec, got, err)
 		}
 	}
 	if got, err := srv.resolveLedger(ledgerSequenceSpec(validated.Sequence())); err != nil || got != validated {
@@ -316,8 +316,8 @@ func TestResolveLedgerSelectorRejectsStaleNetworkState(t *testing.T) {
 		t.Fatalf("current at freshness boundary = (%v, %v), want ledger %d", got, err, newer.Sequence())
 	}
 	lookup.validatedAge += time.Nanosecond
-	if got, err := srv.resolveLedger(nil); got != nil || status.Code(err) != codes.NotFound || status.Convert(err).Message() != "notSynced" {
-		t.Fatalf("current beyond freshness boundary = (%v, %v), want NotFound notSynced", got, err)
+	if got, err := srv.resolveLedger(nil); got != nil || status.Code(err) != codes.NotFound || status.Convert(err).Message() != "InsufficientNetworkMode" {
+		t.Fatalf("current beyond freshness boundary = (%v, %v), want NotFound InsufficientNetworkMode", got, err)
 	}
 
 	lookup.standalone = true
@@ -342,8 +342,8 @@ func TestResolveLedgerSelectorRejectsLaggingShortcut(t *testing.T) {
 			nil,
 			ledgerShortcutSpec(rpcv1.LedgerSpecifier_SHORTCUT_CLOSED),
 		} {
-			if got, err := srv.resolveLedger(spec); got != nil || status.Code(err) != codes.NotFound || status.Convert(err).Message() != "notSynced" {
-				t.Errorf("resolveLedger(%v) standalone=%v = (%v, %v), want NotFound notSynced", spec, standalone, got, err)
+			if got, err := srv.resolveLedger(spec); got != nil || status.Code(err) != codes.NotFound || status.Convert(err).Message() != "InsufficientNetworkMode" {
+				t.Errorf("resolveLedger(%v) standalone=%v = (%v, %v), want NotFound InsufficientNetworkMode", spec, standalone, got, err)
 			}
 		}
 	}

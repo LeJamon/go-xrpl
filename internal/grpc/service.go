@@ -190,7 +190,7 @@ func ledgerSelectorError(selection ledgerselector.Selector, err error) error {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
 	if errors.Is(err, errLedgerNotSynced) {
-		return status.Error(codes.NotFound, errLedgerNotSynced.Error())
+		return status.Error(codes.NotFound, "InsufficientNetworkMode")
 	}
 	if selection.Kind() == ledgerselector.KindHash &&
 		!errors.Is(err, ledgerselector.ErrLedgerNotFound) &&
