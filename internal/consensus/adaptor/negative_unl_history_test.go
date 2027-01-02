@@ -96,12 +96,16 @@ func TestCompletedLedgerVoteExpiry(t *testing.T) {
 
 func TestValidationVoteTrustChange(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		publish   bool
-		wantVotes int
+		name       string
+		publish    bool
+		delay      time.Duration
+		wantVotes  int
+		wantParent int
+		wantFee    uint32
 	}{
-		{"missing ledger", false, 0},
-		{"published ledger", true, 3},
+		{"missing ledger", false, 599 * time.Second, 0, 0, 777},
+		{"published ledger", true, 599 * time.Second, 3, 1, 320},
+		{"published after expiry", true, 600 * time.Second, 0, 0, 777},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := newTestService(t, nonStandaloneServiceConfig)
@@ -127,26 +131,42 @@ func TestValidationVoteTrustChange(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, engine.Stop()) })
 			tracker := a.validationHistorian.(*rcl.ValidationTracker)
 			tracker.SetNow(cfg.Clock)
+			parentID := consensus.LedgerID(parent.Hash())
+			require.True(t, tracker.Add(&consensus.Validation{
+				NodeID: nodes[0], LedgerID: parentID, LedgerSeq: seq - 1, SignTime: now.Add(-time.Second), Full: true,
+			}))
 			for _, node := range nodes[:3] {
 				require.True(t, tracker.Add(&consensus.Validation{
-					NodeID: node, LedgerID: id, LedgerSeq: seq, SignTime: now, Full: true,
+					NodeID: node, LedgerID: id, LedgerSeq: seq, SignTime: now, Full: true, LoadFee: 320,
 				}))
 			}
 			require.Equal(t, parent.Sequence(), svc.GetValidatedLedgerIndex())
-			now = start.Add(599 * time.Second)
+			// The parent expires a minute after the child unless fee sampling reads it.
+			now = start.Add(time.Minute)
+			require.Len(t, tracker.GetTrustedFullValidations(parentID, seq-1), 1)
+			svc.FeeTrack().SetRemoteFee(777)
+			now = start.Add(tc.delay)
+			if tc.delay == 10*time.Minute {
+				engine.TimerEntry()
+				require.Empty(t, tracker.GetTrustedFullValidations(id, seq))
+			}
 			a.SetTrustedValidators(nodes[:3], [][33]byte{{1}, {2}, {3}})
 			require.Equal(t, 3, a.GetQuorum())
 			require.Equal(t, seq, a.NetworkValidatedLedgerSeq())
 			if tc.publish {
 				require.Equal(t, seq, svc.GetValidatedLedgerIndex())
 				svc.SetValidatedLedgerAgeClock(cfg.Clock)
-				require.Equal(t, 599*time.Second, svc.GetValidatedLedgerAge())
+				require.Equal(t, tc.delay, svc.GetValidatedLedgerAge())
 			} else {
 				require.Equal(t, parent.Sequence(), svc.GetValidatedLedgerIndex())
 			}
+			require.Equal(t, tc.wantFee, svc.FeeTrack().RemoteFee())
 			now = start.Add(10 * time.Minute)
 			engine.TimerEntry()
 			require.Len(t, tracker.GetTrustedFullValidations(id, seq), tc.wantVotes)
+			now = start.Add(11 * time.Minute)
+			engine.TimerEntry()
+			require.Len(t, tracker.GetTrustedFullValidations(parentID, seq-1), tc.wantParent)
 			signTime, result := a.recheckFullyValidated(seq, id)
 			require.Equal(t, validationRecheckAccepted, result)
 			require.Equal(t, start, signTime)

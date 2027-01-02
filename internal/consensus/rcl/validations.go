@@ -1012,20 +1012,34 @@ func (vt *ValidationTracker) GetTrustedFullValidations(
 	return vt.cloneTrustedFullLocked(vt.votesLocked(ledgerID), ledgerSeq)
 }
 
-// PeekTrustedFullValidations samples unexpired votes without refreshing them
-// while the caller still has to establish whether a ledger can be published.
-func (vt *ValidationTracker) PeekTrustedFullValidations(
+// ArchivedTrustedFullValidations samples the same evidence as finality
+// without extending the lifetime of any votes.
+func (vt *ValidationTracker) ArchivedTrustedFullValidations(
 	ledgerID consensus.LedgerID,
 	ledgerSeq uint32,
 ) []*consensus.Validation {
 	vt.mu.RLock()
 	defer vt.mu.RUnlock()
 
-	set := vt.votes[ledgerID]
+	set := vt.validations[ledgerID]
 	if set == nil {
 		return nil
 	}
-	return vt.cloneTrustedFullLocked(set.byNode, ledgerSeq)
+	return vt.cloneTrustedFullLocked(set.vals, ledgerSeq)
+}
+
+// HasLiveQuorum checks eligibility for fee sampling without refreshing a
+// surviving minority of votes after an archived quorum has been published.
+func (vt *ValidationTracker) HasLiveQuorum(ledgerID consensus.LedgerID, seq uint32) bool {
+	vt.mu.RLock()
+	defer vt.mu.RUnlock()
+
+	set := vt.votes[ledgerID]
+	if set == nil || vt.quorumUnavailableLocked() {
+		return false
+	}
+	count := countTrustedAtSeqLocked(set.byNode, vt.trusted, vt.negUNL, seq)
+	return count > 0 && count >= vt.quorum
 }
 
 func (vt *ValidationTracker) cloneTrustedFullLocked(

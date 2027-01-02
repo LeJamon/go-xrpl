@@ -23,12 +23,15 @@ func TestValidationVoteExpiry(t *testing.T) {
 	now = now.Add(10*time.Minute - time.Nanosecond)
 	require.Len(t, vt.GetTrustedFullValidations(read, 102), 1)
 	require.True(t, vt.Add(makeTrustedValidation(nodes[3], cold, 101, now)))
+	require.True(t, vt.HasLiveQuorum(cold, 101))
+	require.False(t, vt.HasLiveQuorum(cold, 102))
 
 	now = now.Add(time.Nanosecond)
 	vt.expireVotes()
 	require.Equal(t, 1, vt.proposersValidated(protected))
 	require.Len(t, vt.GetTrustedFullValidations(read, 102), 1)
 	require.Empty(t, vt.GetTrustedFullValidations(cold, 101))
+	require.False(t, vt.HasLiveQuorum(cold, 101))
 	vt.SetSeqToKeep(101, 102)
 	vt.expireVotes()
 	require.Zero(t, vt.proposersValidated(cold))
@@ -40,8 +43,16 @@ func TestValidationVoteExpiry(t *testing.T) {
 	require.Len(t, got, 1)
 	require.Equal(t, nodes[0], got[0].NodeID)
 	require.Equal(t, 3, vt.getValidationCount(cold))
+	vt.SetTrustedAndQuorum(nodes, 2)
+	require.Len(t, vt.ArchivedTrustedFullValidations(cold, 101), 3)
+	require.False(t, vt.HasLiveQuorum(cold, 101))
+	vt.updateTrustedQuorumAndNegativeUNL(nodes, 1, nodes[:1])
+	require.False(t, vt.HasLiveQuorum(cold, 101))
+	vt.updateTrustedQuorumAndNegativeUNL(nodes, 1, nil)
+	require.True(t, vt.HasLiveQuorum(cold, 101))
 	vt.flush()
 	require.Empty(t, vt.GetTrustedFullValidations(cold, 101))
+	require.Empty(t, vt.ArchivedTrustedFullValidations(cold, 101))
 }
 
 func TestValidationVoteReplacement(t *testing.T) {

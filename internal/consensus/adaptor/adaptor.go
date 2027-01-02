@@ -583,13 +583,14 @@ func (a *Adaptor) StopLedgerAccept() error {
 }
 
 func (a *Adaptor) onValidatedLedger(seq uint32, hash, parentHash [32]byte) {
+	// Check the quorum that accepted this ledger before applying its Negative UNL.
+	a.refreshRemoteFee(seq, consensus.LedgerID(hash), consensus.LedgerID(parentHash))
 	a.mu.Lock()
 	onValidationConfigChanged := a.onValidationConfigChanged
 	a.mu.Unlock()
 	if onValidationConfigChanged != nil {
 		onValidationConfigChanged()
 	}
-	a.refreshRemoteFee(seq, consensus.LedgerID(hash), consensus.LedgerID(parentHash))
 	a.logger.Info("Ledger fully validated",
 		"seq", seq,
 		"hash", fmt.Sprintf("%x", hash[:8]),

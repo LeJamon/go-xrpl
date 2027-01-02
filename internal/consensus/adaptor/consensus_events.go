@@ -380,13 +380,11 @@ func (a *Adaptor) validatedSignTime(ledgerID consensus.LedgerID, seq uint32) tim
 	if historian == nil {
 		return time.Time{}
 	}
-	// A trust change can establish quorum before we have the ledger.
-	// Only the publication callback should refresh these votes.
 	read := historian.GetTrustedFullValidations
 	if snapshot, ok := historian.(interface {
-		PeekTrustedFullValidations(consensus.LedgerID, uint32) []*consensus.Validation
+		ArchivedTrustedFullValidations(consensus.LedgerID, uint32) []*consensus.Validation
 	}); ok {
-		read = snapshot.PeekTrustedFullValidations
+		read = snapshot.ArchivedTrustedFullValidations
 	}
 	validations := a.filterNegativeUNL(read(ledgerID, seq))
 	signTime, count := sampleValidatedSignTime(validations, seq)
@@ -427,6 +425,11 @@ func (a *Adaptor) refreshRemoteFee(seq uint32, ledgerID, parentID consensus.Ledg
 		return
 	}
 	if historian == nil {
+		return
+	}
+	if live, ok := historian.(interface {
+		HasLiveQuorum(consensus.LedgerID, uint32) bool
+	}); ok && !live.HasLiveQuorum(ledgerID, seq) {
 		return
 	}
 
