@@ -260,17 +260,8 @@ type Engine struct {
 	// observe broadcasts immediately. Mutated under e.mu.
 	deferPostUnlock int
 
-	// previousTrustedSet is the trusted set from the previous
-	// startRoundLocked; diffed against the current set each round to derive
-	// the `added` delta for OnUNLChange. Seeded once (see
-	// previousTrustedSeeded). Mutated under e.mu.
+	// A nil snapshot means the first eligible round reports the full roster.
 	previousTrustedSet map[consensus.NodeID]struct{}
-
-	// previousTrustedSeeded latches after the first call with a non-nil
-	// prevLedger. Until then the next call seeds previousTrustedSet from the
-	// startup UNL and skips OnUNLChange, so the startup UNL is not reported
-	// as `added`. Mutated under e.mu.
-	previousTrustedSeeded bool
 
 	// trustMu protects the callback-side trust snapshot and deferred proposal
 	// purges. Trust-change callbacks deliberately do not take e.mu because a
@@ -1171,12 +1162,8 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	return nil
 }
 
-// driveNegativeUNLNewValidatorsLocked diffs the trusted set against the
-// previous round's snapshot and calls adaptor.OnUNLChange for the added
-// validators when NegativeUNL is enabled on the parent ledger. The seq is
-// prevLedger.Seq()+1 (matching the voting-path purge key in
-// GenerateNegativeUNLPseudoTx). previousTrustedSet is seeded once so the
-// first round doesn't misreport the startup UNL as `added`. Caller holds e.mu.
+// driveNegativeUNLNewValidatorsLocked starts the disable grace period at
+// the upcoming ledger for each newly trusted validator. Caller holds e.mu.
 func (e *Engine) driveNegativeUNLNewValidatorsLocked() {
 	if e.prevLedger == nil {
 		return
@@ -1186,29 +1173,16 @@ func (e *Engine) driveNegativeUNLNewValidatorsLocked() {
 	}
 	current := e.adaptor.GetTrustedValidators()
 
-	// Seed once: treating the startup UNL as `added` would grant every mature
-	// validator a fresh grace period after a restart.
-	if !e.previousTrustedSeeded {
-		e.previousTrustedSet = make(map[consensus.NodeID]struct{}, len(current))
-		for _, n := range current {
-			e.previousTrustedSet[n] = struct{}{}
-		}
-		e.previousTrustedSeeded = true
-		return
-	}
-
+	next := make(map[consensus.NodeID]struct{}, len(current))
 	var added []consensus.NodeID
 	for _, n := range current {
+		next[n] = struct{}{}
 		if _, seen := e.previousTrustedSet[n]; !seen {
 			added = append(added, n)
 		}
 	}
 	if len(added) > 0 {
 		e.adaptor.OnUNLChange(e.prevLedger.Seq()+1, added)
-	}
-	next := make(map[consensus.NodeID]struct{}, len(current))
-	for _, n := range current {
-		next[n] = struct{}{}
 	}
 	e.previousTrustedSet = next
 }
