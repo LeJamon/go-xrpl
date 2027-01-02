@@ -248,6 +248,17 @@ func (r *Router) handleProposal(msg *peermanagement.InboundMessage) {
 	}
 
 	proposal = proposalFromMessage(proposeSet)
+	received := msg.ProposalTime
+	if received.IsZero() {
+		received = msg.ReceivedAt
+		if received.IsZero() {
+			received = handlerStarted
+		}
+		if r.adaptor != nil {
+			received = received.Add(r.adaptor.CloseOffset())
+		}
+	}
+	proposal.Timestamp = received.Truncate(time.Second)
 	r.resolveMasterNodeID(&proposal.NodeID, proposal.SigningPubKey)
 	origin, tracking := r.validationPeerContext(msg.PeerID)
 	proposal.OriginCluster = origin.Cluster

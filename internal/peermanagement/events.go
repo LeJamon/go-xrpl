@@ -195,6 +195,7 @@ type Event struct {
 
 	decodedEndpoints *message.Endpoints
 	decodedStatus    *message.StatusChange
+	proposalTime     time.Time
 	peerDiverged     bool
 	txSetRequested   bool
 	manifestCount    int
@@ -252,6 +253,7 @@ func (e *Event) inboundMessage() *InboundMessage {
 		ManifestFrame:  e.ManifestFrame,
 		WireSize:       e.WireSize,
 		ReceivedAt:     e.ReceivedAt,
+		ProposalTime:   e.proposalTime,
 		reservation:    e.reservation,
 		charge:         e.charge,
 	}
@@ -279,6 +281,7 @@ func (e *Event) retainedInboundMessage() *InboundMessage {
 		ManifestFrame:  e.ManifestFrame,
 		WireSize:       e.WireSize,
 		ReceivedAt:     e.ReceivedAt,
+		ProposalTime:   e.proposalTime,
 		reservation:    e.reservation.retain(),
 		charge:         e.charge.retain(),
 	}
@@ -309,6 +312,9 @@ type InboundMessage struct {
 	// ReceivedAt is when the message entered peer dispatch, before downstream
 	// event-lane backpressure.
 	ReceivedAt time.Time
+
+	// ProposalTime includes the close offset at dispatch, before queueing.
+	ProposalTime time.Time
 
 	// ManifestFrame carries an oversized manifest payload spooled to disk.
 	ManifestFrame *ManifestFrame

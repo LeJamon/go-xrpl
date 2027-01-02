@@ -552,6 +552,7 @@ func NewFromConfig(
 		adaptorCfg.Listed = vlAgg.IsListed
 	}
 	adaptor := New(adaptorCfg)
+	overlay.SetProposalOffset(adaptor.CloseOffset)
 
 	// Seed the local token manifest after durable validator state has loaded.
 	if identity != nil && identity.Manifest != nil {

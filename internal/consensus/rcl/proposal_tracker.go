@@ -196,7 +196,7 @@ func (pt *proposalTracker) latestFresh(trusted func(consensus.NodeID) bool, now 
 			continue
 		}
 		for i := len(positions) - 1; i >= 0; i-- {
-			if now.Sub(positions[i].Timestamp) > freshness {
+			if proposalIsStale(positions[i].Timestamp, now, freshness) {
 				continue
 			}
 			out[nodeID] = cloneProposal(positions[i])
