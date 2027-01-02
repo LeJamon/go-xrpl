@@ -1664,7 +1664,11 @@ func (e *Engine) closedProposerCounts() (proposersClosed, proposersValidated int
 	e.purgePendingTrustLocked()
 	proposersClosed = e.proposalTracker.countTrusted(e.trustedPredicate())
 	if e.prevLedger != nil && e.validationTracker != nil {
-		proposersValidated = e.validationTracker.proposersValidated(e.prevLedger.ID())
+		id := e.prevLedger.ID()
+		if e.mode == consensus.ModeWrongLedger && e.wrongLedgerID != (consensus.LedgerID{}) {
+			id = e.wrongLedgerID
+		}
+		proposersValidated = e.validationTracker.proposersValidated(id)
 	}
 	return proposersClosed, proposersValidated
 }

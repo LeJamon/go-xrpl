@@ -94,6 +94,66 @@ func TestCompletedLedgerVoteExpiry(t *testing.T) {
 	}
 }
 
+func TestValidationVoteTrustChange(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		publish   bool
+		wantVotes int
+	}{
+		{"missing ledger", false, 0},
+		{"published ledger", true, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newTestService(t, nonStandaloneServiceConfig)
+			parent := svc.GetClosedLedger()
+			svc.SetValidatedLedgerAt(parent.Sequence(), parent.Hash(), parent.CloseTime())
+			require.NoError(t, svc.SwitchToPreferredLedger(parent))
+			start := time.Unix(1_750_000_000, 0).UTC()
+			now := start
+			id, seq := consensus.LedgerID{9}, parent.Sequence()+1
+			if tc.publish {
+				_, err := svc.AcceptConsensusResult(t.Context(), parent, nil, nil, start.Add(-10*time.Second), true)
+				require.NoError(t, err)
+				id = svc.GetClosedLedger().Hash()
+			}
+			nodes := []consensus.NodeID{{1}, {2}, {3}, {4}}
+			a := New(Config{LedgerService: svc, Validators: nodes})
+			require.Equal(t, 4, a.GetQuorum())
+			cfg := rcl.DefaultConfig()
+			cfg.ManualTick = true
+			cfg.Clock = func() time.Time { return now }
+			engine := rcl.NewEngine(a, cfg)
+			require.NoError(t, engine.Start(t.Context()))
+			t.Cleanup(func() { require.NoError(t, engine.Stop()) })
+			tracker := a.validationHistorian.(*rcl.ValidationTracker)
+			tracker.SetNow(cfg.Clock)
+			for _, node := range nodes[:3] {
+				require.True(t, tracker.Add(&consensus.Validation{
+					NodeID: node, LedgerID: id, LedgerSeq: seq, SignTime: now, Full: true,
+				}))
+			}
+			require.Equal(t, parent.Sequence(), svc.GetValidatedLedgerIndex())
+			now = start.Add(599 * time.Second)
+			a.SetTrustedValidators(nodes[:3], [][33]byte{{1}, {2}, {3}})
+			require.Equal(t, 3, a.GetQuorum())
+			require.Equal(t, seq, a.NetworkValidatedLedgerSeq())
+			if tc.publish {
+				require.Equal(t, seq, svc.GetValidatedLedgerIndex())
+				svc.SetValidatedLedgerAgeClock(cfg.Clock)
+				require.Equal(t, 599*time.Second, svc.GetValidatedLedgerAge())
+			} else {
+				require.Equal(t, parent.Sequence(), svc.GetValidatedLedgerIndex())
+			}
+			now = start.Add(10 * time.Minute)
+			engine.TimerEntry()
+			require.Len(t, tracker.GetTrustedFullValidations(id, seq), tc.wantVotes)
+			signTime, result := a.recheckFullyValidated(seq, id)
+			require.Equal(t, validationRecheckAccepted, result)
+			require.Equal(t, start, signTime)
+		})
+	}
+}
+
 type failedGenericLedgerStore struct {
 	catchupLedgers
 	attempted bool
@@ -124,6 +184,28 @@ func TestValidationVoteAcquisition(t *testing.T) {
 		complete  func(*testing.T, *routerFixture, []standardReplayTestLink)
 	}{
 		{"generic by hash", 1, generic},
+		{"replay superseded after storage", 1, func(t *testing.T, f *routerFixture, links []standardReplayTestLink) {
+			armStandardReplayPipeline(t, f, links)
+			p := &f.router.catchupReplay.replay
+			p.phase = syncAcquiringPivot
+			completeStandardReplayTestLink(t, f.router, links[0])
+			p.phase = syncPivotReady
+			owner := p.beginDrain()
+			require.NotNil(t, owner)
+			p.runDrain(owner)
+			require.Len(t, p.results, 1)
+			result := <-p.results
+			require.NoError(t, result.err)
+			p.acquisitionMu.Lock()
+			identity := p.identityLocked()
+			p.acquisitionMu.Unlock()
+			_, canceled := p.cancelIfCurrent(identity, "test_queued_superseded")
+			require.True(t, canceled)
+			p.handleDrainResult(result)
+			require.Zero(t, p.replayPipelineApplied.Load())
+			_, err := f.svc.GetLedgerByHash(links[0].hash)
+			require.NoError(t, err)
+		}},
 		{"pivot behind advancing target", 1, func(t *testing.T, f *routerFixture, links []standardReplayTestLink) {
 			pivot, target := links[0], links[1]
 			c := f.router.catchupReplay

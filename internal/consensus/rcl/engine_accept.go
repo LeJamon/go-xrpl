@@ -392,6 +392,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	validations := e.proposalTracker.validationsFor(newLedger.ID())
 
 	e.buildingLedgerSeq.Store(0)
+	e.readBuiltVotesLocked(newLedger)
 	e.notifyConsensusReachedUnlocked(newLedger, validations, roundTime)
 	e.buildInProgress = false
 
@@ -488,6 +489,28 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 			ParentHash: nextPrev.ID(),
 		}
 		e.startRoundLocked(nextRound, proposing, false)
+	}
+}
+
+func (e *Engine) readBuiltVotesLocked(built consensus.Ledger) {
+	if e.validationTracker == nil || e.adaptor.IsStandalone() {
+		return
+	}
+	var validated consensus.Ledger
+	if source, ok := e.adaptor.(interface{ GetValidatedLedger() consensus.Ledger }); ok {
+		validated = source.GetValidatedLedger()
+	} else if hash := e.adaptor.GetValidatedLedgerHash(); hash != (consensus.LedgerID{}) {
+		if tip, err := e.adaptor.GetLedger(hash); err == nil {
+			validated = tip
+		}
+	}
+	var tipSeq uint32
+	if validated != nil {
+		tipSeq = validated.Seq()
+	}
+	if built.Seq() > tipSeq {
+		current := CanBeCurrent(built, validated, e.adaptor.Now().Truncate(time.Second))
+		e.validationTracker.readBuiltVotes(built.ID(), built.Seq(), tipSeq, current)
 	}
 }
 

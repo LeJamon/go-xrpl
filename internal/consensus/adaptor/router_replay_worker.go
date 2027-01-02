@@ -395,6 +395,7 @@ func (p *replayPipeline) prepareDrainResult(
 		result.err = err
 		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
+	p.readAcquiredVotes(result.header.LedgerIndex, result.header.Hash)
 	return result
 }
 
@@ -541,7 +542,6 @@ func (p *replayPipeline) handleDrainResult(result *standardReplayDrainResult) {
 
 	p.logDrainResult(result)
 
-	p.readAcquiredVotes(result.header.LedgerIndex, result.header.Hash)
 	p.host.completeStoredConsensusRecovery(result.header.LedgerIndex, result.header.Hash, result.header.ParentHash, initialCandidate)
 
 	p.acquisitionMu.Lock()

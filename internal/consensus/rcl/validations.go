@@ -930,6 +930,45 @@ func (vt *ValidationTracker) quorumUnavailableLocked() bool {
 	return vt.quorumUnavailable != nil && vt.quorumUnavailable()
 }
 
+// Read the built ledger after our own validation, which may have completed
+// quorum before its deferred publication. Otherwise check the highest ledger
+// with strictly more than quorum, even if it is not locally available.
+func (vt *ValidationTracker) readBuiltVotes(id consensus.LedgerID, seq, validatedSeq uint32, current bool) {
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
+	if current && countTrustedAtSeqLocked(vt.votesLocked(id), vt.trusted, vt.negUNL, seq) >= vt.quorum {
+		return
+	}
+	if vt.quorumUnavailableLocked() {
+		return
+	}
+
+	type tally struct {
+		seq   uint32
+		count int
+	}
+	counts := make(map[consensus.LedgerID]tally)
+	bestSeq := validatedSeq
+	var best consensus.LedgerID
+	vt.visitCurrentLocked(vt.now(), func(node consensus.NodeID, v *consensus.Validation) {
+		if !v.Full || !vt.trusted[node] || vt.negUNL[node] {
+			return
+		}
+		t := counts[v.LedgerID]
+		if t.seq == 0 {
+			t.seq = v.LedgerSeq
+		}
+		t.count++
+		counts[v.LedgerID] = t
+		if t.count > vt.quorum && t.seq > bestSeq {
+			best, bestSeq = v.LedgerID, t.seq
+		}
+	})
+	if bestSeq > validatedSeq {
+		vt.votesLocked(best)
+	}
+}
+
 func (vt *ValidationTracker) expireVotes() {
 	vt.mu.Lock()
 	defer vt.mu.Unlock()
@@ -970,7 +1009,29 @@ func (vt *ValidationTracker) GetTrustedFullValidations(
 	vt.mu.Lock()
 	defer vt.mu.Unlock()
 
-	votes := vt.votesLocked(ledgerID)
+	return vt.cloneTrustedFullLocked(vt.votesLocked(ledgerID), ledgerSeq)
+}
+
+// PeekTrustedFullValidations samples unexpired votes without refreshing them
+// while the caller still has to establish whether a ledger can be published.
+func (vt *ValidationTracker) PeekTrustedFullValidations(
+	ledgerID consensus.LedgerID,
+	ledgerSeq uint32,
+) []*consensus.Validation {
+	vt.mu.RLock()
+	defer vt.mu.RUnlock()
+
+	set := vt.votes[ledgerID]
+	if set == nil {
+		return nil
+	}
+	return vt.cloneTrustedFullLocked(set.byNode, ledgerSeq)
+}
+
+func (vt *ValidationTracker) cloneTrustedFullLocked(
+	votes map[consensus.NodeID]*consensus.Validation,
+	ledgerSeq uint32,
+) []*consensus.Validation {
 	if votes == nil {
 		return nil
 	}

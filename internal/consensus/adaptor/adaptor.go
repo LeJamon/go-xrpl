@@ -624,12 +624,9 @@ func (a *Adaptor) readCompletedVotes(candidate consensus.Ledger, now time.Time) 
 	if historian == nil || candidate == nil {
 		return
 	}
-	var validated consensus.Ledger
-	if tip := a.validatedLedger(); tip != nil {
-		if candidate.Seq() <= tip.Sequence() {
-			return
-		}
-		validated = WrapLedger(tip)
+	validated := a.GetValidatedLedger()
+	if validated != nil && candidate.Seq() <= validated.Seq() {
+		return
 	}
 	if rcl.CanBeCurrent(candidate, validated, now.Truncate(time.Second)) {
 		historian.GetTrustedFullValidations(candidate.ID(), candidate.Seq())
@@ -883,6 +880,14 @@ func (a *Adaptor) GetLastClosedLedger() (consensus.Ledger, error) {
 	return WrapLedger(l), nil
 }
 
+// GetValidatedLedger returns the installed tip independently of the history cache.
+func (a *Adaptor) GetValidatedLedger() consensus.Ledger {
+	if tip := a.validatedLedger(); tip != nil {
+		return WrapLedger(tip)
+	}
+	return nil
+}
+
 // GetValidatedLedgerHash returns the hash of the most recent fully-validated
 // ledger (for sfValidatedHash), or the zero LedgerID when none has crossed
 // trusted-validation quorum.
@@ -931,15 +936,11 @@ func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSe
 		return nil, err
 	}
 
-	candidate := WrapLedger(built)
-	if !a.IsStandalone() {
-		a.readCompletedVotes(candidate, a.Now())
-	}
 	seq, hash := built.Sequence(), built.Hash()
 	if signTime, result := a.recheckFullyValidated(seq, hash); result == validationRecheckAccepted {
 		a.ledgerService.SetValidatedLedgerAt(seq, hash, signTime)
 	}
-	return candidate, nil
+	return WrapLedger(built), nil
 }
 
 func (a *Adaptor) ValidateLedger(ledger consensus.Ledger) error {

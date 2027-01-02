@@ -130,32 +130,167 @@ func TestValidationVoteArrivalBelowQuorum(t *testing.T) {
 	}
 }
 
-func TestValidationVoteForcedClose(t *testing.T) {
-	a := newMockAdaptor()
+func TestValidationVoteConsensusBuilt(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		localPeers  int
+		alternative int
+		wantVotes   int
+	}{
+		{"above quorum", 0, 9, 9},
+		{"exact quorum", 0, 8, 0},
+		{"our vote completes quorum", 7, 9, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newMockAdaptor()
+			start := time.Unix(1_750_000_000, 0)
+			a.now = start
+			a.lastLCL.(*mockLedger).closeTime = start
+			a.validatedLedgerHashOverride = a.lastLCL.ID()
+			nodes := []consensus.NodeID{a.nodeID, {2}, {3}, {4}, {5}, {6}, {7}, {8}, {9}, {10}}
+			a.setTrusted(nodes)
+			a.quorum = 8
+			cfg := DefaultConfig()
+			cfg.ManualTick, cfg.Clock = true, a.Now
+			e := NewEngine(a, cfg)
+			require.NoError(t, e.Start(t.Context()))
+			t.Cleanup(func() { require.NoError(t, e.Stop()) })
+			require.NoError(t, e.StartRound(consensus.RoundID{Seq: 101, ParentHash: a.lastLCL.ID()}, true))
+			driveToEstablish(t, e, a)
+			vt := e.validationTracker
+			built, missing := consensus.LedgerID{101}, consensus.LedgerID{102}
+			for _, node := range nodes[1 : 1+tc.localPeers] {
+				require.True(t, vt.Add(makeTrustedValidation(node, built, 101, start)))
+			}
+			for _, node := range nodes[1 : 1+tc.alternative] {
+				require.True(t, vt.Add(makeTrustedValidation(node, missing, 102, start)))
+			}
+
+			a.now = start.Add(time.Minute)
+			e.mu.Lock()
+			e.acceptLedger(consensus.ResultSuccess)
+			e.mu.Unlock()
+			require.Equal(t, built, a.lastLCL.ID())
+			require.Len(t, a.validationsBroadcast, 1)
+			require.True(t, a.validationsBroadcast[0].Full)
+			a.opMode = consensus.OpModeDisconnected
+			a.now = start.Add(10 * time.Minute)
+			e.TimerEntry()
+			require.Len(t, vt.GetTrustedFullValidations(missing, 102), tc.wantVotes)
+			require.Len(t, vt.GetTrustedFullValidations(built, 101), tc.localPeers+1)
+		})
+	}
+}
+
+type voteTipAdaptor struct{ *mockAdaptor }
+
+func (a *voteTipAdaptor) GetValidatedLedger() consensus.Ledger { return a.lastLCL }
+
+func TestValidationVoteBuiltWithUncachedTip(t *testing.T) {
+	a := &voteTipAdaptor{newMockAdaptor()}
+	now := time.Unix(1_750_000_000, 0)
+	a.now = now
+	a.lastLCL.(*mockLedger).closeTime = now
+	a.validatedLedgerHashOverride = a.lastLCL.ID()
+	delete(a.ledgers, a.lastLCL.ID())
 	node := consensus.NodeID{2}
 	a.trusted[node] = true
-	prev := a.lastLCL
-	a.now = prev.CloseTime().Add(10*time.Minute + time.Second)
-	now := time.Unix(1_750_000_000, 0)
 	cfg := DefaultConfig()
 	cfg.ManualTick = true
 	cfg.Clock = func() time.Time { return now }
 	e := NewEngine(a, cfg)
 	require.NoError(t, e.Start(t.Context()))
 	t.Cleanup(func() { require.NoError(t, e.Stop()) })
-	require.NoError(t, e.StartRound(consensus.RoundID{Seq: prev.Seq() + 1, ParentHash: prev.ID()}, false))
 	vt := e.validationTracker
-	require.True(t, vt.Add(makeTrustedValidation(node, prev.ID(), prev.Seq(), a.now)))
-
-	// The close is forced by the previous ledger's age. Counting its votes
-	// still refreshes them before the sweep at ten minutes.
+	for _, seq := range []byte{100, 110, 111} {
+		require.True(t, vt.Add(makeTrustedValidation(node, consensus.LedgerID{seq}, uint32(seq), now)))
+	}
 	now = now.Add(time.Minute)
-	e.TimerEntry()
-	require.Equal(t, consensus.PhaseEstablish, e.Phase())
-	a.opMode = consensus.OpModeDisconnected
+	e.mu.Lock()
+	for _, seq := range []byte{100, 110, 111} {
+		e.readBuiltVotesLocked(&mockLedger{id: consensus.LedgerID{seq}, seq: uint32(seq), closeTime: a.now})
+	}
+	e.mu.Unlock()
 	now = now.Add(9 * time.Minute)
-	e.TimerEntry()
-	require.Len(t, vt.GetTrustedFullValidations(prev.ID(), prev.Seq()), 1)
+	vt.expireVotes()
+	require.Empty(t, vt.GetTrustedFullValidations(consensus.LedgerID{100}, 100))
+	require.Len(t, vt.GetTrustedFullValidations(consensus.LedgerID{110}, 110), 1)
+	require.Empty(t, vt.GetTrustedFullValidations(consensus.LedgerID{111}, 111))
+}
+
+func TestValidationVoteAlternativeSelection(t *testing.T) {
+	now := time.Unix(1_750_000_000, 0)
+	vt := NewValidationTracker(1)
+	vt.steadyNow = func() time.Time { return now }
+	vt.SetNow(vt.steadyNow)
+	nodes := []consensus.NodeID{{1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}, {9}, {10}, {11}, {12}}
+	vt.updateTrustedQuorumAndNegativeUNL(nodes, 1, []consensus.NodeID{{9}})
+	add := func(seq byte, validators ...byte) {
+		t.Helper()
+		for _, node := range validators {
+			v := makeTrustedValidation(consensus.NodeID{node}, consensus.LedgerID{seq}, uint32(seq), now)
+			if node == 7 {
+				v.Full = false
+			}
+			if node == 11 {
+				v.SignTime = now.Add(-2 * time.Minute)
+			}
+			require.True(t, vt.Add(v))
+		}
+	}
+	add(102, 1, 2, 3)
+	add(103, 4, 5)
+	add(104, 6, 7)   // Partial.
+	add(105, 8, 9)   // Negative UNL.
+	add(106, 10, 11) // Stale at the time of the build.
+	add(107, 12, 13) // Untrusted.
+	now = now.Add(time.Minute)
+	vt.readBuiltVotes(consensus.LedgerID{101}, 101, 100, true)
+	now = now.Add(9 * time.Minute)
+	vt.expireVotes()
+	require.Len(t, vt.GetTrustedFullValidations(consensus.LedgerID{103}, 103), 2)
+	for _, seq := range []uint32{102, 104, 105, 106, 107} {
+		require.Empty(t, vt.GetTrustedFullValidations(consensus.LedgerID{byte(seq)}, seq))
+	}
+}
+
+func TestValidationVoteForcedClose(t *testing.T) {
+	for _, mode := range []consensus.Mode{consensus.ModeObserving, consensus.ModeWrongLedger} {
+		t.Run(mode.String(), func(t *testing.T) {
+			a := newMockAdaptor()
+			node := consensus.NodeID{2}
+			a.trusted[node] = true
+			prev := a.lastLCL
+			a.now = prev.CloseTime().Add(10*time.Minute + time.Second)
+			now := time.Unix(1_750_000_000, 0)
+			cfg := DefaultConfig()
+			cfg.ManualTick = true
+			cfg.Clock = func() time.Time { return now }
+			e := NewEngine(a, cfg)
+			require.NoError(t, e.Start(t.Context()))
+			t.Cleanup(func() { require.NoError(t, e.Stop()) })
+			require.NoError(t, e.StartRound(consensus.RoundID{Seq: prev.Seq() + 1, ParentHash: prev.ID()}, false))
+			vt := e.validationTracker
+			require.True(t, vt.Add(makeTrustedValidation(node, prev.ID(), prev.Seq(), a.now)))
+			id, seq := prev.ID(), prev.Seq()
+			if mode == consensus.ModeWrongLedger {
+				id, seq = consensus.LedgerID{9}, prev.Seq()+2
+				require.True(t, vt.Add(makeTrustedValidation(node, id, seq, a.now)))
+			}
+
+			now = now.Add(time.Minute)
+			e.TimerEntry()
+			require.Equal(t, mode, e.Mode())
+			require.Equal(t, consensus.PhaseEstablish, e.Phase())
+			a.opMode = consensus.OpModeDisconnected
+			now = now.Add(9 * time.Minute)
+			e.TimerEntry()
+			require.Len(t, vt.GetTrustedFullValidations(id, seq), 1)
+			if mode == consensus.ModeWrongLedger {
+				require.Empty(t, vt.GetTrustedFullValidations(prev.ID(), prev.Seq()))
+			}
+		})
+	}
 }
 
 func TestValidationVoteRefresh(t *testing.T) {
