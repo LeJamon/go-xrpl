@@ -15,11 +15,17 @@ import (
 // admission failure leaves the current suffix owned by the peer so the caller
 // can resume it after a checkpoint.
 func (l *Ledger) ApplyMissingReplyContext(ctx context.Context, peerID uint64, transaction bool, nodes []message.LedgerNode) (MissingReplyResult, error) {
+	return l.applyNodeReplyContext(ctx, peerID, transaction, nodes, true)
+}
+
+// Only the worker can resume an empty suffix or run a completeness walk
+// after a child reply. Both entry points initialize newly received roots.
+func (l *Ledger) applyNodeReplyContext(ctx context.Context, peerID uint64, transaction bool, nodes []message.LedgerNode, worker bool) (MissingReplyResult, error) {
 	result := MissingReplyResult{Received: len(nodes)}
 	if err := l.retirementError(); err != nil {
 		return result, err
 	}
-	if len(nodes) == 0 {
+	if worker && len(nodes) == 0 {
 		l.mu.Lock()
 		l.clearHedgePeerLocked(peerID)
 		l.refreshRequestPeersLocked()
@@ -43,10 +49,10 @@ func (l *Ledger) ApplyMissingReplyContext(ctx context.Context, peerID uint64, tr
 		l.mu.Unlock()
 		return result, nil
 	}
-	if l.state != StateWantState {
+	if !l.wantNodesLocked() {
 		state := l.state
 		l.mu.Unlock()
-		return result, fmt.Errorf("unexpected state %d for missing reply", state)
+		return result, fmt.Errorf("%w: unexpected state %d for missing reply", ErrInvalidPeerNode, state)
 	}
 	m := l.txMap
 	label := "tx"
@@ -54,15 +60,14 @@ func (l *Ledger) ApplyMissingReplyContext(ctx context.Context, peerID uint64, tr
 		m = l.stateMap
 		label = "state"
 	}
-	if m == nil {
-		l.mu.Unlock()
-		return result, fmt.Errorf("missing %s map", label)
-	}
+	newRoot := m == nil
 	result, stored, matchedPeer, applyErr := l.applyMissingReplyNodesLocked(ctx, peerID, transaction, m, nodes, label)
 	if transaction {
+		m = l.txMap
 		l.txRecv += uint64(result.Consumed)
 		l.txUseful += uint64(result.Useful)
 	} else {
+		m = l.stateMap
 		l.stateRecv += uint64(result.Consumed)
 		l.stateUseful += uint64(result.Useful)
 	}
@@ -84,8 +89,8 @@ func (l *Ledger) ApplyMissingReplyContext(ctx context.Context, peerID uint64, tr
 		l.mu.Unlock()
 		return result, applyErr
 	}
-	if result.Useful > 0 && applyErr == nil {
-		l.finishReceivedTree(ctx, m, transaction)
+	if result.Useful > 0 && applyErr == nil && (newRoot || worker) {
+		applyErr = l.finishReceivedTree(ctx, m, transaction, newRoot)
 	}
 
 	l.mu.Lock()
@@ -93,16 +98,14 @@ func (l *Ledger) ApplyMissingReplyContext(ctx context.Context, peerID uint64, tr
 		l.mu.Unlock()
 		return result, err
 	}
-	if applyErr == nil && result.Consumed == len(nodes) {
-		if matchedPeer {
-			result.Unfulfilled = l.countPeerLeasesLocked(peerID, transaction)
-			l.releaseRequestSlotLocked(peerID, transaction, l.clock.Now())
-		} else {
-			result.Unfulfilled = l.countPeerLeasesLocked(peerID, transaction)
-		}
-		l.clearHedgePeerLocked(peerID)
-	} else {
+	if worker {
 		result.Unfulfilled = l.countPeerLeasesLocked(peerID, transaction)
+		if applyErr == nil && result.Consumed == len(nodes) {
+			if matchedPeer {
+				l.releaseRequestSlotLocked(peerID, transaction, l.clock.Now())
+			}
+			l.clearHedgePeerLocked(peerID)
+		}
 	}
 	l.refreshRequestPeersLocked()
 	l.recomputeComplete()
@@ -135,7 +138,7 @@ func (l *Ledger) applyMissingReplyNodesLocked(
 			result.Consumed = i + 1
 			return result, stored, matchedPeer, fmt.Errorf("%w: %s node reference: %v", ErrInvalidPeerNode, label, err)
 		}
-		if parsedID.IsRoot() {
+		if parsedID.IsRoot() && m != nil {
 			result.Consumed++
 			continue
 		}
@@ -150,7 +153,22 @@ func (l *Ledger) applyMissingReplyNodesLocked(
 			matchedPeer = true
 		}
 
-		res, entry, addErr := m.AddKnownNodeByIDWithEntryContext(ctx, parsedID, node.NodeData)
+		res := shamap.NodeInvalid
+		var entry shamap.FlushEntry
+		var addErr error
+		switch {
+		case parsedID.IsRoot():
+			m, entry, addErr = l.addRootLocked(ctx, transaction, node.NodeData)
+			if addErr == nil {
+				res = shamap.NodeUseful
+			} else if errors.Is(addErr, shamap.ErrNodeSerialization) {
+				return result, stored, matchedPeer, addErr
+			}
+		case m == nil:
+			addErr = errors.New("received child before root")
+		default:
+			res, entry, addErr = m.AddKnownNodeByIDWithEntryContext(ctx, parsedID, node.NodeData)
+		}
 		if errors.Is(addErr, context.Canceled) || errors.Is(addErr, context.DeadlineExceeded) {
 			return result, stored, matchedPeer, addErr
 		}
@@ -168,11 +186,7 @@ func (l *Ledger) applyMissingReplyNodesLocked(
 				return result, stored, matchedPeer, fmt.Errorf("prepare verified %s node for persistence: %w", label, addErr)
 			}
 			stored = append(stored, entry)
-			if hasLease {
-				l.fulfillLeaseLocked(leaseHash, peerID)
-				result.Fulfilled++
-			}
-			l.removeMissingNodeLocked(transaction, parsedID)
+			fallthrough
 		case shamap.NodeDuplicate:
 			if hasLease {
 				l.fulfillLeaseLocked(leaseHash, peerID)

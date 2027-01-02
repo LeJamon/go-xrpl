@@ -245,6 +245,21 @@ func (s *Service) loadStoredLedger(ctx context.Context, hash [32]byte, resident 
 }
 
 func (s *Service) loadStoredLedgerHeaderByHash(ctx context.Context, hash [32]byte) (*header.LedgerHeader, error) {
+	stored, err := s.fetchLedgerRecord(ctx, hash)
+	if err != nil || stored == nil {
+		return nil, err
+	}
+	h, err := decodeStoredLedgerHeader(stored, hash)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.ValidateCloseTimeResolution(); err != nil {
+		return nil, fmt.Errorf("%w: %w", errStoredLedgerUnavailable, err)
+	}
+	return h, nil
+}
+
+func (s *Service) fetchLedgerRecord(ctx context.Context, hash [32]byte) (*nodestore.Node, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -255,21 +270,16 @@ func (s *Service) loadStoredLedgerHeaderByHash(ctx context.Context, hash [32]byt
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
-	if err != nil {
-		return nil, err
-	}
-	if stored == nil {
-		return nil, nil
-	}
+	return stored, err
+}
+
+func decodeStoredLedgerHeader(stored *nodestore.Node, hash [32]byte) (*header.LedgerHeader, error) {
 	if stored.Type != nodestore.NodeLedger {
 		return nil, fmt.Errorf("%w: stored object has type %d, not a ledger header", errStoredLedgerUnavailable, stored.Type)
 	}
 	h, err := header.DeserializeHeader(stored.Data, true)
 	if err != nil {
 		return nil, fmt.Errorf("%w: deserialize ledger header: %v", errStoredLedgerUnavailable, err)
-	}
-	if err := h.ValidateCloseTimeResolution(); err != nil {
-		return nil, fmt.Errorf("%w: %w", errStoredLedgerUnavailable, err)
 	}
 	if h.Hash != hash || header.CalculateHash(*h) != hash {
 		return nil, fmt.Errorf("%w: stored ledger header does not match requested hash", errStoredLedgerUnavailable)

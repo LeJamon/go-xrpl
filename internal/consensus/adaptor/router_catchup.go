@@ -678,7 +678,7 @@ func (c *catchupReplayCoordinator) ensureCatchupAcquisitionWithPriority(
 }
 
 func (c *catchupReplayCoordinator) refreshCatchupAcquisitionPeer(il *inbound.Ledger, peerID uint64) {
-	if peerID == 0 || il.State() != inbound.StateWantBase || slices.Contains(il.Peers(), peerID) {
+	if peerID == 0 || !il.NeedsHeader() || slices.Contains(il.Peers(), peerID) {
 		return
 	}
 	c.admission.requestLedgerBase(il, peerID, "failed to request ledger base from replacement peer")
@@ -912,7 +912,7 @@ func (c *catchupReplayCoordinator) onLedgerFullyValidated(seq uint32, hash [32]b
 // FetchInfo returns the inbound-ledger acquisition snapshot served by the
 // fetch_info RPC. Safe to call from any goroutine.
 func (c *catchupReplayCoordinator) FetchInfo() map[string]any {
-	return c.registry.Info()
+	return c.registry.RPCInfo()
 }
 
 // FastSyncMetrics returns the current bounded outcome counters.
@@ -1028,12 +1028,9 @@ func (c *catchupReplayCoordinator) retireLegacyAcquisitions(ledgers []*inbound.L
 	}
 }
 
-// RequestLedger triggers (or joins) a generic acquisition of a ledger from
-// peers, backing the ledger_request RPC. When hash is zero the target is
-// resolved from the validated ledger's skip list, and a ReasonGeneric
-// acquisition is started (or the in-flight one reused). started=true while
-// an acquisition is in flight; (nil,false,false) when the target can't be
-// resolved or no peer is available.
+// RequestLedger starts or joins a generic acquisition. A zero hash asks for
+// skip-list resolution only when a sequence was supplied. With no sequence,
+// even an all-zero hash is an explicit hash request.
 //
 // reference distinguishes the two acquiring shapes: false when the
 // snapshot is the target ledger itself; true when it is a 256-aligned
@@ -1045,20 +1042,13 @@ func (c *catchupReplayCoordinator) RequestLedger(hash [32]byte, seq uint32) (acq
 	if c.stoppedForShutdown() {
 		return nil, false, false
 	}
-	// Don't acquire history online-delete has reclaimed: rippled's
-	// LedgerMaster::shouldAcquire refuses to fetch a missing ledger below
-	// minimumOnline. Re-fetching it would only feed the rotator another
-	// delete. Forward catch-up / validation acquisitions are above the
-	// validated tip (≥ floor) so they never hit this gate.
+	// Scheduled work with a known sequence respects the online-delete floor.
 	if seq != 0 && c.admission.belowFloor(seq) {
 		c.logger.Debug("ledger_request declined: below online-delete floor",
 			"seq", seq, "floor", c.admission.floor.MinimumOnline())
 		return nil, false, false
 	}
-	if hash == ([32]byte{}) {
-		if seq == 0 {
-			return nil, false, false
-		}
+	if hash == ([32]byte{}) && seq != 0 {
 		svc := c.ledgers
 		if svc == nil {
 			return nil, false, false
@@ -1861,10 +1851,7 @@ func (c *catchupReplayCoordinator) handleInboundLedgerDataOwned(
 			return true, false
 		}
 
-		if il.State() == inbound.StateWantBase {
-			if useful > 0 {
-				c.requestAcquisitionBase(il)
-			}
+		if useful == 0 {
 			return true, false
 		}
 
@@ -2056,7 +2043,7 @@ func (c *catchupReplayCoordinator) retryMissingAcquisitionNodes(
 // stall it), arm a one-shot fetch-pack, and once aggressive ask the peer set
 // for the missing nodes by content hash.
 func (c *catchupReplayCoordinator) escalateAcquisition(il *inbound.Ledger) bool {
-	if il.State() == inbound.StateWantBase {
+	if il.NeedsHeader() {
 		c.broadenAcquisitionPeers(il)
 		c.requestAcquisitionBase(il)
 		return false
@@ -2147,6 +2134,11 @@ func (c *catchupReplayCoordinator) removeInboundAcquisitionWithSession(
 	}
 	c.lockCommit()
 	owned := c.replay.ownsFrozenPivotAcquisitionLocked(il)
+	// Replay owns retries and full-state fallback for its transaction-only attempts.
+	if !discard && il.TransactionOnly() {
+		entry := c.replay.entries[il.Seq()]
+		discard = entry != nil && entry.acquisition == il
+	}
 	removed := false
 	if discard {
 		removed = c.registry.DiscardExpected(il)

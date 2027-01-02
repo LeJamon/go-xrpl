@@ -10,6 +10,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
+	"github.com/LeJamon/go-xrpl/internal/ledger/inbound/inboundtest"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -519,7 +520,10 @@ func containsPeer(peers []uint64, peerID uint64) bool {
 }
 
 func TestRouter_CatchupBaseRequestFailureUsesInboundRetryTimer(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	clock := inboundtest.NewFakeClock(time.Now())
+	f := newRouterFixture(t, withReplaySupport(), withNetwork(func(n *routerNetworkConfig) {
+		n.inboundClock = clock
+	}))
 	r, svc := f.router, f.svc
 	targetSeq := svc.GetClosedLedgerIndex() + 40
 	targetHash := [32]byte{0xD3}
@@ -571,6 +575,8 @@ func TestRouter_CatchupBaseRequestFailureUsesInboundRetryTimer(t *testing.T) {
 	r.catchupReplay.acquisitionMu.Lock()
 	r.catchupReplay.admission.catchupFailures[targetHash] = time.Now().Add(-time.Second)
 	r.catchupReplay.acquisitionMu.Unlock()
+	clock.Advance(time.Minute + time.Nanosecond)
+	r.catchupReplay.registry.Sweep()
 	r.catchupReplay.ensureCatchupAcquisition(targetSeq, targetHash, 8)
 	calls := f.net.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, calls, 8)

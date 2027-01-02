@@ -179,6 +179,13 @@ func TestParseAndCreateSession_Domain(t *testing.T) {
 			}
 			return &id
 		}()},
+		{name: "NUL suffix is truncated", value: `"` + strings.Repeat(domain, 32) + `\u0000suffix"`, want: func() *[32]byte {
+			var id [32]byte
+			for i := range id {
+				id[i] = 0xab
+			}
+			return &id
+		}()},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			session, rpcErr := ParseAndCreateSession(params(test.value), nil)
@@ -218,5 +225,17 @@ func TestParseAndCreateSession_Domain(t *testing.T) {
 				t.Fatalf("error = %#v, want rpcDOMAIN_MALFORMED/domainMalformed/Domain is malformed.", rpcErr)
 			}
 		})
+	}
+}
+
+func TestParseAndCreateSessionTruncatesAccountAtEmbeddedNUL(t *testing.T) {
+	const acct = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	params := json.RawMessage(`{"source_account":"` + acct + `\u0000suffix","destination_account":"` + acct + `","destination_amount":"1000"}`)
+	session, rpcErr := ParseAndCreateSession(params, nil)
+	if rpcErr != nil || session == nil {
+		t.Fatalf("error = %v, session = %v, want account prefix to decode", rpcErr, session)
+	}
+	if session.srcAccountStr != acct {
+		t.Fatalf("source account = %q, want %q", session.srcAccountStr, acct)
 	}
 }

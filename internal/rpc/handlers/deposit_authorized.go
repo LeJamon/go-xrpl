@@ -115,7 +115,3 @@ func depositCredentialIDs(raw json.RawMessage) []string {
 	}
 	return credentials
 }
-
-func (m *DepositAuthorizedMethod) RequiredCondition() types.Condition {
-	return types.NeedsCurrentLedger
-}

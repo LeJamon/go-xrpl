@@ -42,7 +42,11 @@ func (a *acquisitionAdmission) admitInboundHeader(seq uint32) error {
 }
 
 func (a *acquisitionAdmission) acquisitionOpts() []inbound.Option {
-	opts := []inbound.Option{inbound.WithHeaderAdmission(a.admitInboundHeader), inbound.WithClock(a.inboundClock)}
+	return append(a.baseAcquisitionOpts(), inbound.WithHeaderAdmission(a.admitInboundHeader))
+}
+
+func (a *acquisitionAdmission) baseAcquisitionOpts() []inbound.Option {
+	opts := []inbound.Option{inbound.WithClock(a.inboundClock)}
 	if a.acquisitionStore != nil {
 		opts = append(opts, inbound.WithFamily(a.acquisitionStore.scope()))
 	}
@@ -345,8 +349,17 @@ func (a *acquisitionAdmission) canAdmitProvisionalFullStateLocked(hash [32]byte)
 const acquisitionPeerStart = 5
 
 func (a *acquisitionAdmission) requestInitialLedgerBaseLocked(il *inbound.Ledger, logMessage string) {
-	attempted := make(map[uint64]struct{}, len(a.disconnectedPeers))
-	for _, peerID := range a.disconnectedPeers {
+	a.requestInitialLedgerBase(il, logMessage, a.disconnectedPeers, a.deferPeerDisconnectLocked)
+}
+
+func (a *acquisitionAdmission) requestInitialLedgerBase(
+	il *inbound.Ledger,
+	logMessage string,
+	disconnectedPeers []peermanagement.PeerID,
+	disconnected func(peermanagement.PeerID),
+) {
+	attempted := make(map[uint64]struct{}, len(disconnectedPeers))
+	for _, peerID := range disconnectedPeers {
 		id := uint64(peerID)
 		attempted[id] = struct{}{}
 		il.RemovePeer(id)
@@ -368,12 +381,12 @@ func (a *acquisitionAdmission) requestInitialLedgerBaseLocked(il *inbound.Ledger
 			continue
 		}
 		attempted[candidate] = struct{}{}
-		if a.requestLedgerBaseFromPeer(il, candidate, logMessage, a.deferPeerDisconnectLocked) {
+		if a.requestLedgerBaseFromPeer(il, candidate, logMessage, disconnected) {
 			requested = true
 		}
 	}
 	if !requested {
-		a.requestLedgerBaseExcluding(il, 0, logMessage, attempted, a.deferPeerDisconnectLocked)
+		a.requestLedgerBaseExcluding(il, 0, logMessage, attempted, disconnected)
 	}
 }
 
@@ -417,42 +430,49 @@ func (a *acquisitionAdmission) requestLedgerBaseFromPeer(il *inbound.Ledger, pee
 	return false
 }
 
-// startGenericAcquisition returns an active or recently failed acquisition
-// to ledger_request. Only a new acquisition needs a peer and a base fetch.
+// Maintenance can select a peer later if none is connected at creation time.
 func (a *acquisitionAdmission) startGenericAcquisition(hash [32]byte, seq uint32) (map[string]any, bool) {
+	_, progress, _ := a.startGenericAcquisitionWithLocal(hash, seq, nil, nil)
+	return progress, progress != nil
+}
+
+func (a *acquisitionAdmission) startGenericAcquisitionWithLocal(
+	hash [32]byte, seq uint32, local inbound.LocalLookup, requestNodes func(*inbound.Ledger),
+) (*ledger.Ledger, map[string]any, error) {
 	if a.stoppedForShutdown() {
-		return nil, false
+		return nil, nil, nil
 	}
 	if svc := a.ledgers; svc != nil {
 		status := svc.ReplayFaultStatus()
 		if status.Blocked && (status.Fault == nil || hash == status.Fault.ParentHash || hash == status.Fault.TargetHash) {
-			return nil, false
+			return nil, nil, nil
 		}
 	}
-	if il, _ := a.registry.GetOrCreateWithSequence(hash, seq, func() *inbound.Ledger { return nil }); il != nil {
-		return inbound.AcquisitionJSON(il.Snapshot()), true
-	}
-
-	peerID, available := a.resolveAcquisitionPeer(seq, hash, 0)
-	il, created, failed := a.registry.GetOrCreateForRequest(hash, seq, func() *inbound.Ledger {
-		if !available {
-			return nil
+	return a.registry.RequestLocal(hash, seq, func() *inbound.Ledger {
+		// Only scheduled work with a known sequence uses the online-delete floor.
+		opts := a.baseAcquisitionOpts
+		if local == nil && seq != 0 {
+			opts = a.acquisitionOpts
 		}
-		return inbound.NewGeneric(hash, seq, peerID, a.logger, a.acquisitionOpts()...)
-	})
-	if failed != nil {
-		return inbound.AcquisitionJSON(*failed), true
-	}
-	if il == nil {
-		return nil, false
-	}
-	if created {
+		return inbound.NewGeneric(hash, seq, 0, a.logger, opts()...)
+	}, func(il *inbound.Ledger) {
+		if il.NeedsHeader() {
+			a.requestInitialLedgerBase(il, "ledger_request: failed to request ledger base", nil, a.onPeerDisconnect)
+		} else if requestNodes != nil {
+			for _, peer := range a.acquisition.SelectLedgerPeers(hash, il.Seq(), nil, acquisitionPeerStart) {
+				il.AddPeerBounded(peer, acquisitionPeerStart)
+			}
+			if il.PeerID() == 0 {
+				if peer, ok := a.resolveAcquisitionPeer(il.Seq(), hash, 0); ok {
+					il.AddPeer(peer)
+				}
+			}
+			requestNodes(il)
+		}
 		a.logger.Info("starting ledger acquisition (generic, ledger_request)",
 			"seq", seq,
 			"hash", fmt.Sprintf("%x", hash[:8]),
-			"peer", peerID,
+			"peer", il.PeerID(),
 		)
-		a.requestLedgerBase(il, peerID, "ledger_request: failed to request ledger base")
-	}
-	return inbound.AcquisitionJSON(il.Snapshot()), true
+	}, local)
 }

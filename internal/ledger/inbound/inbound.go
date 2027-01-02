@@ -29,8 +29,7 @@ const (
 	// acquireTimerInterval is how often OnTimer evaluates progress
 	// (rippled ledgerAcquireTimeout).
 	acquireTimerInterval = 3 * time.Second
-	// ledgerTimeoutRetriesMax bounds consecutive no-progress timer fires before
-	// the acquisition fails cleanly (rippled ledgerTimeoutRetriesMax).
+	// Generic acquisitions count all timeouts. Replay can reset its streak on progress.
 	ledgerTimeoutRetriesMax = 6
 	// ledgerBecomeAggressiveThreshold is the no-progress timeout count past
 	// which the acquisition abandons path-based requests and asks every peer
@@ -171,6 +170,7 @@ type Ledger struct {
 	lastTimer           time.Time
 	lastProgressReport  time.Time
 	progress            bool
+	checkingLocal       bool
 	timeouts            int
 	consecutiveTimeouts int
 	byHash              bool
@@ -200,6 +200,8 @@ type Ledger struct {
 	missingTx         []shamap.MissingNode
 	neededState       [][32]byte
 	neededTx          [][32]byte
+	initialState      [][32]byte
+	initialTx         [][32]byte
 	stateRecv         uint64
 	stateUseful       uint64
 	txRecv            uint64
@@ -446,6 +448,12 @@ func (l *Ledger) State() State {
 	return l.state
 }
 
+func (l *Ledger) NeedsHeader() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.state == StateWantBase && l.header == nil
+}
+
 // PeerID returns the primary source peer (the one the acquisition started on).
 func (l *Ledger) PeerID() uint64 {
 	l.mu.Lock()
@@ -474,7 +482,7 @@ func (l *Ledger) AddPeer(peerID uint64) bool {
 func (l *Ledger) AddPeerBounded(peerID uint64, max int) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if slices.Contains(l.peers, peerID) {
+	if l.checkingLocal || slices.Contains(l.peers, peerID) {
 		return false
 	}
 	if max > 0 && len(l.peers) >= max {
@@ -612,7 +620,7 @@ func (l *Ledger) Now() time.Time {
 func (l *Ledger) TimerDue(now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.state != StateComplete && l.state != StateFailed && now.Sub(l.lastTimer) >= acquireTimerInterval
+	return !l.checkingLocal && l.state != StateComplete && l.state != StateFailed && now.Sub(l.lastTimer) >= acquireTimerInterval
 }
 
 // OnTimer escalates due no-progress intervals and fails after the consecutive
@@ -621,7 +629,7 @@ func (l *Ledger) OnTimer(now time.Time) TimerAction {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if l.state == StateComplete || l.state == StateFailed {
+	if l.checkingLocal || l.state == StateComplete || l.state == StateFailed {
 		return TimerNone
 	}
 	if now.Sub(l.lastTimer) < acquireTimerInterval {
@@ -644,7 +652,11 @@ func (l *Ledger) OnTimer(now time.Time) TimerAction {
 	l.lastTimer = now
 	l.timeouts++
 	l.consecutiveTimeouts++
-	if l.consecutiveTimeouts > ledgerTimeoutRetriesMax {
+	retries := l.consecutiveTimeouts
+	if l.reason == ReasonGeneric {
+		retries = l.timeouts
+	}
+	if retries > ledgerTimeoutRetriesMax {
 		l.state = StateFailed
 		l.err = fmt.Errorf("inbound ledger %d: acquisition failed after %d consecutive timeouts (%d total; have_state=%t have_tx=%t last_reject=%q)",
 			l.seq, l.consecutiveTimeouts, l.timeouts, l.haveState, l.haveTx, l.lastRejectErr)
@@ -921,16 +933,22 @@ func (l *Ledger) TakeByHashRequest(max int) (state, tx [][32]byte) {
 // outside the acquisition mutex and cancellation propagated to the node store.
 func (l *Ledger) TakeByHashRequestContext(ctx context.Context, max int) (state, tx [][32]byte, err error) {
 	l.mu.Lock()
-	if !l.byHash || l.timeouts <= ledgerBecomeAggressiveThreshold || l.state != StateWantState {
+	if !l.byHash || l.timeouts <= ledgerBecomeAggressiveThreshold || !l.wantNodesLocked() {
 		l.mu.Unlock()
 		return nil, nil, nil
 	}
 	l.byHash = false // consumed; re-armed by the next no-progress OnTimer
 	if !l.haveState {
 		state = missingNodeHashes(l.missingState, max)
+		if l.stateMap == nil && max > 0 {
+			state = [][32]byte{l.header.AccountHash}
+		}
 	}
 	if !l.haveTx {
 		tx = missingNodeHashes(l.missingTx, max)
+		if l.txMap == nil && max > 0 {
+			tx = [][32]byte{l.header.TxHash}
+		}
 	}
 	// A cached frontier is already sufficient to make network progress. Do not
 	// follow it with another durable traversal merely to fill the other tree's
@@ -1081,38 +1099,11 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 			l.mu.Unlock()
 			return
 		}
-		var stateErr, txErr error
-		if stateMap != nil {
-			stateErr = stateMap.FinishSyncContext(ctx)
-		}
-		if txMap != nil {
-			txErr = txMap.FinishSyncContext(ctx)
-		}
-		stateComplete := stateMap != nil && stateErr == nil
-		txComplete := txMap != nil && txErr == nil
+		stateErr := l.finishReceivedTree(ctx, stateMap, false, true)
+		txErr := l.finishReceivedTree(ctx, txMap, true, true)
 		if err == nil {
-			if errors.Is(stateErr, shamap.ErrAcquisitionMemory) {
-				err = stateErr
-			} else if errors.Is(txErr, shamap.ErrAcquisitionMemory) {
-				err = txErr
-			}
+			err = errors.Join(stateErr, txErr)
 		}
-
-		l.mu.Lock()
-		if l.state == StateWantBase || l.state == StateWantState {
-			if stateComplete && l.stateMap == stateMap {
-				l.haveState = true
-			}
-			if txComplete && l.txMap == txMap {
-				l.haveTx = true
-			}
-			if l.state == StateWantState {
-				l.recomputeComplete()
-			} else {
-				l.publishSnapshotLocked()
-			}
-		}
-		l.mu.Unlock()
 	}()
 
 	if len(nodes) > hardMaxReplyNodes {
@@ -1169,6 +1160,14 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 	}
 	if l.header == nil {
 		l.header = h
+		l.haveState = l.transactionOnly
+		l.haveTx = h.TxHash == ([32]byte{})
+		if !l.haveState {
+			l.initialState = [][32]byte{h.AccountHash}
+		}
+		if !l.haveTx {
+			l.initialTx = [][32]byte{h.TxHash}
+		}
 		useful++
 		l.logger.Info("inbound ledger: got header",
 			"seq", h.LedgerIndex,
@@ -1176,60 +1175,82 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 		)
 	}
 
-	if l.transactionOnly {
-		// The parent state is already local. Do not attach or persist the target
-		// state root: the replay engine derives the target state and verifies it
-		// against h.AccountHash before the router adopts the ledger.
-		l.haveState = true
-	} else if l.stateMap == nil && len(nodes) >= 2 && len(nodes[1].NodeData) > 0 {
-		sm, createErr := l.newSyncMap(ctx, shamap.TypeState)
-		if createErr != nil {
-			return useful, fmt.Errorf("create state map: %w", createErr)
+	if !l.haveState && l.stateMap == nil && len(nodes) >= 2 && len(nodes[1].NodeData) > 0 {
+		var entry shamap.FlushEntry
+		stateMap, entry, err = l.addRootLocked(ctx, false, nodes[1].NodeData)
+		if err != nil {
+			return useful, err
 		}
-		sm.SetLedgerSeq(h.LedgerIndex)
-		stateRoot, rootErr := sm.AddRootNodeWithEntry(h.AccountHash, nodes[1].NodeData)
-		if rootErr != nil {
-			return useful, fmt.Errorf("add state root node: %w", rootErr)
-		}
-		l.stateMap = sm
-		stateMap = sm
-		l.publishSnapshotLocked()
-		stored = append(stored, stateRoot)
+		stored = append(stored, entry)
 		useful++
 	}
-
-	if h.TxHash == ([32]byte{}) {
-		l.haveTx = true
-	} else if l.txMap == nil && len(nodes) >= 3 && len(nodes[2].NodeData) > 0 {
-		tm, terr := l.newSyncMap(ctx, shamap.TypeTransaction)
-		if terr != nil {
-			return useful, fmt.Errorf("create tx map: %w", terr)
+	if !l.haveTx && l.txMap == nil && len(nodes) >= 3 && len(nodes[2].NodeData) > 0 {
+		var entry shamap.FlushEntry
+		txMap, entry, err = l.addRootLocked(ctx, true, nodes[2].NodeData)
+		if err != nil {
+			return useful, err
 		}
-		tm.SetLedgerSeq(h.LedgerIndex)
-		txRoot, rootErr := tm.AddRootNodeWithEntry(h.TxHash, nodes[2].NodeData)
-		if rootErr != nil {
-			return useful, fmt.Errorf("add tx root node: %w", rootErr)
-		}
-		l.txMap = tm
-		txMap = tm
-		l.publishSnapshotLocked()
-		stored = append(stored, txRoot)
+		stored = append(stored, entry)
 		useful++
 	}
-
-	if (!l.transactionOnly && l.stateMap == nil) || (h.TxHash != ([32]byte{}) && l.txMap == nil) {
-		return useful, nil
-	}
-	l.state = StateWantState
 	l.recomputeComplete()
 
-	l.logger.Info("inbound ledger: roots added, fetching missing nodes",
-		"seq", h.LedgerIndex,
-		"have_state", l.haveState,
-		"have_tx", l.haveTx,
-	)
-
 	return useful, nil
+}
+
+// A root may arrive in the base or in a later node reply. Only install it
+// after checking it against the corresponding hash in the verified header.
+func (l *Ledger) addRootLocked(ctx context.Context, transaction bool, data []byte) (*shamap.SHAMap, shamap.FlushEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, shamap.FlushEntry{}, err
+	}
+	kind, hash, label := shamap.TypeState, l.header.AccountHash, "state"
+	if transaction {
+		kind, hash, label = shamap.TypeTransaction, l.header.TxHash, "tx"
+	}
+	tree, err := l.newSyncMap(ctx, kind)
+	if err != nil {
+		return nil, shamap.FlushEntry{}, fmt.Errorf("create %s map: %w", label, err)
+	}
+	tree.SetLedgerSeq(l.header.LedgerIndex)
+	entry, err := tree.AddRootNodeWithEntry(hash, data)
+	if err != nil {
+		tree.ReleaseAcquisitionBudget()
+		return nil, shamap.FlushEntry{}, fmt.Errorf("add %s root node: %w", label, err)
+	}
+	if transaction {
+		l.txMap = tree
+		l.initialTx = nil
+	} else {
+		l.stateMap = tree
+		l.initialState = nil
+	}
+	// A bundled root can answer a pending standalone request.
+	l.clearTreeReservationsLocked(transaction, l.clock.Now())
+	if (l.haveState || l.stateMap != nil) && (l.haveTx || l.txMap != nil) {
+		l.state = StateWantState
+		l.logger.Info("inbound ledger: roots added, fetching missing nodes",
+			"seq", l.header.LedgerIndex, "have_state", l.haveState, "have_tx", l.haveTx)
+	}
+	return tree, entry, nil
+}
+
+func (l *Ledger) initialMissingHashes(ctx context.Context, tree *shamap.SHAMap) [][32]byte {
+	// A missing-node scan advances the peer request cursor. Give the initial
+	// RPC snapshot a separate cursor and release its budget before returning.
+	view, err := tree.MutableFork()
+	if err != nil {
+		return nil
+	}
+	if l.memory != nil {
+		view.SetAcquisitionBudget(l.memory)
+	}
+	defer view.ReleaseAcquisitionBudget()
+	result, err := view.ScanMissingNodesContext(ctx, missingNodeBatch, nil)
+	if err != nil {
+		return nil
+	}
+	return missingHashes(result.Nodes)
 }
 
 // GotStateNodes processes state tree nodes received from the peer.
@@ -1245,63 +1266,9 @@ func (l *Ledger) GotStateNodesUseful(nodes []message.LedgerNode) (int, error) {
 	return l.GotStateNodesUsefulContext(context.Background(), nodes)
 }
 
-func (l *Ledger) GotStateNodesUsefulContext(ctx context.Context, nodes []message.LedgerNode) (added int, err error) {
-	if err := ValidateReplyNodeCount(nodes); err != nil {
-		return 0, err
-	}
-
-	var stored []shamap.FlushEntry
-	l.workMu.Lock()
-	defer l.finishWork()
-	if err := l.retirementError(); err != nil {
-		return 0, err
-	}
-	l.mu.Lock()
-	defer func() {
-		l.mu.Unlock()
-		persistErr := l.persistReceived(ctx, stored, "state nodes")
-		if persistErr != nil {
-			if err == nil {
-				err = persistErr
-			} else {
-				err = errors.Join(err, persistErr)
-			}
-		}
-	}()
-
-	if l.state == StateComplete || l.haveState {
-		return 0, nil // State tree already acquired
-	}
-	if l.state != StateWantState {
-		return 0, fmt.Errorf("unexpected state %d for GotStateNodes", l.state)
-	}
-
-	// Mirrors the tx-set sync fix in router.handleTxSetData (issue #413):
-	// drive placement by the peer-supplied NodeID via AddKnownNodeByID
-	// rather than the hash-search AddKnownNodeUnchecked, which silently
-	// drops nodes whose direct parent isn't loaded yet.
-	added, stored, applyErr := l.applyKnownNodes(ctx, l.stateMap, nodes, "state")
-	l.stateRecv += uint64(len(nodes))
-	l.stateUseful += uint64(added)
-	if acquisitionFatal(applyErr) {
-		l.state = StateFailed
-		l.err = applyErr
-		return added, applyErr
-	}
-
-	if added > 0 {
-		l.markProgressLocked()
-	}
-	l.refreshRequestPeersLocked()
-	l.publishSnapshotLocked()
-	l.logger.Debug("inbound ledger: added state nodes",
-		"added", added,
-		"total_received", len(nodes),
-		"useful_total", l.stateUseful,
-		"received_total", l.stateRecv,
-	)
-
-	return added, applyErr
+func (l *Ledger) GotStateNodesUsefulContext(ctx context.Context, nodes []message.LedgerNode) (int, error) {
+	result, err := l.applyNodeReplyContext(ctx, 0, false, nodes, false)
+	return result.Useful, err
 }
 
 // GotTransactionNodes processes transaction tree nodes received from the peer.
@@ -1318,126 +1285,9 @@ func (l *Ledger) GotTransactionNodesUseful(nodes []message.LedgerNode) (int, err
 	return l.GotTransactionNodesUsefulContext(context.Background(), nodes)
 }
 
-func (l *Ledger) GotTransactionNodesUsefulContext(ctx context.Context, nodes []message.LedgerNode) (added int, err error) {
-	if err := ValidateReplyNodeCount(nodes); err != nil {
-		return 0, err
-	}
-
-	var stored []shamap.FlushEntry
-	l.workMu.Lock()
-	defer l.finishWork()
-	if err := l.retirementError(); err != nil {
-		return 0, err
-	}
-	l.mu.Lock()
-	defer func() {
-		l.mu.Unlock()
-		persistErr := l.persistReceived(ctx, stored, "transaction nodes")
-		if persistErr != nil {
-			if err == nil {
-				err = persistErr
-			} else {
-				err = errors.Join(err, persistErr)
-			}
-		}
-	}()
-
-	if l.state == StateComplete || l.haveTx {
-		return 0, nil // Transaction tree already acquired (or empty)
-	}
-	if l.state != StateWantState || l.txMap == nil {
-		return 0, fmt.Errorf("unexpected state %d for GotTransactionNodes", l.state)
-	}
-
-	added, stored, applyErr := l.applyKnownNodes(ctx, l.txMap, nodes, "tx")
-	l.txRecv += uint64(len(nodes))
-	l.txUseful += uint64(added)
-	if acquisitionFatal(applyErr) {
-		l.state = StateFailed
-		l.err = applyErr
-		return added, applyErr
-	}
-
-	if added > 0 {
-		l.markProgressLocked()
-	}
-	l.refreshRequestPeersLocked()
-	l.publishSnapshotLocked()
-	l.logger.Debug("inbound ledger: added tx nodes",
-		"added", added,
-		"total_received", len(nodes),
-		"useful_total", l.txUseful,
-		"received_total", l.txRecv,
-	)
-
-	return added, applyErr
-}
-
-// applyKnownNodes places peer-supplied tree nodes by NodeID, returning the
-// number freshly attached. A node whose ancestor is still a hash-only stub
-// (NodeReRequest) is dropped without counting as a reject — the next
-// getMissingNodes walk re-requests the correct frontier and it returns on a
-// later reply. Invalid nodes return ErrInvalidPeerNode so the caller can
-// charge their source while keeping the acquisition recoverable.
-// The first genuinely invalid node stops harvesting the rest of the reply.
-// Caller holds l.mu.
-func (l *Ledger) applyKnownNodes(ctx context.Context, m *shamap.SHAMap, nodes []message.LedgerNode, label string) (int, []shamap.FlushEntry, error) {
-	added := 0
-	stored := make([]shamap.FlushEntry, 0, len(nodes))
-	for _, node := range nodes {
-		parsedID, err := node.SHAMapNodeID()
-		if err != nil {
-			l.rejectCount++
-			l.lastRejectErr = err.Error()
-			return added, stored, fmt.Errorf("%w: %s node reference: %v", ErrInvalidPeerNode, label, err)
-		}
-		if parsedID.IsRoot() {
-			continue
-		}
-		// A reply for a cached path is no longer an outstanding frontier item,
-		// whether it proves useful, is already local, or contains bad data. A
-		// failed/invalid attachment therefore forces discovery of a fresh path
-		// instead of blindly retrying the same cached NodeID forever.
-		l.removeMissingNodeLocked(m == l.txMap, parsedID)
-		res, entry, err := m.AddKnownNodeByIDWithEntryContext(ctx, parsedID, node.NodeData)
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return added, stored, err
-		}
-		if errors.Is(err, shamap.ErrAcquisitionMemory) {
-			return added, stored, err
-		}
-		switch res {
-		case shamap.NodeUseful:
-			added++
-			if err != nil {
-				return added, stored, fmt.Errorf("prepare verified %s node for persistence: %w", label, err)
-			}
-			stored = append(stored, entry)
-			if hash, ok := l.requestByNode[requestNodeKey{transaction: m == l.txMap, nodeID: parsedID}]; ok {
-				l.fulfillLeaseLocked(hash, 0)
-			}
-		case shamap.NodeDuplicate:
-			// Already present, or ahead of its frontier: neither progress nor
-			// a reject. A duplicate still validates the requested frontier.
-			if hash, ok := l.requestByNode[requestNodeKey{transaction: m == l.txMap, nodeID: parsedID}]; ok {
-				l.fulfillLeaseLocked(hash, 0)
-			}
-		case shamap.NodeReRequest:
-			// The requested frontier remains unresolved and is retried by the
-			// next missing-node walk.
-		default: // NodeInvalid, or any unrecognized result — reject conservatively.
-			l.rejectCount++
-			if err != nil {
-				l.lastRejectErr = err.Error()
-			}
-			l.logger.Debug("inbound ledger: "+label+" node rejected",
-				"node_id", fmt.Sprintf("%x", node.NodeID),
-				"node_data_len", len(node.NodeData),
-				"error", err)
-			return added, stored, rejectedNodeError(label, err)
-		}
-	}
-	return added, stored, nil
+func (l *Ledger) GotTransactionNodesUsefulContext(ctx context.Context, nodes []message.LedgerNode) (int, error) {
+	result, err := l.applyNodeReplyContext(ctx, 0, true, nodes, false)
+	return result.Useful, err
 }
 
 // rejectedNodeError reports a peer node the map refused, keeping the map's
@@ -1674,42 +1524,73 @@ func (l *Ledger) releaseRetiredMemory() {
 // complete_ = mHaveHeader && mHaveState && mHaveTransactions
 // (InboundLedger.cpp:734,946). Caller must hold l.mu.
 func (l *Ledger) recomputeComplete() {
-	if l.haveState && l.haveTx && l.state != StateFailed && !l.retired.Load() {
+	if l.haveState && l.haveTx && l.wantNodesLocked() && !l.retired.Load() {
 		l.state = StateComplete
 		l.logger.Info("inbound ledger: acquisition complete", "seq", l.header.LedgerIndex)
 	}
 	l.publishSnapshotLocked()
 }
 
-func (l *Ledger) finishReceivedTree(ctx context.Context, m *shamap.SHAMap, transaction bool) {
+func (l *Ledger) finishReceivedTree(ctx context.Context, m *shamap.SHAMap, transaction, newRoot bool) error {
 	if m == nil {
-		return
+		return nil
 	}
-	if err := m.FinishSyncContext(ctx); err != nil {
-		return
+	var initial [][32]byte
+	err := m.FinishSyncContext(ctx)
+	if err != nil {
+		if !newRoot {
+			return nil
+		}
+		if errors.Is(err, shamap.ErrAcquisitionMemory) {
+			return err
+		}
+		if ctx.Err() != nil || missingWalkYield(err) {
+			return nil
+		}
+		initial = l.initialMissingHashes(ctx, m)
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.retired.Load() || l.state != StateWantState && l.state != StateComplete {
-		return
+	if l.retired.Load() || !l.wantNodesLocked() {
+		return nil
 	}
 	if transaction {
 		if l.txMap != m || l.haveTx {
-			return
+			return nil
 		}
-		l.haveTx = true
+		l.haveTx = err == nil
+		l.initialTx = initial
 		l.missingTx = nil
 		l.neededTx = nil
 	} else {
 		if l.stateMap != m || l.haveState {
-			return
+			return nil
 		}
-		l.haveState = true
+		l.haveState = err == nil
+		l.initialState = initial
 		l.missingState = nil
 		l.neededState = nil
 	}
-	l.clearTreeReservationsLocked(transaction, l.clock.Now())
+	if err == nil {
+		l.clearTreeReservationsLocked(transaction, l.clock.Now())
+	}
 	l.recomputeComplete()
+	return nil
+}
+
+func (l *Ledger) wantNodesLocked() bool {
+	return l.header != nil && (l.state == StateWantBase || l.state == StateWantState)
+}
+
+// A pending tree with no map needs the root named by the header.
+func (l *Ledger) pendingTreeLocked(transaction bool) (*shamap.SHAMap, [32]byte, bool) {
+	if !l.wantNodesLocked() {
+		return nil, [32]byte{}, false
+	}
+	if transaction {
+		return l.txMap, l.header.TxHash, !l.haveTx
+	}
+	return l.stateMap, l.header.AccountHash, !l.haveState
 }
 
 // missingNodeBatch caps NodeIDs per TMGetLedger request on the inspection
@@ -1739,47 +1620,35 @@ func (f missingNodeExclusionFilter) ShouldFetch(hash [32]byte) bool {
 // path-based NodeIDs of missing SHAMap inner nodes, ordered by depth.
 // Returns nil if the state map is complete or not yet ready (issue #395).
 func (l *Ledger) NeedsMissingNodeIDs() [][]byte {
-	l.workMu.Lock()
-	defer l.finishWork()
-	l.mu.Lock()
-	if l.stateMap == nil || l.haveState || l.state != StateWantState {
-		l.mu.Unlock()
-		return nil
-	}
-	stateMap := l.stateMap
-	l.mu.Unlock()
-
-	missing := stateMap.GetMissingNodes(missingNodeBatch, nil)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.stateMap != stateMap || l.haveState || l.state != StateWantState {
-		return nil
-	}
-	l.cacheMissingLocked(false, missing)
-	return missingNodeIDs(missing)
+	return l.needsMissingNodeIDs(false)
 }
 
 // NeedsMissingTxNodeIDs returns up to missingNodeBatch wire-encoded NodeIDs of
 // missing transaction-tree inner nodes, mirroring NeedsMissingNodeIDs for the
 // tx map. Returns nil once the tx tree is complete (or empty).
 func (l *Ledger) NeedsMissingTxNodeIDs() [][]byte {
+	return l.needsMissingNodeIDs(true)
+}
+
+func (l *Ledger) needsMissingNodeIDs(transaction bool) [][]byte {
 	l.workMu.Lock()
 	defer l.finishWork()
 	l.mu.Lock()
-	if l.txMap == nil || l.haveTx || l.state != StateWantState {
-		l.mu.Unlock()
+	m, _, pending := l.pendingTreeLocked(transaction)
+	l.mu.Unlock()
+	if !pending {
 		return nil
 	}
-	txMap := l.txMap
-	l.mu.Unlock()
-
-	missing := txMap.GetMissingNodes(missingNodeBatch, nil)
+	if m == nil {
+		return [][]byte{shamap.NodeID{}.Bytes()}
+	}
+	missing := m.GetMissingNodes(missingNodeBatch, nil)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.txMap != txMap || l.haveTx || l.state != StateWantState {
+	if current, _, pending := l.pendingTreeLocked(transaction); !pending || current != m {
 		return nil
 	}
-	l.cacheMissingLocked(true, missing)
+	l.cacheMissingLocked(transaction, missing)
 	return missingNodeIDs(missing)
 }
 
@@ -1817,46 +1686,36 @@ func (l *Ledger) CollectMissingRequestContext(ctx context.Context, isReply bool)
 	l.workMu.Lock()
 	defer l.finishWork()
 	l.mu.Lock()
-	if l.state != StateWantState || l.retired.Load() {
+	stateTree := !l.haveState
+	m, root, pending := l.pendingTreeLocked(!stateTree)
+	if !pending || l.retired.Load() {
 		complete = l.state == StateComplete
 		l.mu.Unlock()
 		return nil, nil, complete, nil
 	}
-	var m *shamap.SHAMap
-	stateTree := false
-	if l.stateMap != nil && !l.haveState {
-		m = l.stateMap
-		stateTree = true
-	} else if l.txMap != nil && !l.haveTx {
-		m = l.txMap
-	}
-	if m != nil && !l.reserveRequestMetadataLocked() {
+	if !l.reserveRequestMetadataLocked() {
 		l.lastScanStatus = shamap.MissingNodesMemory
 		l.mu.Unlock()
 		return nil, nil, false, shamap.ErrAcquisitionMemory
 	}
-	l.mu.Unlock()
+	var cached []shamap.MissingNode
 	if m == nil {
-		return nil, nil, false, nil
-	}
-	if !isReply {
-		l.mu.Lock()
-		var cached []shamap.MissingNode
-		if stateTree && l.stateMap == m && !l.haveState {
-			cached = l.missingState
-		} else if !stateTree && l.txMap == m && !l.haveTx {
+		cached = []shamap.MissingNode{{Hash: root}}
+	} else if !isReply {
+		cached = l.missingState
+		if !stateTree {
 			cached = l.missingTx
 		}
-		if len(cached) > 0 {
-			nodeIDs := l.filterMissingResultLocked(cached, false, !stateTree)
-			l.mu.Unlock()
-			if stateTree {
-				return nodeIDs, nil, false, nil
-			}
-			return nil, nodeIDs, false, nil
-		}
-		l.mu.Unlock()
 	}
+	if len(cached) > 0 {
+		ids := l.filterMissingResultLocked(cached, isReply, !stateTree)
+		l.mu.Unlock()
+		if stateTree {
+			return ids, nil, false, nil
+		}
+		return nil, ids, false, nil
+	}
+	l.mu.Unlock()
 
 	started := l.clock.Now()
 	missing, scanStatus, scanErr := scanMissingNodesContext(ctx, m, missingNodesFind, nil)
@@ -1905,7 +1764,7 @@ func (l *Ledger) CollectMissingRequestContext(ctx context.Context, isReply bool)
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.state != StateWantState {
+	if !l.wantNodesLocked() {
 		return nil, nil, l.state == StateComplete, nil
 	}
 	if stateTree {
@@ -2126,23 +1985,22 @@ func (l *Ledger) collectMissingPeerRequestsContext(ctx context.Context, peerIDs 
 		peers = append(peers, peerID)
 		available--
 	}
-	if len(peers) > 0 && l.state == StateWantState && !l.reserveRequestMetadataLocked() {
-		l.lastScanStatus = shamap.MissingNodesMemory
-		l.mu.Unlock()
-		return nil, false, shamap.ErrAcquisitionMemory
-	}
-	complete := l.state == StateComplete
-	firstTransaction := l.nextRequestTx
-	l.nextRequestTx = !l.nextRequestTx
-	statePending := l.stateMap != nil && !l.haveState
-	txPending := l.txMap != nil && !l.haveTx
-	l.mu.Unlock()
-	if len(peers) == 0 {
-		l.mu.Lock()
+	if len(peers) == 0 || !l.wantNodesLocked() {
+		complete := l.state == StateComplete
 		l.lastScanStatus = shamap.MissingNodesWaiting
 		l.mu.Unlock()
 		return nil, complete, nil
 	}
+	if !l.reserveRequestMetadataLocked() {
+		l.lastScanStatus = shamap.MissingNodesMemory
+		l.mu.Unlock()
+		return nil, false, shamap.ErrAcquisitionMemory
+	}
+	firstTransaction := l.nextRequestTx
+	l.nextRequestTx = !l.nextRequestTx
+	statePending := !l.haveState
+	txPending := !l.haveTx && (l.haveState || l.stateMap != nil)
+	l.mu.Unlock()
 	requests := make([]MissingRequest, 0, len(peers))
 	var yieldErr error
 	transactionOrder := []bool{false, true}
@@ -2153,30 +2011,20 @@ func (l *Ledger) collectMissingPeerRequestsContext(ctx context.Context, peerIDs 
 		if len(peers) == 0 {
 			break
 		}
+		if transaction && !txPending {
+			continue
+		}
 		treeQuota := len(peers)
 		if statePending && txPending && orderIndex == 0 {
 			treeQuota = (len(peers) + 1) / 2
 		}
 		treeAssigned := 0
 		l.mu.Lock()
-		if l.state != StateWantState {
-			complete := l.state == StateComplete
-			l.mu.Unlock()
-			return requests, complete, nil
-		}
-		var m *shamap.SHAMap
-		if transaction {
-			if l.txMap != nil && !l.haveTx {
-				m = l.txMap
-			}
-		} else if l.stateMap != nil && !l.haveState {
-			m = l.stateMap
-		}
-		if m == nil {
-			l.mu.Unlock()
+		m, root, needed := l.pendingTreeLocked(transaction)
+		l.mu.Unlock()
+		if !needed {
 			continue
 		}
-		l.mu.Unlock()
 
 		for len(peers) > 0 && treeAssigned < treeQuota {
 			l.mu.Lock()
@@ -2220,7 +2068,10 @@ func (l *Ledger) collectMissingPeerRequestsContext(ctx context.Context, peerIDs 
 			var missing []shamap.MissingNode
 			var scanStatus shamap.MissingNodesStatus
 			var err error
-			if useScanner {
+			if m == nil {
+				missing = []shamap.MissingNode{{Hash: root}}
+				scanStatus = shamap.MissingNodesWaiting
+			} else if useScanner {
 				missing, scanStatus, err = scanMissingNodesContext(ctx, m, missingNodesFind, filter)
 			} else {
 				missing, err = m.GetMissingNodesContext(ctx, missingNodesFind, filter)
@@ -2261,8 +2112,7 @@ func (l *Ledger) collectMissingPeerRequestsContext(ctx context.Context, peerIDs 
 					return requests, false, finishErr
 				}
 				l.mu.Lock()
-				if l.state != StateWantState || (!transaction && (l.stateMap != m || l.haveState)) ||
-					(transaction && (l.txMap != m || l.haveTx)) {
+				if current, _, needed := l.pendingTreeLocked(transaction); !needed || current != m {
 					complete := l.state == StateComplete
 					l.mu.Unlock()
 					return requests, complete, nil
@@ -2291,15 +2141,14 @@ func (l *Ledger) collectMissingPeerRequestsContext(ctx context.Context, peerIDs 
 			}
 
 			l.mu.Lock()
-			if l.state != StateWantState || (!transaction && (l.stateMap != m || l.haveState)) ||
-				(transaction && (l.txMap != m || l.haveTx)) {
+			if current, _, needed := l.pendingTreeLocked(transaction); !needed || current != m {
 				complete := l.state == StateComplete
 				l.mu.Unlock()
 				return requests, complete, nil
 			}
 			// Filtered walks expose extra work for additional peers, but the
 			// unfiltered result remains the authoritative timeout retry frontier.
-			if filter == nil && ((!transaction && len(l.missingState) == 0) || (transaction && len(l.missingTx) == 0)) {
+			if m != nil && filter == nil && ((!transaction && len(l.missingState) == 0) || (transaction && len(l.missingTx) == 0)) {
 				l.cacheMissingLocked(transaction, missing)
 			}
 			if len(missing) == 0 && scanStatus == shamap.MissingNodesWaiting && len(pending) == 0 {
@@ -2534,6 +2383,8 @@ type Snapshot struct {
 	MemoryCheckpoints          uint64
 	NeededState                [][32]byte // hashes of up to missingNodeBatch missing state nodes
 	NeededTx                   [][32]byte // hashes of up to missingNodeBatch missing tx nodes
+	initialState               [][32]byte
+	initialTx                  [][32]byte
 }
 
 func (s Snapshot) Phase() string {
@@ -2618,9 +2469,11 @@ func (l *Ledger) snapshotLocked() Snapshot {
 	}
 	if !l.haveState {
 		s.NeededState = cloneHashes(l.neededState)
+		s.initialState = l.initialState
 	}
 	if !l.haveTx {
 		s.NeededTx = cloneHashes(l.neededTx)
+		s.initialTx = l.initialTx
 	}
 	if l.transactionOnly {
 		s.OldestRequest = l.oldestRequestLocked()
@@ -2705,9 +2558,11 @@ func (l *Ledger) cacheMissingLocked(transaction bool, missing []shamap.MissingNo
 	hashes := missingHashes(missing)
 	if transaction {
 		l.missingTx = slices.Clone(missing)
+		l.initialTx = nil
 		l.neededTx = hashes
 	} else {
 		l.missingState = slices.Clone(missing)
+		l.initialState = nil
 		l.neededState = hashes
 	}
 	l.publishSnapshotLocked()

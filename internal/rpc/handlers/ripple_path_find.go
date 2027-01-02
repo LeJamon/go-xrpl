@@ -318,7 +318,7 @@ func decodePathAccount(raw json.RawMessage, malformed *rpcerrors.RpcError) ([20]
 	if len(raw) != 0 && (raw[0] == '{' || raw[0] == '[') {
 		return [20]byte{}, rpcerrors.RpcErrorInternal()
 	}
-	value, ok := rawJSONString(raw)
+	value, ok := strictJsonCppString(raw)
 	if !ok {
 		return [20]byte{}, malformed
 	}
@@ -389,7 +389,7 @@ func parseSourceCurrencies(
 			if hasIssuer {
 				return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 			}
-			mptID, ok := rawJSONString(rawMPT)
+			mptID, ok := strictJsonCppString(rawMPT)
 			if !ok {
 				return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 			}
@@ -404,7 +404,7 @@ func parseSourceCurrencies(
 			add(issue)
 			continue
 		}
-		currencyValue, ok := rawJSONString(rawCurrency)
+		currencyValue, ok := strictJsonCppString(rawCurrency)
 		if !ok || !keylet.IsValidCurrencyCode(currencyValue) {
 			return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 		}
@@ -413,7 +413,7 @@ func parseSourceCurrencies(
 
 		var issuerID [20]byte
 		if rawIssuer, hasIssuer := fields["issuer"]; hasIssuer {
-			issuerStr, ok := rawJSONString(rawIssuer)
+			issuerStr, ok := strictJsonCppString(rawIssuer)
 			if !ok {
 				return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
 			}

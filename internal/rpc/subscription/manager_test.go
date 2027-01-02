@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/stretchr/testify/assert"
@@ -192,8 +193,8 @@ func TestBookNumericRealZeroIsMalformed(t *testing.T) {
 }
 
 func TestBookIssuerHexForms(t *testing.T) {
-	issuerID, ok := parseIssuer(testIssuer)
-	require.True(t, ok)
+	issuerID, err := state.DecodeIssuer(testIssuer)
+	require.NoError(t, err)
 	hexIssuer := strings.ToUpper(hex.EncodeToString(issuerID[:]))
 
 	manager := NewManager()

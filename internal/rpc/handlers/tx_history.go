@@ -15,10 +15,6 @@ import (
 type TxHistoryMethod struct{ baseHandler }
 
 func (m *TxHistoryMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
-	var request struct {
-		Start uint32 `json:"start,omitempty"`
-	}
-
 	// notEnabled takes precedence over any parameter validation, matching
 	// rippled's useTxTables() gate as the first statement of doTxHistory.
 	if err := requireTxTables(ctx.Services); err != nil {
@@ -26,11 +22,23 @@ func (m *TxHistoryMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	}
 	setLoadMedium(ctx)
 
+	var request map[string]json.RawMessage
 	if err := parseParams(params, &request); err != nil {
 		return nil, err
 	}
+	rawStart, ok := request["start"]
+	if !ok {
+		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+	}
+	start, ok := jsonCppUInt32Raw(rawStart)
+	if !ok {
+		return nil, rpcerrors.RpcErrorHandlerException()
+	}
+	if start > 10_000 && !ctx.Role.IsUnlimited() {
+		return nil, rpcerrors.RpcErrorNoPermission("tx_history")
+	}
 
-	result, err := ctx.Services.Ledger().GetTransactionHistory(ctx.Context, request.Start)
+	result, err := ctx.Services.Ledger().GetTransactionHistory(ctx.Context, start)
 	if err != nil {
 		if errors.Is(err, svcerr.ErrTxHistoryUnavailable) {
 			return nil, rpcerrors.RpcErrorNotEnabled("")
@@ -38,8 +46,11 @@ func (m *TxHistoryMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		return nil, rpcInternalError("tx_history: transaction query failed", err)
 	}
 
-	// Build transactions array with deserialized JSON
-	txs := make([]any, len(result.Transactions))
+	// An empty page is encoded as null.
+	var txs []map[string]any
+	if len(result.Transactions) > 0 {
+		txs = make([]map[string]any, len(result.Transactions))
+	}
 	for i, tx := range result.Transactions {
 		hashStr := protocol.UpperHex(tx.Hash[:])
 		// Decode to full JSON
@@ -49,7 +60,10 @@ func (m *TxHistoryMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		}
 
 		decoded["hash"] = hashStr
-		decoded["ledger_index"] = tx.LedgerIndex
+		if tx.LedgerIndex != 0 {
+			decoded["inLedger"] = tx.LedgerIndex
+			decoded["ledger_index"] = tx.LedgerIndex
+		}
 
 		// Inject DeliverMax for Payment transactions
 		if txType, ok := decoded["TransactionType"].(string); ok && txType == "Payment" {
@@ -61,12 +75,10 @@ func (m *TxHistoryMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		txs[i] = decoded
 	}
 
-	response := map[string]any{
+	return map[string]any{
 		"index": result.Index,
 		"txs":   txs,
-	}
-
-	return response, nil
+	}, nil
 }
 
 func (m *TxHistoryMethod) RequiredRole() types.Role {

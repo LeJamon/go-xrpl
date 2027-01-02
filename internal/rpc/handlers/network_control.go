@@ -25,16 +25,14 @@ import (
 type FetchInfoMethod struct{ adminHandler }
 
 func (m *FetchInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
-	var request struct {
-		Clear jsonCppBoolField `json:"clear"`
-	}
+	var request map[string]json.RawMessage
 	if rpcErr := decodeRequestObject(params, &request); rpcErr != nil {
 		return nil, rpcErr
 	}
 
 	response := make(map[string]any)
 
-	if request.Clear.value {
+	if jsonCppBoolRaw(request["clear"]) {
 		if ctx.Services != nil && ctx.Services.FetchInfoClear() != nil {
 			ctx.Services.FetchInfoClear()()
 		}

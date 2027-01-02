@@ -63,7 +63,14 @@ func TestFetchInfoMethod_ClearInvokesResetAndEchoes(t *testing.T) {
 		}),
 	}
 
-	result, rpcErr := m.Handle(ctx, json.RawMessage(`{"clear":true}`))
+	for _, params := range []string{`{"Clear":true}`, `{"clear":false,"CLEAR":true}`} {
+		result, rpcErr := m.Handle(ctx, json.RawMessage(params))
+		require.Nil(t, rpcErr)
+		require.NotContains(t, result, "clear")
+		require.False(t, cleared)
+	}
+
+	result, rpcErr := m.Handle(ctx, json.RawMessage(`{"clear":true,"Clear":false}`))
 	require.Nil(t, rpcErr)
 
 	resp := result.(map[string]any)

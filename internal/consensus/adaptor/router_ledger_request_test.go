@@ -5,6 +5,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
@@ -58,6 +59,84 @@ func TestRouter_RequestLedger_TriggersGenericAcquisition(t *testing.T) {
 	assert.Contains(t, r.catchupReplay.FetchInfo(), "42")
 }
 
+func TestRouter_RequestLedgerInitialPeers(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		peers []uint64
+		want  int
+	}{
+		{"two peers", []uint64{7, 8}, 2},
+		{"six peers", []uint64{7, 8, 9, 10, 11, 12}, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRouterFixture(t, withReplaySupport())
+			f.net.selectLedgerPeers = ledgerPeers(tc.peers...)
+			hash := [32]byte{0x45}
+			initial, ok, _ := f.router.RequestLedger(hash, 0)
+			require.True(t, ok)
+			require.Equal(t, tc.want, initial["peers"])
+			joined, ok, _ := f.router.RequestLedger(hash, 42)
+			require.True(t, ok)
+			require.Equal(t, initial, joined)
+
+			calls := f.net.calls("RequestLedgerBaseFromPeer")
+			require.Len(t, calls, tc.want)
+			for i, call := range calls {
+				require.Equal(t, tc.peers[i], call.peer)
+				require.Equal(t, hash, call.hash)
+				require.Zero(t, call.seq)
+			}
+		})
+	}
+}
+
+func TestRouter_RequestLedgerZeroHash(t *testing.T) {
+	f := newRouterFixture(t, withReplaySupport())
+	f.net.selectLedgerPeers = ledgerPeers(7)
+	var zero [32]byte
+	progress, ok, reference := f.router.RequestLedger(zero, 0)
+	require.True(t, ok)
+	require.False(t, reference)
+	require.Equal(t, protocol.Hash256Hex(zero), progress["hash"])
+	require.Equal(t, progress, f.router.FetchInfo()[protocol.Hash256Hex(zero)])
+
+	tip := f.svc.GetValidatedLedger()
+	require.NotNil(t, tip)
+	resolved, ok, reference := f.router.RequestLedger(zero, tip.Sequence())
+	require.True(t, ok)
+	require.False(t, reference)
+	require.Equal(t, protocol.Hash256Hex(tip.Hash()), resolved["hash"])
+	calls := f.net.calls("RequestLedgerBaseFromPeer")
+	require.Len(t, calls, 2)
+	require.Equal(t, zero, calls[0].hash)
+	require.Equal(t, tip.Hash(), calls[1].hash)
+}
+
+func TestRouter_RequestLedgerExplicitRequestsBelowOnlineFloor(t *testing.T) {
+	f := newRouterFixture(t, withReplaySupport(), withFloor(stubFloor(100)))
+	rootHash, rootData, _ := buildSelfHealSourceState(t)
+	for _, tc := range []struct {
+		seq    uint32
+		byHash bool
+	}{{50, true}, {51, false}} {
+		hdr := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: tc.seq, AccountHash: rootHash}
+		data := header.AddRaw(hdr, false)
+		hash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), data)
+		if tc.byHash {
+			_, ok, _ := f.router.RequestLedger(hash, 0)
+			require.True(t, ok)
+		} else {
+			_, progress, err := f.router.AcquireLedger(hash, tc.seq, func(*inbound.Ledger) (*ledger.Ledger, error) { return nil, nil })
+			require.NoError(t, err)
+			require.NotNil(t, progress)
+		}
+		il := f.router.catchupReplay.registry.Find(hash)
+		require.NotNil(t, il)
+		require.NoError(t, il.GotBase([]message.LedgerNode{{NodeData: data}, {NodeData: rootData}}))
+		require.Equal(t, tc.seq, il.Seq())
+	}
+}
+
 func TestRouter_RequestLedgerRetryUsesJoinedSequenceOnWire(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport())
 	r := f.router
@@ -100,7 +179,7 @@ func TestStartGenericAcquisitionStoppedTrackerReturnsNoSnapshot(t *testing.T) {
 	assert.Nil(t, snapshot)
 }
 
-func TestRouter_RequestLedger_NoPeerDoesNotPoisonLaterRetry(t *testing.T) {
+func TestRouter_RequestLedger_PeerlessAcquisitionRetriesWhenPeerConnects(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport())
 	r := f.router
 
@@ -108,22 +187,26 @@ func TestRouter_RequestLedger_NoPeerDoesNotPoisonLaterRetry(t *testing.T) {
 	target[0] = 0x99
 
 	snap, started, _ := r.RequestLedger(target, 0)
-	require.False(t, started)
-	require.Nil(t, snap)
+	require.True(t, started)
+	require.Equal(t, map[string]any{
+		"hash": protocol.Hash256Hex(target), "have_header": false, "peers": 0, "timeouts": 0,
+	}, snap)
+	require.Equal(t, snap, r.FetchInfo()[protocol.Hash256Hex(target)])
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
-	require.Nil(t, r.catchupReplay.registry.Find(target))
+	il := r.catchupReplay.registry.Find(target)
+	require.NotNil(t, il)
 
 	trackCatchupPeer(r, 7, 1)
+	r.catchupReplay.escalateAcquisition(il)
 	snap, started, reference := r.RequestLedger(target, 0)
 	require.True(t, started)
 	require.False(t, reference)
-	require.NotNil(t, snap)
+	require.Equal(t, 1, snap["peers"])
 
 	calls := f.net.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, calls, 1)
 	assert.Equal(t, uint64(7), calls[0].peer)
-	il := r.catchupReplay.registry.Find(target)
-	require.NotNil(t, il)
+	require.Same(t, il, r.catchupReplay.registry.Find(target))
 	assert.Equal(t, []uint64{7}, il.Peers())
 }
 

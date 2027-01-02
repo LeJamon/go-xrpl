@@ -324,7 +324,7 @@ func buildServerWarnings(services *types.ServiceGraph, isAdmin bool) []types.War
 	if expected != nil {
 		warning.Details = map[string]any{
 			"expected_date":     *expected,
-			"expected_date_UTC": time.Unix(int64(*expected)+protocol.RippleEpochUnix, 0).UTC().Format("2006-Jan-02 15:04:05 UTC"),
+			"expected_date_UTC": protocol.FormatCloseTimeHuman(protocol.FromRippleTime(*expected)),
 		}
 	}
 	return append(warnings, warning)
@@ -558,7 +558,6 @@ func buildServerInfo(ctx *types.RpcContext, human bool) map[string]any {
 	}
 
 	if haveLedger {
-		age, ageOK := ledgerAge(ledgerCloseTime, now)
 		var ledger map[string]any
 		if human {
 			ledger = map[string]any{
@@ -568,6 +567,7 @@ func buildServerInfo(ctx *types.RpcContext, human bool) map[string]any {
 				"reserve_inc_xrp":  selectedFees.Increment.DecimalXRP(),
 				"seq":              ledgerSeq,
 			}
+			closeNow := now.Unix() - protocol.RippleEpochUnix
 			// rippled NetworkOPs.cpp:2946-2949: close_time_offset is
 			// emitted on the ledger object when |offset| >= 60s. Rippled
 			// casts the signed seconds count through static_cast<uint32_t>,
@@ -576,6 +576,7 @@ func buildServerInfo(ctx *types.RpcContext, human bool) map[string]any {
 			// shape rather than emit a signed value.
 			if services != nil && services.CloseTimeOffset() != nil {
 				offset := services.CloseTimeOffset()()
+				closeNow += int64(offset / time.Second)
 				abs := offset
 				if abs < 0 {
 					abs = -abs
@@ -584,12 +585,14 @@ func buildServerInfo(ctx *types.RpcContext, human bool) map[string]any {
 					ledger["close_time_offset"] = uint32(int32(offset / time.Second))
 				}
 			}
-			// Age handling differs by branch (NetworkOPs.cpp:2952-2969):
-			// validated → always emit (0 when unknown / too old);
-			// closed-only → omit when close-time is in the future.
-			if serverInfo.HaveValidated {
-				ledger["age"] = age
-			} else if ageOK {
+			age := closeNow - ledgerCloseTime
+			if source, ok := services.Ledger().(types.ValidatedLedgerAgeSource); serverInfo.HaveValidated && ok {
+				age = int64(source.GetValidatedLedgerAge() / time.Second)
+			}
+			if serverInfo.HaveValidated || age >= 0 {
+				if age < 0 || age >= int64(validatedLedgerAgeThreshold/time.Second) {
+					age = 0
+				}
 				ledger["age"] = age
 			}
 		} else {
@@ -860,27 +863,4 @@ func resolveStateAccounting(services *types.ServiceGraph, serverState string, up
 		modes:             out,
 		currentDurationUs: currentDur,
 	}
-}
-
-// ledgerAge returns the age of a ledger in seconds, along with an
-// `ok` flag indicating whether the field should be emitted at all.
-// Clamps to 0 when the close time is past rippled's high-age
-// threshold (NetworkOPs.cpp:2956). Returns ok=false when the close
-// time is unknown or in the future — rippled omits the `age` field
-// in that case (NetworkOPs.cpp:2962-2969); callers may still emit a
-// 0 when their branch is the "validated_ledger" path, which rippled
-// always emits.
-func ledgerAge(closeTimeRippleEpoch int64, now time.Time) (int64, bool) {
-	if closeTimeRippleEpoch <= 0 {
-		return 0, false
-	}
-	closeUnix := closeTimeRippleEpoch + protocol.RippleEpochUnix
-	age := now.Unix() - closeUnix
-	if age < 0 {
-		return 0, false
-	}
-	if time.Duration(age)*time.Second >= validatedLedgerAgeThreshold {
-		return 0, true
-	}
-	return age, true
 }

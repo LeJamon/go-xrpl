@@ -7,6 +7,7 @@ import (
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	codecTypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -163,8 +164,8 @@ func parseAsset(raw json.RawMessage, isPays bool) (asset, *rpcerrors.RpcError) {
 			if !ok {
 				return asset{}, issuerErr()
 			}
-			issuerID, ok := parseIssuer(issuer)
-			if !ok {
+			issuerID, decodeErr := state.DecodeIssuer(issuer)
+			if decodeErr != nil {
 				return asset{}, issuerErr()
 			}
 			canonicalAsset.issuer = issuerID
@@ -204,23 +205,6 @@ func jsonString(raw json.RawMessage) (string, bool) {
 	}
 	prefix, _, _ := strings.Cut(*value, "\x00")
 	return prefix, true
-}
-
-func parseIssuer(value string) ([20]byte, bool) {
-	var issuer [20]byte
-	if value == "0" {
-		return issuer, true
-	}
-	if decoded, err := hex.DecodeString(value); err == nil && len(decoded) == len(issuer) {
-		copy(issuer[:], decoded)
-		return issuer, true
-	}
-	_, decoded, err := addresscodec.DecodeClassicAddressToAccountID(value)
-	if err != nil {
-		return [20]byte{}, false
-	}
-	copy(issuer[:], decoded)
-	return issuer, true
 }
 
 func parseDomain(value string, domain *[32]byte) bool {
@@ -279,8 +263,8 @@ func assetFromSpec(spec types.CurrencySpec) (asset, bool) {
 	}
 	canonicalAsset := asset{kind: assetIssue, currency: keylet.CurrencyBytes(currency)}
 	if spec.Issuer != "" {
-		issuer, ok := parseIssuer(spec.Issuer)
-		if !ok {
+		issuer, issuerErr := state.DecodeIssuer(spec.Issuer)
+		if issuerErr != nil {
 			return asset{}, false
 		}
 		canonicalAsset.issuer = issuer

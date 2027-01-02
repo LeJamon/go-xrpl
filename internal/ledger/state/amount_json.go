@@ -98,6 +98,7 @@ func amountFromJSON(raw json.RawMessage, ctx *NumberContext) (amt Amount, err er
 			issuerField = jv[2]
 		}
 	case string:
+		jv, _, _ = strings.Cut(jv, "\x00")
 		elements := splitAmountString(jv)
 		if len(elements) > 3 {
 			return Amount{}, errors.New("invalid amount string")
@@ -117,6 +118,9 @@ func amountFromJSON(raw json.RawMessage, ctx *NumberContext) (amt Amount, err er
 	}
 
 	currencyStr, currencyIsString := currencyField.(string)
+	if currencyIsString {
+		currencyStr, _, _ = strings.Cut(currencyStr, "\x00")
+	}
 	native := !currencyIsString || currencyStr == "" || currencyStr == "XRP"
 
 	var (
@@ -148,6 +152,7 @@ func amountFromJSON(raw json.RawMessage, ctx *NumberContext) (amt Amount, err er
 		if !issuerIsString {
 			return Amount{}, errors.New("invalid issuer")
 		}
+		issuerStr, _, _ = strings.Cut(issuerStr, "\x00")
 		id, issErr := DecodeIssuer(issuerStr)
 		if issErr != nil {
 			return Amount{}, issErr
@@ -162,6 +167,9 @@ func amountFromJSON(raw json.RawMessage, ctx *NumberContext) (amt Amount, err er
 		issuer = EncodeAccountIDSafe(accountID)
 	}
 
+	if str, ok := value.(string); ok {
+		value, _, _ = strings.Cut(str, "\x00")
+	}
 	parts, err := amountValueParts(value, bareNumber, native || isMPT)
 	if err != nil {
 		return Amount{}, err

@@ -275,12 +275,9 @@ func (p *replayPipeline) retryStandardReplayLegacyMemory(il *inbound.Ledger) {
 		// Return the retained acquisition to the bounded completion lane. A
 		// memory wake runs on Router.Run and must not do cold verification.
 		p.acquisitionMu.Lock()
-		current := p.registry.Find(il.Hash())
-		if current == nil {
-			p.registry.Track(il)
-		}
+		current, _ := p.registry.GetOrCreate(il.Hash(), func() *inbound.Ledger { return il })
 		p.acquisitionMu.Unlock()
-		if current == nil || current == il {
+		if current == il {
 			p.host.completeInboundLedgerReady(il)
 			return
 		}

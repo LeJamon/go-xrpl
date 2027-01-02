@@ -6,7 +6,9 @@ import (
 )
 
 const closeTimeISOLayout = "2006-01-02T15:04:05Z"
-const closeTimeHumanLayout = "2006-Jan-02 15:04:05 UTC"
+
+// Linux nodes format network times with nine fractional digits.
+const closeTimeHumanLayout = "2006-Jan-02 15:04:05.000000000 UTC"
 
 // CloseTimeResolutions returns the permitted ledger close intervals in ascending order.
 func CloseTimeResolutions() [6]uint32 {
@@ -50,10 +52,11 @@ func FormatCloseTimeISO(t time.Time) string {
 }
 
 // FormatCloseTimeHuman formats a ledger close time in the human-readable
-// whole-second form used by XRPL ledger responses.
+// form used by XRPL ledger responses. Close times have whole-second
+// resolution, so any sub-second part is discarded and the fraction is zero.
 func FormatCloseTimeHuman(t time.Time) string {
 	if t.IsZero() {
 		t = FromRippleTime(0)
 	}
-	return t.UTC().Format(closeTimeHumanLayout)
+	return t.UTC().Truncate(time.Second).Format(closeTimeHumanLayout)
 }

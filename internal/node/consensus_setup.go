@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus/adaptor"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
+	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/storage/nodestore"
@@ -178,6 +179,6 @@ func (r *nodeRuntime) bindPeerControl(ctx context.Context, overlay *peermanageme
 	r.services.PeerConnect = r.peerConnectScheduler.Enqueue
 	if router := r.consensus.Router; router != nil {
 		r.services.FetchInfoClear = router.ClearFetchInfo
-		r.services.RequestLedger = router.RequestLedger
+		r.services.RequestLedger = rpcadapter.NewLedgerRequester(r.ledger.AcquireLocalLedger, router.AcquireLedger)
 	}
 }

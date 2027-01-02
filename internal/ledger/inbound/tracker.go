@@ -21,7 +21,7 @@ const defaultTrackerSweepInterval = time.Minute
 // Tracker aggregates the in-flight classic ledger acquisitions and a short
 // history of recent failures, producing the JSON snapshot served by the
 // fetch_info RPC. It is the go-xrpl analogue of rippled's InboundLedgers:
-// the router registers each legacy acquisition via Track, and Tracker reads
+// the router registers each legacy acquisition by hash, and Tracker reads
 // the acquisitions' own mutex-guarded state to build the snapshot — so it is
 // safe to query from an RPC goroutine while the router drives acquisition
 // from its own goroutine.
@@ -74,18 +74,12 @@ func NewTrackerWithClockAndSweepInterval(clock Clock, interval time.Duration) *T
 	}
 }
 
-// Track registers an acquisition. The owner must finalize it with Remove.
+// Track registers an acquisition if its hash is available.
 func (t *Tracker) Track(l *Ledger) {
-	if t == nil || l == nil {
+	if l == nil {
 		return
 	}
-	t.mu.Lock()
-	if t.stopped {
-		t.mu.Unlock()
-		return
-	}
-	t.active[l.Hash()] = l
-	t.mu.Unlock()
+	t.GetOrCreate(l.Hash(), func() *Ledger { return l })
 }
 
 // Find returns the in-flight acquisition for hash, or nil. Completed/failed
@@ -104,9 +98,9 @@ func (t *Tracker) Find(hash [32]byte) *Ledger {
 // GetOrCreate returns the existing in-flight acquisition for hash, or registers
 // a new one produced by factory (which must not block — peer I/O belongs to the
 // caller, issued only when created is true). Mirrors rippled
-// InboundLedgers::acquire's findCreate step. factory returning nil yields
-// (nil,false). Call GetOrCreateWithSequence when the caller has a sequence
-// learned after a hash-only acquisition may already be active.
+// InboundLedgers::acquire's findCreate step. A retained failure, stopped
+// tracker or nil factory result yields (nil, false). Call GetOrCreateWithSequence
+// when the caller has a sequence learned after a hash-only acquisition started.
 func (t *Tracker) GetOrCreate(hash [32]byte, factory func() *Ledger) (l *Ledger, created bool) {
 	return t.GetOrCreateWithSequence(hash, 0, factory)
 }
@@ -123,24 +117,6 @@ func (t *Tracker) GetOrCreateWithSequence(hash [32]byte, seq uint32, factory fun
 	return t.getOrCreateLocked(hash, seq, factory)
 }
 
-// GetOrCreateForRequest returns the failed snapshot to ledger_request until
-// the retry window opens. Check it under the same lock as creation so a
-// concurrent failure cannot be replaced between lookup and admission.
-func (t *Tracker) GetOrCreateForRequest(hash [32]byte, seq uint32, factory func() *Ledger) (*Ledger, bool, *Snapshot) {
-	if t == nil {
-		return nil, false, nil
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.active[hash] == nil {
-		if rec, ok := t.terminal[hash]; ok && rec.snap.Failed && t.clock.Now().Before(rec.at.Add(terminalRetention)) {
-			return nil, false, &rec.snap
-		}
-	}
-	l, created := t.getOrCreateLocked(hash, seq, factory)
-	return l, created, nil
-}
-
 func (t *Tracker) getOrCreateLocked(hash [32]byte, seq uint32, factory func() *Ledger) (*Ledger, bool) {
 	if t.stopped {
 		return nil, false
@@ -149,12 +125,22 @@ func (t *Tracker) getOrCreateLocked(hash [32]byte, seq uint32, factory func() *L
 		existing.updateSequence(seq)
 		return existing, false
 	}
+	if t.terminal[hash].snap.Failed || factory == nil {
+		return nil, false
+	}
 	l := factory()
 	if l == nil {
 		return nil, false
 	}
 	t.active[hash] = l
 	return l, true
+}
+
+// Request joins a live acquisition or reports its retained failure. Only the
+// creator starts peer I/O, after releasing the registry lock.
+func (t *Tracker) Request(hash [32]byte, seq uint32, factory func() *Ledger, start func(*Ledger)) (map[string]any, bool) {
+	_, progress, _ := t.RequestLocal(hash, seq, factory, start, nil)
+	return progress, progress != nil
 }
 
 // Remove finalizes an in-flight acquisition, retains its terminal snapshot for
@@ -338,7 +324,7 @@ func (t *Tracker) sweepIfDueLocked(now time.Time) {
 	}
 }
 
-// Info returns the fetch_info snapshot keyed by ledger sequence (decimal, when
+// Info returns the diagnostic snapshot keyed by ledger sequence (decimal, when
 // seq > 1) or hash, mirroring rippled InboundLedgers::getInfo. In-flight entries
 // report have_header/have_state/have_transactions/peers and the latest cached
 // needed_*_hashes after an outstanding tree has been scanned; completed entries
@@ -347,6 +333,15 @@ func (t *Tracker) sweepIfDueLocked(now time.Time) {
 // Terminal lifecycle belongs to the acquisition owner; Info only reads each
 // acquisition's cached worker frontier and retained terminal records.
 func (t *Tracker) Info() map[string]any {
+	return t.info(AcquisitionJSON)
+}
+
+// RPCInfo uses the same progress fields as ledger_request for each fetch.
+func (t *Tracker) RPCInfo() map[string]any {
+	return t.info(LedgerRequestJSON)
+}
+
+func (t *Tracker) info(render func(Snapshot) map[string]any) map[string]any {
 	if t == nil {
 		return map[string]any{}
 	}
@@ -362,13 +357,13 @@ func (t *Tracker) Info() map[string]any {
 	}
 
 	for hash, rec := range t.terminal {
-		ret[acquisitionKey(rec.snap.Seq, hash)] = AcquisitionJSON(rec.snap)
+		ret[acquisitionKey(rec.snap.Seq, hash)] = render(rec.snap)
 	}
 	t.mu.Unlock()
 
 	for hash, l := range active {
 		snap := l.Snapshot()
-		ret[acquisitionKey(snap.Seq, hash)] = AcquisitionJSON(snap)
+		ret[acquisitionKey(snap.Seq, hash)] = render(snap)
 	}
 
 	return ret
@@ -383,11 +378,24 @@ func acquisitionKey(seq uint32, hash [32]byte) string {
 	return protocol.Hash256Hex(hash)
 }
 
-// AcquisitionJSON mirrors rippled's InboundLedger::getJson
-// (InboundLedger.cpp:1302-1349): hash and timeouts always; complete/failed/peers
-// gated by state; and, once the header is in hand, have_state/have_transactions
-// plus the needed_*_hashes arrays for outstanding trees whose frontier has been
-// scanned at least once.
+// LedgerRequestJSON returns only the public progress fields for ledger_request.
+func LedgerRequestJSON(snap Snapshot) map[string]any {
+	if snap.NeededState == nil {
+		snap.NeededState = snap.initialState
+	}
+	if snap.NeededTx == nil {
+		snap.NeededTx = snap.initialTx
+	}
+	entry := map[string]any{
+		"hash":        protocol.Hash256Hex(snap.Hash),
+		"have_header": snap.HaveHeader,
+		"timeouts":    snap.Timeouts,
+	}
+	addAcquisitionStatus(entry, snap, true)
+	return entry
+}
+
+// AcquisitionJSON includes local worker and memory diagnostics.
 func AcquisitionJSON(snap Snapshot) map[string]any {
 	entry := map[string]any{
 		"hash":                           protocol.Hash256Hex(snap.Hash),
@@ -425,6 +433,11 @@ func AcquisitionJSON(snap Snapshot) map[string]any {
 	if !snap.LastUsefulProgress.IsZero() {
 		entry["last_useful_progress"] = snap.LastUsefulProgress.UTC().Format(time.RFC3339Nano)
 	}
+	addAcquisitionStatus(entry, snap, false)
+	return entry
+}
+
+func addAcquisitionStatus(entry map[string]any, snap Snapshot, includeUnscanned bool) {
 	switch {
 	case snap.Complete:
 		entry["complete"] = true
@@ -438,14 +451,13 @@ func AcquisitionJSON(snap Snapshot) map[string]any {
 	if snap.HaveHeader {
 		entry["have_state"] = snap.HaveState
 		entry["have_transactions"] = snap.HaveTransactions
-		if !snap.HaveState && snap.NeededState != nil {
+		if !snap.HaveState && (includeUnscanned || snap.NeededState != nil) {
 			entry["needed_state_hashes"] = hashList(snap.NeededState)
 		}
-		if !snap.HaveTransactions && snap.NeededTx != nil {
+		if !snap.HaveTransactions && (includeUnscanned || snap.NeededTx != nil) {
 			entry["needed_transaction_hashes"] = hashList(snap.NeededTx)
 		}
 	}
-	return entry
 }
 
 func cursorMemoryJSON(stats shamap.BackedWalkStats) map[string]any {

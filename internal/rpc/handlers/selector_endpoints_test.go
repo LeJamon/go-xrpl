@@ -283,6 +283,36 @@ func TestLedgerSelectionFreshness(t *testing.T) {
 	}
 }
 
+func TestQueriesCheckFreshnessAtLedgerLookup(t *testing.T) {
+	service, _ := newSelectorEndpointService(t)
+	service.age = types.MaxValidatedLedgerAge + time.Second
+	for _, test := range []struct {
+		method types.MethodHandler
+		params string
+	}{
+		{&DepositAuthorizedMethod{}, `{"source_account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","destination_account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}`},
+		{&GetAggregatePriceMethod{}, `{"base_asset":"USD","quote_asset":"EUR","oracles":[{}]}`},
+	} {
+		for _, api := range []int{types.ApiVersion1, types.ApiVersion2} {
+			ctx := &types.RpcContext{
+				ApiVersion: api,
+				Services:   types.NewTestServiceGraph(&types.ServiceContainer{Ledger: service}),
+			}
+			_, err := test.method.Handle(ctx, json.RawMessage(test.params))
+			want := "notSynced"
+			if api == types.ApiVersion1 {
+				want = "InsufficientNetworkMode"
+			}
+			if err == nil || err.Message != want {
+				t.Fatalf("%T v%d: got %v, want %s", test.method, api, err, want)
+			}
+		}
+	}
+	if len(service.readerSeqCalls) != 0 {
+		t.Fatalf("unexpected lookups on a stale node: %v", service.readerSeqCalls)
+	}
+}
+
 func TestAMMInfoResolvesSelectorBeforeParameters(t *testing.T) {
 	method := &AMMInfoMethod{}
 

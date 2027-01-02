@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
@@ -43,6 +44,7 @@ type loadAdmissionLedger struct {
 	feeFills         int
 	transactionSends int
 	serverInfo       *types.LedgerServerInfo
+	validatedAge     time.Duration
 }
 
 func (l *loadAdmissionLedger) GetAccountInfo(context.Context, string, string) (*types.AccountInfo, error) {
@@ -79,6 +81,8 @@ func (l *loadAdmissionLedger) GetServerInfo() types.LedgerServerInfo {
 func (l *loadAdmissionLedger) IsStandalone() bool {
 	return l.GetServerInfo().Standalone
 }
+
+func (l *loadAdmissionLedger) GetValidatedLedgerAge() time.Duration { return l.validatedAge }
 
 func signingLoadParams(offline bool) json.RawMessage {
 	offlineField := ""
@@ -233,6 +237,11 @@ func TestOnlineSigningRejectsStaleLedgerBeforeLoad(t *testing.T) {
 			params: json.RawMessage(`{"account":"` + loadAdmissionSigner + `","seed_hex":"` + loadAdmissionSeedHex + `","key_type":"ed25519","tx_json":{"TransactionType":"AccountSet","Account":"` + loadAdmissionAccount + `","Sequence":1,"Fee":"10","SigningPubKey":""}}`),
 			handle: (&SignForMethod{}).Handle,
 		},
+		{
+			name:   "submit multisigned",
+			params: json.RawMessage(`{"tx_json":{"TransactionType":"AccountSet","Account":"` + loadAdmissionAccount + `","Sequence":1,"SigningPubKey":""}}`),
+			handle: (&SubmitMultisignedMethod{}).Handle,
+		},
 	}
 
 	apiVersions := []struct {
@@ -245,7 +254,7 @@ func TestOnlineSigningRejectsStaleLedgerBeforeLoad(t *testing.T) {
 	for _, method := range methods {
 		for _, api := range apiVersions {
 			t.Run(method.name+" "+api.name, func(t *testing.T) {
-				ledger := &loadAdmissionLedger{serverInfo: &types.LedgerServerInfo{}}
+				ledger := &loadAdmissionLedger{serverInfo: &types.LedgerServerInfo{}, validatedAge: types.MaxValidatedLedgerAge + time.Second}
 				loadChecks := 0
 				ctx := &types.RpcContext{
 					Context:    context.Background(),

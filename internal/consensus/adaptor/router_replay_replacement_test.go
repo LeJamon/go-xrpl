@@ -6,6 +6,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
+	"github.com/LeJamon/go-xrpl/internal/ledger/inbound/inboundtest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -62,7 +63,10 @@ func TestReplayReplacementAdvancesOnlyAfterVerificationAndResumesSuffix(t *testi
 }
 
 func TestReplayReplacementTimeoutRetainsAnchorAndRetriesAfterCooldown(t *testing.T) {
-	f, links := newArmedReplay(t, 3)
+	f, links := newReplayChain(t, 3)
+	clock := inboundtest.NewFakeClock(time.Now())
+	f.router.catchupReplay.registry.Tracker = inbound.NewTrackerWithClock(clock)
+	armStandardReplayPipeline(t, f, links)
 	completeStandardReplayTestLink(t, f.router, links[0])
 	c := f.router.catchupReplay
 	generation, anchor := c.replay.generation, c.replay.anchorHash
@@ -78,6 +82,8 @@ func TestReplayReplacementTimeoutRetainsAnchorAndRetriesAfterCooldown(t *testing
 	assert.WithinDuration(t, time.Now().Add(time.Minute), c.replay.replacement.retryAt, 10*time.Second)
 	c.recovery.retryReplacement(time.Now())
 	assert.Nil(t, c.registry.Find(links[1].hash))
+	clock.Advance(time.Minute + time.Nanosecond)
+	c.registry.Sweep()
 	c.recovery.retryReplacement(c.replay.replacement.retryAt)
 	fresh := c.registry.Find(links[1].hash)
 	require.NotNil(t, fresh)
