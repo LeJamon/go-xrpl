@@ -248,12 +248,15 @@ func (r *Router) handleProposal(msg *peermanagement.InboundMessage) {
 	}
 
 	proposal = proposalFromMessage(proposeSet)
-	received := msg.ReceivedAt
+	received := msg.ProposalTime
 	if received.IsZero() {
-		received = handlerStarted
-	}
-	if r.adaptor != nil {
-		received = received.Add(r.adaptor.CloseOffset())
+		received = msg.ReceivedAt
+		if received.IsZero() {
+			received = handlerStarted
+		}
+		if r.adaptor != nil {
+			received = received.Add(r.adaptor.CloseOffset())
+		}
 	}
 	proposal.Timestamp = received.Truncate(time.Second)
 	r.resolveMasterNodeID(&proposal.NodeID, proposal.SigningPubKey)

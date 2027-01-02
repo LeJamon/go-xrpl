@@ -864,7 +864,16 @@ func (o *Overlay) reconcileDiscoveryConnected() {
 	o.discovery.SyncConnectedHosts(hosts)
 }
 
+// SetProposalOffset supplies the network time offset for new peers.
+func (o *Overlay) SetProposalOffset(offset func() time.Duration) {
+	o.providersMu.Lock()
+	o.proposalOffset = offset
+	o.providersMu.Unlock()
+}
+
 func (o *Overlay) peerIntake() peerIntake {
+	o.providersMu.RLock()
+	defer o.providersMu.RUnlock()
 	return peerIntake{
 		events:                 o.events,
 		consensusEvents:        o.consensusEvents,
@@ -873,6 +882,7 @@ func (o *Overlay) peerIntake() peerIntake {
 		manifestMessages:       o.manifestMessages,
 		manifestEnqueue:        o.enqueueManifest,
 		prepareStatus:          o.prepareStatusChange,
+		proposalOffset:         o.proposalOffset,
 		inboundReadBudget:      o.inboundReadBudget,
 		manifestSpoolDir:       o.manifestSpoolDir,
 		manifestPayloadLimit:   o.cfg.MaxManifestPayload,

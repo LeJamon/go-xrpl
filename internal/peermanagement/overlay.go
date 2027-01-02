@@ -65,6 +65,7 @@ type Overlay struct {
 	// WebSocket subscription. nil-safe — no-op when unset (tests,
 	// embedded usage, or RPC disabled).
 	peerStatusPublisher func(PeerStatusUpdate)
+	proposalOffset      func() time.Duration
 
 	// Components
 	discovery  *Discovery
