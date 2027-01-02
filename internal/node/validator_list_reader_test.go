@@ -2,9 +2,16 @@ package node
 
 import (
 	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/rpc"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	rpctypes "github.com/LeJamon/go-xrpl/internal/rpc/types"
 	validatorlist "github.com/LeJamon/go-xrpl/internal/validator/list"
@@ -121,26 +128,54 @@ func TestSiteInfosProjection(t *testing.T) {
 }
 
 func TestValidatorListSitesRPC(t *testing.T) {
-	const uri = "https://validators.example/list"
-	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	whole, fraction := ".000000000", ".345678987"
+	switch runtime.GOOS {
+	case "darwin", "ios":
+		whole, fraction = ".000000", ".345678"
+	case "windows":
+		whole, fraction = ".0000000", ".3456789"
+	}
+	uris := []string{"https://a.example/list", "https://b.example/list", "https://c.example/list"}
+	now := time.Date(2026, 11, 20, 13, 0, 0, 0, time.FixedZone("UTC+1", 3600))
 	agg, err := validatorlist.New(validatorlist.Config{
-		SiteURIs: []string{uri},
+		SiteURIs: uris,
 		Clock:    func() time.Time { return now },
 	})
 	require.NoError(t, err)
-	reader := &validatorListReader{agg: agg}
-	require.JSONEq(t, `{"validator_sites":[{
-		"uri":"https://validators.example/list", "refresh_interval_min":5,
-		"next_refresh_time":"2026-Nov-20 12:05:00 UTC"
-	}]}`, string(validatorListRPCJSON(t, "validator_list_sites", reader)))
-
-	last := now.Add(time.Hour)
-	agg.UpdateSiteState(uri, last, time.Time{}, "bad response", validatorlist.Malformed, 150, last.Add(150*time.Second))
-	require.JSONEq(t, `{"validator_sites":[{
-		"uri":"https://validators.example/list", "refresh_interval_min":2,
-		"last_refresh_time":"2026-Nov-20 13:00:00 UTC", "last_refresh_status":"invalid",
-		"last_refresh_message":"bad response", "next_refresh_time":"2026-Nov-20 13:02:30 UTC"
-	}]}`, string(validatorListRPCJSON(t, "validator_list_sites", reader)))
+	last := now.Add(345678987 * time.Nanosecond)
+	agg.UpdateSiteState(uris[1], last, time.Time{}, "bad response", validatorlist.Malformed, 150, last.Add(150*time.Second))
+	agg.UpdateSiteState(uris[2], now, now, "", validatorlist.Accepted, 300, now.Add(5*time.Minute))
+	services := rpctypes.NewTestServiceGraph(&rpctypes.ServiceContainer{
+		ValidatorList: &validatorListReader{agg: agg},
+		BetaRPCAPI:    true,
+	})
+	server := rpc.NewServer(rpc.ServerOptions{Services: services, Timeout: time.Second})
+	_, loopback, err := net.ParseCIDR("127.0.0.1/32")
+	require.NoError(t, err)
+	handler := rpc.PortMiddleware(&rpc.PortContext{AdminNets: []net.IPNet{*loopback}}, server)
+	want := fmt.Sprintf(`{"result":{"status":"success","validator_sites":[{
+		"uri":"https://a.example/list", "refresh_interval_min":5,
+		"next_refresh_time":"2026-Nov-20 12:05:00%[1]s UTC"
+	},{
+		"uri":"https://b.example/list", "refresh_interval_min":2,
+		"last_refresh_time":"2026-Nov-20 12:00:00%[2]s UTC", "last_refresh_status":"invalid",
+		"last_refresh_message":"bad response", "next_refresh_time":"2026-Nov-20 12:02:30%[2]s UTC"
+	},{
+		"uri":"https://c.example/list", "refresh_interval_min":5,
+		"last_refresh_time":"2026-Nov-20 12:00:00%[1]s UTC", "last_refresh_status":"accepted",
+		"next_refresh_time":"2026-Nov-20 12:05:00%[1]s UTC"
+	}]}}`, whole, fraction)
+	for _, params := range []string{`{}`, `{"api_version":1}`, `{"api_version":2}`, `{"api_version":3}`} {
+		t.Run(params, func(t *testing.T) {
+			body := `{"method":"validator_list_sites","params":[` + params + `]}`
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+			req.RemoteAddr = "127.0.0.1:1234"
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			require.Equal(t, http.StatusOK, rr.Code)
+			require.JSONEq(t, want, rr.Body.String())
+		})
+	}
 }
 
 func TestValidatorListReaderNilIsSafe(t *testing.T) {

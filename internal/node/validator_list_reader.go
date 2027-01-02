@@ -2,7 +2,9 @@ package node
 
 import (
 	"bytes"
+	"runtime"
 	"slices"
+	"time"
 
 	rpctypes "github.com/LeJamon/go-xrpl/internal/rpc/types"
 	validatorlist "github.com/LeJamon/go-xrpl/internal/validator/list"
@@ -160,6 +162,19 @@ func publisherInfos(snap []validatorlist.PublisherInfo) []rpctypes.ValidatorList
 	return out
 }
 
+// Site refreshes use the platform system clock, unlike whole-second list expirations.
+func formatSiteRefresh(t time.Time) string {
+	const layout = "2006-Jan-02 15:04:05"
+	switch runtime.GOOS {
+	case "darwin", "ios":
+		return t.UTC().Format(layout + ".000000 UTC")
+	case "windows":
+		return t.UTC().Format(layout + ".0000000 UTC")
+	default:
+		return t.UTC().Format(layout + ".000000000 UTC")
+	}
+}
+
 func siteInfos(snap []validatorlist.SiteInfo) []rpctypes.ValidatorListSiteInfo {
 	out := make([]rpctypes.ValidatorListSiteInfo, 0, len(snap))
 	for _, s := range snap {
@@ -175,14 +190,14 @@ func siteInfos(snap []validatorlist.SiteInfo) []rpctypes.ValidatorListSiteInfo {
 		}
 		if !s.LastFetched.IsZero() {
 			info.LastRefreshUnix = s.LastFetched.Unix()
-			info.LastRefreshISO = s.LastFetched.UTC().Format(rippledTimeLayout)
+			info.LastRefreshISO = formatSiteRefresh(s.LastFetched)
 		}
 		if !s.LastSuccess.IsZero() {
 			info.LastSuccessUnix = s.LastSuccess.Unix()
 		}
 		if !s.NextRefresh.IsZero() {
 			info.NextRefreshUnix = s.NextRefresh.Unix()
-			info.NextRefreshISO = s.NextRefresh.UTC().Format(rippledTimeLayout)
+			info.NextRefreshISO = formatSiteRefresh(s.NextRefresh)
 		}
 		out = append(out, info)
 	}
