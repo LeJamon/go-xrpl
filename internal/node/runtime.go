@@ -622,7 +622,7 @@ func (r *nodeRuntime) configureConsensus() error {
 	var relay *adaptor.TransactionRelay
 	ctx := r.ctx
 	if r.standalone {
-		rpcadapter.BindStandaloneAcquisitions(ctx, &r.services.ServiceContainer)
+		rpcadapter.BindStandaloneAcquisitions(ctx, &r.services.ServiceContainer, r.ledger.AcquireLocalLedger)
 		relay = adaptor.NewStandaloneTransactionRelay()
 		r.resourceManager = resource.NewManager(nil, nil)
 		r.ownsResourceManager = true

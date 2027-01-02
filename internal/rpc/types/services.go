@@ -428,9 +428,7 @@ type ServiceContainer struct {
 	// sequence (or hash) whose values report have_header/have_state/
 	// have_transactions/peers and the needed_state_hashes/needed_transaction_hashes
 	// for in-flight acquisitions, and the same fields with failed:true for recent
-	// failures. Nil in standalone / RPC-only mode (no acquisition subsystem) —
-	// the handler then returns an empty object, matching rippled's empty result
-	// on a node that isn't acquiring.
+	// failures. Nil when no acquisition subsystem is configured.
 	FetchInfo func() map[string]any
 
 	// FetchInfoClear resets the inbound-ledger acquisition counters and
@@ -438,20 +436,7 @@ type ServiceContainer struct {
 	// NetworkOPs::clearLedgerFetch → InboundLedgers::clearFailures). Nil-safe.
 	FetchInfoClear func()
 
-	// RequestLedger triggers (or joins) a generic acquisition of a ledger from
-	// peers, backing the ledger_request RPC (rippled
-	// InboundLedgers::acquire(..., Reason::GENERIC)). The target is identified
-	// by hash, or by seq when hash is zero (resolved against the validated
-	// ledger). It returns the per-acquisition progress snapshot (rippled
-	// InboundLedger::getJson shape) and started=true while an acquisition is in
-	// flight, or (nil,false,false) when the target can't be resolved or no peer
-	// is available. reference is true when the snapshot describes a 256-aligned
-	// reference ledger being fetched only to resolve a deep target's hash —
-	// rippled wraps that case as lgrNotFound + acquiring, versus the bare
-	// snapshot it returns when acquiring the target itself. Nil in standalone /
-	// RPC-only mode (no acquisition subsystem) — the handler then reports the
-	// ledger as not found without acquiring.
-	RequestLedger func(ledgerHash [32]byte, ledgerSeq uint32) (acquiring map[string]any, started, reference bool)
+	RequestLedger LedgerRequester
 
 	// LedgerCleanerConfigure configures and starts the background
 	// ledger-integrity verifier, returning its resulting status. Backs the
@@ -1158,6 +1143,10 @@ type AccountInfo struct {
 	RawData           []byte // Raw SLE binary for full deserialization via binarycodec
 	Index             string // SLE key/hash (hex string)
 }
+
+// LedgerRequester returns a completed ledger or the acquisition's progress.
+// Both are nil if admission is closed.
+type LedgerRequester func(context.Context, [32]byte, uint32) (LedgerReader, map[string]any, error)
 
 // LedgerReader provides read access to a ledger
 type LedgerReader interface {
@@ -2167,7 +2156,7 @@ func (g *ServiceGraph) FetchInfoClear() func() {
 	return nil
 }
 
-func (g *ServiceGraph) RequestLedger() func([32]byte, uint32) (map[string]any, bool, bool) {
+func (g *ServiceGraph) RequestLedger() LedgerRequester {
 	if s := g.services(); s != nil {
 		return s.RequestLedger
 	}

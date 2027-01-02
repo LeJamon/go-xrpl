@@ -67,7 +67,23 @@ func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 		reference = targetSeq != seq
 	}
 
-	if !reference {
+	var acquiring map[string]any
+	request := ctx.Services.RequestLedger()
+	if request != nil {
+		l, progress, err := request(ctx.Context, targetHash, targetSeq)
+		if err != nil {
+			return nil, rpcInternalError("ledger_request: acquisition failed", err)
+		}
+		if l != nil {
+			if !reference {
+				return ledgerRequestSuccess(l, ctx.ApiVersion), nil
+			}
+			progress = buildLedgerSummaryJSON(l, l.IsClosed(), ctx.ApiVersion)
+		}
+		acquiring = progress
+	}
+
+	if !reference && (request == nil || ctx.Services.Ledger().IsStandalone()) {
 		l, err := getLedgerByHashContext(ctx.Context, ctx.Services.Ledger(), targetHash)
 		if err != nil && !errors.Is(err, svcerr.ErrLedgerNotFound) {
 			return nil, rpcInternalError("ledger_request: hash lookup failed", err)
@@ -77,14 +93,12 @@ func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 		}
 	}
 
-	if request := ctx.Services.RequestLedger(); request != nil {
-		if acquiring, started, isReference := request(targetHash, targetSeq); started {
-			if reference || isReference {
-				return nil, rpcerrors.RpcErrorLgrNotFound("acquiring ledger containing requested index").
-					WithExtra(map[string]any{"acquiring": acquiring})
-			}
-			return acquiring, nil
+	if acquiring != nil {
+		if reference {
+			return nil, rpcerrors.RpcErrorLgrNotFound("acquiring ledger containing requested index").
+				WithExtra(map[string]any{"acquiring": acquiring})
 		}
+		return acquiring, nil
 	}
 
 	return nil, rpcerrors.RpcErrorNotReady("findCreate failed to return an inbound ledger")

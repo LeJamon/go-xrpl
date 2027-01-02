@@ -12,20 +12,38 @@ import (
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
+type LocalLedgerLookup func(context.Context, *inbound.Ledger) (*ledger.Ledger, error)
+
+func NewLedgerRequester(
+	lookup LocalLedgerLookup,
+	acquire func([32]byte, uint32, inbound.LocalLookup) (*ledger.Ledger, map[string]any, error),
+) types.LedgerRequester {
+	return func(ctx context.Context, hash [32]byte, seq uint32) (types.LedgerReader, map[string]any, error) {
+		l, progress, err := acquire(hash, seq, func(target *inbound.Ledger) (*ledger.Ledger, error) {
+			return lookup(ctx, target)
+		})
+		if err != nil || l == nil {
+			return nil, progress, err
+		}
+		return &ledgerReaderAdapter{l: l}, nil, nil
+	}
+}
+
 // BindStandaloneAcquisitions shares peerless requests with fetch_info until shutdown.
-func BindStandaloneAcquisitions(ctx context.Context, services *types.ServiceContainer) {
+func BindStandaloneAcquisitions(ctx context.Context, services *types.ServiceContainer, lookup LocalLedgerLookup) {
 	tracker := inbound.NewTrackerWithClock(nil)
 	services.FetchInfo = tracker.RPCInfo
 	services.FetchInfoClear = func() { tracker.Clear() }
-	services.RequestLedger = func(hash [32]byte, seq uint32) (map[string]any, bool, bool) {
+	services.RequestLedger = NewLedgerRequester(lookup, func(
+		hash [32]byte, seq uint32, local inbound.LocalLookup,
+	) (*ledger.Ledger, map[string]any, error) {
 		if ctx.Err() != nil || (hash == [32]byte{} && seq != 0) {
-			return nil, false, false
+			return nil, nil, nil
 		}
-		snapshot, ok := tracker.Request(hash, seq, func() *inbound.Ledger {
+		return tracker.RequestLocal(hash, seq, func() *inbound.Ledger {
 			return inbound.NewGeneric(hash, seq, 0, nil)
-		}, nil)
-		return snapshot, ok, false
-	}
+		}, nil, local)
+	})
 	go tracker.RunStandalone(ctx)
 }
 

@@ -10,7 +10,11 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
+	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -62,6 +66,73 @@ func newLedgerRequestMock() *ledgerRequestMock {
 	mock.serverInfo.ValidatedLedgerSeq = mock.validatedLedgerIndex
 	mock.serverInfo.ValidatedLedgerCloseTime = time.Now().Unix() - protocol.RippleEpochUnix
 	return mock
+}
+
+func TestLedgerRequest_TracksLocallyCompletedLedger(t *testing.T) {
+	svc, err := service.New(service.DefaultConfig())
+	require.NoError(t, err)
+	require.NoError(t, svc.Start())
+	t.Cleanup(svc.Stop)
+	target := svc.GetClosedLedger()
+	require.Equal(t, uint32(2), target.Sequence())
+	hash := protocol.Hash256Hex(target.Hash())
+	_, err = svc.AcceptLedger(t.Context())
+	require.NoError(t, err)
+	svc.SetValidatedLedgerAgeClock(svc.GetValidatedLedger().CloseTime)
+	services := types.NewServiceContainer(rpcadapter.NewLedgerServiceAdapter(svc))
+	rpcadapter.BindStandaloneAcquisitions(t.Context(), services, svc.AcquireLocalLedger)
+	ctx := &types.RpcContext{
+		Context: t.Context(), Role: types.RoleAdmin, ApiVersion: types.ApiVersion2,
+		Services: types.NewTestServiceGraph(services),
+	}
+	for _, params := range []string{`{"ledger_hash":"` + hash + `"}`, `{"ledger_index":2}`} {
+		services.FetchInfoClear()
+		result, rpcErr := (&handlers.LedgerRequestMethod{}).Handle(ctx, json.RawMessage(params))
+		require.Nil(t, rpcErr)
+		require.Equal(t, uint32(2), result.(map[string]any)["ledger_index"])
+		info, rpcErr := (&handlers.FetchInfoMethod{}).Handle(ctx, json.RawMessage(`{}`))
+		require.Nil(t, rpcErr)
+		require.Equal(t, map[string]any{"info": map[string]any{"2": map[string]any{
+			"hash": hash, "complete": true, "timeouts": 0,
+			"have_header": true, "have_state": true, "have_transactions": true,
+		}}}, info)
+	}
+}
+
+func TestLedgerRequest_RetainedFailureBeforeCacheFallback(t *testing.T) {
+	hash := [32]byte{0x42}
+	tracker := inbound.NewTrackerWithClock(nil)
+	tracker.Track(inbound.NewGeneric(hash, 2, 0, nil))
+	tracker.Remove(hash, false)
+	mock := newLedgerRequestMock()
+	mock.validatedLedgerIndex = 3
+	mock.hashes = map[uint32][32]byte{2: hash}
+	mock.byHash = map[[32]byte]types.LedgerReader{
+		hash: &mockLedgerReader{seq: 2, hash: hash, closed: true},
+	}
+	request := rpcadapter.NewLedgerRequester(func(context.Context, *inbound.Ledger) (*ledger.Ledger, error) {
+		t.Fatal("retained failure triggered a new lookup")
+		return nil, nil
+	}, func(h [32]byte, seq uint32, local inbound.LocalLookup) (*ledger.Ledger, map[string]any, error) {
+		return tracker.RequestLocal(h, seq, nil, nil, local)
+	})
+	ctx := &types.RpcContext{
+		Context: t.Context(), Role: types.RoleAdmin, ApiVersion: types.ApiVersion2,
+		Services: types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock, RequestLedger: request}),
+	}
+	failed := map[string]any{"hash": protocol.Hash256Hex(hash), "failed": true, "have_header": false, "timeouts": 0}
+	for _, params := range []string{`{"ledger_hash":"` + protocol.Hash256Hex(hash) + `"}`, `{"ledger_index":2}`} {
+		mock.standalone = false
+		result, rpcErr := (&handlers.LedgerRequestMethod{}).Handle(ctx, json.RawMessage(params))
+		require.Nil(t, rpcErr)
+		require.Equal(t, failed, result)
+
+		mock.standalone = true
+		result, rpcErr = (&handlers.LedgerRequestMethod{}).Handle(ctx, json.RawMessage(params))
+		require.Nil(t, rpcErr)
+		require.Equal(t, uint32(2), result.(map[string]any)["ledger_index"])
+		require.Equal(t, failed, tracker.RPCInfo()["2"])
+	}
 }
 
 func TestLedgerRequest_ServesLocalLedgerByHash(t *testing.T) {
@@ -153,9 +224,9 @@ func TestLedgerRequest_AcquiringTargetReturnsBareSnapshot(t *testing.T) {
 		ApiVersion: types.ApiVersion1,
 		Services: types.NewTestServiceGraph(&types.ServiceContainer{
 			Ledger: mock,
-			RequestLedger: func(h [32]byte, seq uint32) (map[string]any, bool, bool) {
+			RequestLedger: func(_ context.Context, h [32]byte, seq uint32) (types.LedgerReader, map[string]any, error) {
 				gotHash = h
-				return acquiring, true, false
+				return nil, acquiring, nil
 			},
 		}),
 	}
@@ -195,9 +266,9 @@ func TestLedgerRequest_AcceptsRippledZeroHashEncoding(t *testing.T) {
 				ApiVersion: types.ApiVersion1,
 				Services: types.NewTestServiceGraph(&types.ServiceContainer{
 					Ledger: mock,
-					RequestLedger: func(hash [32]byte, _ uint32) (map[string]any, bool, bool) {
+					RequestLedger: func(_ context.Context, hash [32]byte, _ uint32) (types.LedgerReader, map[string]any, error) {
 						gotHash = hash
-						return acquiring, true, false
+						return nil, acquiring, nil
 					},
 				}),
 			}
@@ -232,10 +303,10 @@ func TestLedgerRequest_AcquiringReferenceReturnsLgrNotFound(t *testing.T) {
 		ApiVersion: types.ApiVersion1,
 		Services: types.NewTestServiceGraph(&types.ServiceContainer{
 			Ledger: mock,
-			RequestLedger: func(h [32]byte, seq uint32) (map[string]any, bool, bool) {
+			RequestLedger: func(_ context.Context, h [32]byte, seq uint32) (types.LedgerReader, map[string]any, error) {
 				require.Equal(t, hash, h)
 				require.Equal(t, uint32(256), seq)
-				return acquiring, true, false
+				return nil, acquiring, nil
 			},
 		}),
 	}
@@ -261,6 +332,33 @@ type ledgerRequestReference struct {
 	ancestor [32]byte
 }
 
+func TestLedgerRequest_CompletedReferenceReturnsSummaryUnderAcquiring(t *testing.T) {
+	ref := &mockLedgerReader{seq: 256, hash: [32]byte{0x42}, closed: true}
+	mock := newLedgerRequestMock()
+	mock.validatedLedgerIndex = 600
+	mock.hashes = map[uint32][32]byte{256: ref.hash}
+	ctx := &types.RpcContext{
+		Context: t.Context(), Role: types.RoleAdmin, ApiVersion: types.ApiVersion2,
+		Services: types.NewTestServiceGraph(&types.ServiceContainer{
+			Ledger: mock,
+			RequestLedger: func(_ context.Context, hash [32]byte, seq uint32) (types.LedgerReader, map[string]any, error) {
+				require.Equal(t, ref.hash, hash)
+				require.Equal(t, ref.seq, seq)
+				return ref, nil, nil
+			},
+		}),
+	}
+	result, rpcErr := (&handlers.LedgerRequestMethod{}).Handle(ctx, json.RawMessage(`{"ledger_index":1}`))
+	require.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	require.Equal(t, rpcerrors.RpcLGR_NOT_FOUND, rpcErr.Code)
+	require.Equal(t, "acquiring ledger containing requested index", rpcErr.Message)
+	acquiring := rpcErr.Extra["acquiring"].(map[string]any)
+	require.Equal(t, uint32(256), acquiring["ledger_index"])
+	require.Equal(t, protocol.Hash256Hex(ref.hash), acquiring["ledger_hash"])
+	require.NotContains(t, acquiring, "ledger")
+}
+
 func (r *ledgerRequestReference) HashOfSeqContext(_ context.Context, seq uint32) ([32]byte, bool, error) {
 	return r.ancestor, seq == 1, nil
 }
@@ -282,10 +380,10 @@ func TestLedgerRequest_UsesValidatedAncestorAcrossReference(t *testing.T) {
 		ApiVersion: types.ApiVersion2,
 		Services: types.NewTestServiceGraph(&types.ServiceContainer{
 			Ledger: mock,
-			RequestLedger: func(h [32]byte, seq uint32) (map[string]any, bool, bool) {
+			RequestLedger: func(_ context.Context, h [32]byte, seq uint32) (types.LedgerReader, map[string]any, error) {
 				require.Equal(t, target, h)
 				require.Equal(t, uint32(1), seq)
-				return map[string]any{"have_header": false}, true, false
+				return nil, map[string]any{"have_header": false}, nil
 			},
 		}),
 	}
@@ -309,9 +407,9 @@ func TestLedgerRequest_SequenceReadFailure(t *testing.T) {
 		Context: context.Background(),
 		Services: types.NewTestServiceGraph(&types.ServiceContainer{
 			Ledger: mock,
-			RequestLedger: func([32]byte, uint32) (map[string]any, bool, bool) {
+			RequestLedger: func(context.Context, [32]byte, uint32) (types.LedgerReader, map[string]any, error) {
 				t.Fatal("unexpected acquisition after a failed read")
-				return nil, false, false
+				return nil, nil, nil
 			},
 		}),
 	}

@@ -432,12 +432,12 @@ func (a *acquisitionAdmission) requestLedgerBaseFromPeer(il *inbound.Ledger, pee
 
 // Maintenance can select a peer later if none is connected at creation time.
 func (a *acquisitionAdmission) startGenericAcquisition(hash [32]byte, seq uint32) (map[string]any, bool) {
-	_, progress, _ := a.startGenericAcquisitionWithLocal(hash, seq, nil)
+	_, progress, _ := a.startGenericAcquisitionWithLocal(hash, seq, nil, nil)
 	return progress, progress != nil
 }
 
 func (a *acquisitionAdmission) startGenericAcquisitionWithLocal(
-	hash [32]byte, seq uint32, local inbound.LocalLookup,
+	hash [32]byte, seq uint32, local inbound.LocalLookup, requestNodes func(*inbound.Ledger),
 ) (*ledger.Ledger, map[string]any, error) {
 	if a.stoppedForShutdown() {
 		return nil, nil, nil
@@ -456,7 +456,19 @@ func (a *acquisitionAdmission) startGenericAcquisitionWithLocal(
 		}
 		return inbound.NewGeneric(hash, seq, 0, a.logger, opts()...)
 	}, func(il *inbound.Ledger) {
-		a.requestInitialLedgerBase(il, "ledger_request: failed to request ledger base", nil, a.onPeerDisconnect)
+		if il.NeedsHeader() {
+			a.requestInitialLedgerBase(il, "ledger_request: failed to request ledger base", nil, a.onPeerDisconnect)
+		} else if requestNodes != nil {
+			for _, peer := range a.acquisition.SelectLedgerPeers(hash, il.Seq(), nil, acquisitionPeerStart) {
+				il.AddPeerBounded(peer, acquisitionPeerStart)
+			}
+			if il.PeerID() == 0 {
+				if peer, ok := a.resolveAcquisitionPeer(il.Seq(), hash, 0); ok {
+					il.AddPeer(peer)
+				}
+			}
+			requestNodes(il)
+		}
 		a.logger.Info("starting ledger acquisition (generic, ledger_request)",
 			"seq", seq,
 			"hash", fmt.Sprintf("%x", hash[:8]),
