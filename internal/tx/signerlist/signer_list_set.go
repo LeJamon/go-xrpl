@@ -61,6 +61,9 @@ func (s *SignerListSet) Validate() error {
 	hasEntries := s.FieldPresent("SignerEntries", s.SignerEntries != nil)
 	switch {
 	case s.SignerQuorum != 0 && hasEntries:
+		if !tx.LegacyArrayFieldValid(s, "SignerEntries") {
+			return ter.Errorf(ter.TemMALFORMED, "expected SignerEntry in SignerEntries")
+		}
 		return nil
 	case s.SignerQuorum == 0 && !hasEntries:
 		return nil

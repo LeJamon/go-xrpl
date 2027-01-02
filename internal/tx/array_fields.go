@@ -165,3 +165,13 @@ func ArrayElementsValid(tx Transaction) bool {
 	fields, err := CurrentTransactionFields(tx)
 	return err == nil && arrayElementsFailure(fields) == ""
 }
+
+// LegacyArrayFieldValid checks the original member names of a projected array
+// while the signed field still matches its typed representation.
+func LegacyArrayFieldValid(tx Transaction, name string) bool {
+	if _, saved := tx.GetCommon().legacyArrayFields[name]; !saved {
+		return true
+	}
+	fields, err := CurrentTransactionFields(tx)
+	return err == nil && arrayFieldFailure(name, fields[name]) == ""
+}
