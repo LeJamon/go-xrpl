@@ -240,7 +240,7 @@ func (e PathFindEvent) MarshalJSON() ([]byte, error) {
 type PathAlternative struct {
 	DestinationAmount json.RawMessage    `json:"destination_amount,omitempty"`
 	PathsCanonical    [][]types.PathStep `json:"paths_canonical,omitempty"` // Canonical path representation
-	PathsComputed     [][]types.PathStep `json:"paths_computed,omitempty"`  // Computed paths
+	PathsComputed     [][]types.PathStep `json:"paths_computed"`            // Computed paths
 	SourceAmount      json.RawMessage    `json:"source_amount"`             // Amount to send
 }
 
