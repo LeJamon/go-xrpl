@@ -1648,6 +1648,73 @@ func TestServerInfo_LoadFactorEscalationAvoidsIntermediateOverflow(t *testing.T)
 	assert.Equal(t, float64(uint64(1)<<48), human["load_factor"])
 }
 
+func TestServerInfoClosedLedgerAgeUsesCloseOffset(t *testing.T) {
+	now := time.Unix(protocol.RippleEpochUnix+700000000, 0)
+	mock := newMockLedgerServiceServerInfo()
+	mock.validatedLedgerIndex = 0
+	mock.closedLedgerIndex = 5
+	mock.serverInfo.ClosedLedgerCloseTime = now.Unix() - protocol.RippleEpochUnix + 10
+	services := mutableServicesForServerInfo(mock)
+	services.SystemTime = func() time.Time { return now }
+	offset := 9 * time.Second
+	services.CloseTimeOffset = func() time.Duration { return offset }
+	ctx := &types.RpcContext{
+		Context:    t.Context(),
+		Role:       types.RoleGuest,
+		ApiVersion: types.ApiVersion2,
+		Services:   types.NewTestServiceGraph(services),
+	}
+	closed := func() map[string]any {
+		return callServerStatus(t, ctx, true)["closed_ledger"].(map[string]any)
+	}
+	require.NotContains(t, closed(), "age")
+	offset = 10 * time.Second
+	require.Equal(t, int64(0), closed()["age"])
+	offset = 12 * time.Second
+	require.Equal(t, int64(2), closed()["age"])
+	require.NotContains(t, closed(), "close_time_offset")
+}
+
+type serverInfoAgeLedger struct {
+	*mockLedgerServiceServerInfo
+	age time.Duration
+}
+
+func (l *serverInfoAgeLedger) GetValidatedLedgerAge() time.Duration { return l.age }
+
+func TestServerInfoTrustedValidationAge(t *testing.T) {
+	now := time.Unix(protocol.RippleEpochUnix+700000000, 0)
+	mock := newMockLedgerServiceServerInfo()
+	mock.validatedLedgerIndex = 5
+	mock.serverInfo.ValidatedLedgerCloseTime = now.Unix() - protocol.RippleEpochUnix - 600
+	for _, tc := range []struct {
+		age  time.Duration
+		want int64
+	}{
+		{30 * time.Second, 30},
+		{999999 * time.Second, 999999},
+		{1000000 * time.Second, 0},
+		{14 * 24 * time.Hour, 0},
+	} {
+		t.Run(tc.age.String(), func(t *testing.T) {
+			services := mutableServicesForServerInfo(mock)
+			services.SystemTime = func() time.Time { return now }
+			services.Ledger = &serverInfoAgeLedger{mock, tc.age}
+			ctx := &types.RpcContext{
+				Context:    t.Context(),
+				Role:       types.RoleGuest,
+				ApiVersion: types.ApiVersion2,
+				Services:   types.NewTestServiceGraph(services),
+			}
+			info := callServerStatus(t, ctx, true)["validated_ledger"].(map[string]any)
+			require.Equal(t, tc.want, info["age"])
+			state := callServerStatus(t, ctx, false)["validated_ledger"].(map[string]any)
+			require.Equal(t, mock.serverInfo.ValidatedLedgerCloseTime, state["close_time"])
+			require.NotContains(t, state, "age")
+		})
+	}
+}
+
 // TestServerInfo_ValidatedLedgerAge_HighAgeThreshold guards against
 // regressing the threshold below rippled's 1,000,000-second limit
 // (NetworkOPs.cpp:2951). A 1-hour-old ledger must report an actual

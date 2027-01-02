@@ -99,6 +99,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		return nil, rpcerrors.RpcErrorInvalidParams("Do not mix delegate and non-delegate pagination markers in account_tx; repeat the same `delegate` object when using a delegate marker.")
 	}
 
+	setLoadMedium(ctx)
 	ledgerService := ctx.Services.Ledger()
 	serverInfo := ledgerService.GetServerInfo()
 	ledgerIndexMin, ledgerIndexMax, ledgerErr := resolveAccountTxLedgerSelection(ctx, ledgerSelection, &serverInfo)
@@ -106,7 +107,6 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		return nil, ledgerErr
 	}
 
-	setLoadMedium(ctx)
 	pageSize := accountTxPageSize(limit, binary, unlimited)
 	var result *types.AccountTxResult
 	var err error
@@ -580,7 +580,7 @@ func accountTxUint32(value any) (uint32, bool) {
 		return 0, true
 	case json.Number:
 		number, err := value.Float64()
-		if err != nil || number < 0 || number > math.MaxUint32 || math.Round(number) != number {
+		if err != nil || number < 0 || number > math.MaxUint32 || math.Abs(math.Round(number)-number) >= 0x1p-52 {
 			return 0, false
 		}
 		return uint32(number), true

@@ -168,6 +168,12 @@ func TestAmountFromJSONTruncatesEmbeddedNUL(t *testing.T) {
 	}
 }
 
+func TestTypedLedgerAmountRejectsEmbeddedNUL(t *testing.T) {
+	if _, err := decodeLedgerAmountTyped("1\x00suffix", "", "", ""); err == nil {
+		t.Fatal("typed ledger amount accepted a non-numeric suffix")
+	}
+}
+
 func TestAmountFromJSON_IOUAcceptsZeroIssuerLiteral(t *testing.T) {
 	amt, err := AmountFromJSON(json.RawMessage(`{"currency":"USD","issuer":"0","value":"5"}`))
 	if err != nil {

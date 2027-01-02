@@ -170,7 +170,7 @@ func TestValidatorListSitesRPC(t *testing.T) {
 	reader := &validatorListReader{agg: agg}
 	require.JSONEq(t, `{"validator_sites":[{
 		"uri":"https://validators.example/list", "refresh_interval_min":5,
-		"next_refresh_time":"2026-Nov-20 12:05:00.123456789 UTC"
+		"next_refresh_time":"2026-Nov-20 12:00:00.123456789 UTC"
 	}]}`, string(validatorListRPCJSON(t, "validator_list_sites", reader)))
 
 	last := now.Add(time.Hour)

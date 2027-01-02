@@ -13,6 +13,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/stretchr/testify/assert"
@@ -67,6 +68,50 @@ func (m *accountTxMock) GetLedgerByHash(hash [32]byte) (types.LedgerReader, erro
 // newTestServicesAccountTx builds a *types.ServiceContainer wrapping the mock.
 func newTestServicesAccountTx(mock *accountTxMock) *types.ServiceGraph {
 	return types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock})
+}
+
+func TestAccountTxMarkerConversionAndLoadCost(t *testing.T) {
+	const prefix = `{"account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",`
+	mock := newAccountTxMock()
+	var calls int
+	mock.getAccountTransactionsFn = func(_ context.Context, account string, _, _ int64, limit uint32, marker *types.AccountTxMarker, _ bool) (*types.AccountTxResult, error) {
+		calls++
+		require.Equal(t, &types.AccountTxMarker{LedgerSeq: 2, TxnSeq: 0}, marker)
+		return &types.AccountTxResult{Account: account, Limit: limit, Validated: true}, nil
+	}
+	reference := uint32(resource.FeeReferenceRPC().Cost())
+	medium := uint32(resource.FeeMediumBurdenRPC().Cost())
+	for _, tc := range []struct {
+		params string
+		code   int
+		cost   uint32
+	}{
+		{`"marker":{"ledger":2,"seq":1e-17}`, 0, medium},
+		{`"marker":{"ledger":2,"seq":0.9999999999999999}`, 0, medium},
+		{`"marker":{"ledger":2,"seq":2.220446049250313e-16}`, rpcerrors.RpcINVALID_PARAMS, reference},
+		{`"ledger_index_min":2,"ledger_index_max":1`, rpcerrors.RpcINVALID_LGR_RANGE, medium},
+	} {
+		t.Run(tc.params, func(t *testing.T) {
+			ctx := &types.RpcContext{
+				Context:    t.Context(),
+				Role:       types.RoleGuest,
+				ApiVersion: types.ApiVersion2,
+				Services:   newTestServicesAccountTx(mock),
+				LoadCost:   reference,
+			}
+			before := calls
+			_, rpcErr := (&handlers.AccountTxMethod{}).Handle(ctx, json.RawMessage(prefix+tc.params+`}`))
+			require.Equal(t, tc.cost, ctx.LoadCost)
+			if tc.code == 0 {
+				require.Nil(t, rpcErr)
+				require.Equal(t, before+1, calls)
+			} else {
+				require.NotNil(t, rpcErr)
+				require.Equal(t, tc.code, rpcErr.Code)
+				require.Equal(t, before, calls)
+			}
+		})
+	}
 }
 
 func TestAccountTxDeliveredAmountHistoricalContext(t *testing.T) {

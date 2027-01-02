@@ -427,11 +427,7 @@ func New(cfg Config) (*Aggregator, error) {
 	if clock == nil {
 		clock = time.Now
 	}
-	// Seed NextRefresh at construction so the validator_list_sites RPC
-	// surfaces a real value before the first poll fires. Mirrors
-	// rippled ValidatorSite.cpp:83 (`nextRefresh = clock_type::now() +
-	// refreshInterval`).
-	initialNextRefresh := clock().Add(defaultRefreshInterval)
+	initialNextRefresh := clock()
 	// Seed RefreshSeconds with the default refresh interval so the
 	// `refresh_interval_min` RPC field reports the configured cadence
 	// from boot, before any envelope-supplied override is observed.

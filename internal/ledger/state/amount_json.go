@@ -167,6 +167,9 @@ func amountFromJSON(raw json.RawMessage, ctx *NumberContext) (amt Amount, err er
 		issuer = EncodeAccountIDSafe(accountID)
 	}
 
+	if str, ok := value.(string); ok {
+		value, _, _ = strings.Cut(str, "\x00")
+	}
 	parts, err := amountValueParts(value, bareNumber, native || isMPT)
 	if err != nil {
 		return Amount{}, err
@@ -307,7 +310,6 @@ func amountValueParts(value any, bareNumber, integral bool) (amountNumberParts, 
 			return amountNumberParts{}, errors.New("invalid amount type")
 		}
 	case string:
-		val, _, _ = strings.Cut(val, "\x00")
 		parts, err := amountPartsFromString(val)
 		if err != nil {
 			return amountNumberParts{}, err
