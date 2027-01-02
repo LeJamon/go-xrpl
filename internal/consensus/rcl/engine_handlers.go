@@ -212,7 +212,7 @@ func (e *Engine) ProcessVerifiedValidation(
 	deferFinality := tracked && tracker != nil
 	if deferFinality {
 		tracker.beginFinalityDeferral()
-		disposition.Status = validationDispositionStatus(tracker.addStatusWithFinality(validation, false))
+		disposition.Status = validationDispositionStatus(e.trackValidationLocked(validation, trusted))
 	}
 	if !disposition.Relay && e.relayPolicy != nil && e.relayPolicy.RelayUntrustedValidations() {
 		switch disposition.Status {
@@ -237,6 +237,18 @@ func (e *Engine) ProcessVerifiedValidation(
 	}
 	e.eventBus.Publish(event)
 	return disposition, nil
+}
+
+func (e *Engine) trackValidationLocked(v *consensus.Validation, trusted bool) valStatus {
+	tracker := e.validationTracker
+	status := tracker.addStatusWithFinality(v, false)
+	// Checking acceptance reads the vote set even if quorum is still short.
+	if status == valStatusCurrent && trusted && v.LedgerSeq != 0 && v.LedgerSeq >= e.validatedSeqLocked() {
+		tracker.mu.Lock()
+		tracker.votesLocked(v.LedgerID)
+		tracker.mu.Unlock()
+	}
+	return status
 }
 
 func validationDispositionStatus(status valStatus) consensus.ValidationStatus {

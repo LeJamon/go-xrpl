@@ -118,7 +118,7 @@ type ledgerValidations struct {
 }
 
 type voteSet struct {
-	seq     uint32
+	first   consensus.NodeID
 	touched time.Time
 	byNode  map[consensus.NodeID]*consensus.Validation
 }
@@ -635,7 +635,7 @@ func (vt *ValidationTracker) addStatusWithFinality(validation *consensus.Validat
 	votes := vt.votes[validation.LedgerID]
 	if votes == nil {
 		votes = &voteSet{
-			seq:     validation.LedgerSeq,
+			first:   resolvedID,
 			touched: vt.steadyNow(),
 			byNode:  make(map[consensus.NodeID]*consensus.Validation),
 		}
@@ -939,7 +939,8 @@ func (vt *ValidationTracker) expireVotes() {
 		vt.nextVoteRefresh = now.Add(validationSetExpires - validationLaggardFreshness)
 	}
 	for id, set := range vt.votes {
-		if refresh && vt.keepLow <= set.seq && set.seq < vt.keepHigh {
+		seq := set.byNode[set.first].LedgerSeq
+		if refresh && vt.keepLow <= seq && seq < vt.keepHigh {
 			set.touched = now
 		} else if now.Sub(set.touched) >= validationSetExpires {
 			delete(vt.votes, id)

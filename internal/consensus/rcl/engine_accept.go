@@ -806,7 +806,7 @@ func (e *Engine) sendValidation(ledger consensus.Ledger) {
 	if e.validationTracker != nil {
 		tracker := e.validationTracker
 		tracker.beginFinalityDeferral()
-		tracker.addStatusWithFinality(validation, false)
+		e.trackValidationLocked(validation, e.adaptor.IsTrusted(validation.NodeID))
 		if e.deferPostUnlock == 0 {
 			e.mu.Unlock()
 			tracker.endFinalityDeferral()

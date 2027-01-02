@@ -44,6 +44,92 @@ func TestValidationVoteExpiry(t *testing.T) {
 	require.Empty(t, vt.GetTrustedFullValidations(cold, 101))
 }
 
+func TestValidationVoteReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		first     uint32
+		protected bool
+	}{
+		{"into range", 99, true},
+		{"out of range", 100, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(1_750_000_000, 0)
+			vt := NewValidationTracker(1)
+			vt.steadyNow = func() time.Time { return now }
+			vt.SetNow(vt.steadyNow)
+			node, id := consensus.NodeID{1}, consensus.LedgerID{2}
+			vt.SetTrustedAndQuorum([]consensus.NodeID{node}, 1)
+			vt.SetSeqToKeep(100, 101)
+			require.True(t, vt.Add(makeTrustedValidation(node, id, tc.first, now)))
+			now = now.Add(time.Second)
+			require.True(t, vt.Add(makeTrustedValidation(node, id, tc.first+1, now)))
+			now = now.Add(10 * time.Minute)
+			vt.expireVotes()
+			require.Empty(t, vt.GetTrustedFullValidations(id, tc.first))
+			votes := vt.GetTrustedFullValidations(id, tc.first+1)
+			if tc.protected {
+				require.Len(t, votes, 1)
+				require.Equal(t, tc.first+1, votes[0].LedgerSeq)
+			} else {
+				require.Empty(t, votes)
+			}
+		})
+	}
+}
+
+func TestValidationVoteArrivalBelowQuorum(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		seq       uint32
+		partial   bool
+		refreshed bool
+	}{
+		{"behind tip", 99, false, false},
+		{"at tip", 100, false, true},
+		{"ahead", 101, false, true},
+		{"partial", 101, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newMockAdaptor()
+			a.now = time.Unix(1_750_000_000, 0)
+			a.validatedLedgerHashOverride = a.lastLCL.ID()
+			a.ledgers[a.lastLCL.ID()] = a.lastLCL
+			nodes := []consensus.NodeID{{2}, {3}, {4}, {5}}
+			a.setTrusted(nodes)
+			a.quorum = 4
+			cfg := DefaultConfig()
+			cfg.ManualTick, cfg.Clock = true, a.Now
+			e := NewEngine(a, cfg)
+			require.NoError(t, e.Start(t.Context()))
+			t.Cleanup(func() { require.NoError(t, e.Stop()) })
+			id := consensus.LedgerID{9}
+			vt := e.validationTracker
+			require.True(t, vt.Add(makeTrustedValidation(nodes[0], id, tc.seq, a.now)))
+			a.now = a.now.Add(599 * time.Second)
+			v := makeTrustedValidation(nodes[1], id, tc.seq, a.now)
+			v.Full = !tc.partial
+			result, err := e.ProcessVerifiedValidation(v, consensus.ValidationOrigin{PeerID: 1})
+			require.NoError(t, err)
+			require.Equal(t, consensus.ValidationCurrent, result.Status)
+			require.True(t, result.Trusted)
+			a.now = a.now.Add(time.Second)
+			vt.expireVotes()
+			votes := vt.GetTrustedFullValidations(id, tc.seq)
+			switch {
+			case !tc.refreshed:
+				require.Empty(t, votes)
+			case tc.partial:
+				require.Len(t, votes, 1)
+				require.Equal(t, nodes[0], votes[0].NodeID)
+			default:
+				require.Len(t, votes, 2)
+			}
+			require.Equal(t, 2, vt.getValidationCount(id))
+		})
+	}
+}
+
 func TestValidationVoteRefresh(t *testing.T) {
 	now := time.Unix(1_750_000_000, 0)
 	vt := NewValidationTracker(1)
