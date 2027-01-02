@@ -567,7 +567,7 @@ func checkLoanRedemptionSchedule(loan decodedLendingEntry, vaultData []byte) *In
 }
 
 func checkLoanInterest(loan, vaultData decodedLendingEntry, numberContext state.NumberContext) *InvariantViolation {
-	vaultAsset, ok := loanVaultAsset(vaultData, numberContext.Scale())
+	vaultAsset, ok := loanVaultAsset(vaultData)
 	if !ok {
 		return lendingViolation("ValidLoan", "loan broker vault asset is malformed")
 	}
@@ -591,28 +591,28 @@ func checkLoanInterest(loan, vaultData decodedLendingEntry, numberContext state.
 	return nil
 }
 
-func loanVaultAsset(fields decodedLendingEntry, scale state.MantissaScale) (vvAsset, bool) {
+func loanVaultAsset(fields decodedLendingEntry) (vvAsset, bool) {
 	asset, ok := fields.issue("Asset")
 	if !ok {
 		return vvAsset{}, false
 	}
-	return vvAssetFromIssue(asset, scale)
+	return vvAssetFromIssue(asset)
 }
 
-func vvAssetFromIssue(issue entry.IssueValue, scale state.MantissaScale) (vvAsset, bool) {
+func vvAssetFromIssue(issue entry.IssueValue) (vvAsset, bool) {
 	if issue.MPTIssuanceID != "" {
 		decoded, err := hex.DecodeString(issue.MPTIssuanceID)
 		if err != nil || len(decoded) != 24 {
 			return vvAsset{}, false
 		}
-		asset := vvAsset{isMPT: true, numberScale: scale}
+		asset := vvAsset{isMPT: true}
 		copy(asset.mptID[:], decoded)
 		return asset, true
 	}
 	if isNativeXRPCurrency(issue.Currency) && issue.Issuer == "" {
-		return vvAsset{isXRP: true, numberScale: scale}, true
+		return vvAsset{isXRP: true}, true
 	}
-	asset := vvAsset{currency: issue.Currency, numberScale: scale}
+	asset := vvAsset{currency: issue.Currency}
 	issuer, err := state.DecodeAccountID(issue.Issuer)
 	if err != nil {
 		return vvAsset{}, false
@@ -758,7 +758,7 @@ func checkValidLoanBrokerForTx(txn Transaction, entries []InvariantEntry, view R
 				if err != nil {
 					return lendingViolation("ValidLoanBroker", fmt.Sprintf("could not decode Vault: %v", err))
 				}
-				asset, assetOK := loanVaultAsset(vaultFields, numberContext.Scale())
+				asset, assetOK := loanVaultAsset(vaultFields)
 				if !assetOK {
 					return lendingViolation("ValidLoanBroker", "deleted LoanBroker vault asset is malformed")
 				}

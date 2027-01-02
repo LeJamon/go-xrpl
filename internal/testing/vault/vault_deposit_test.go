@@ -5,9 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/accountset"
 	credentialtest "github.com/LeJamon/go-xrpl/internal/testing/credential"
+	"github.com/LeJamon/go-xrpl/internal/testing/payment"
 	permissioneddomaintest "github.com/LeJamon/go-xrpl/internal/testing/permissioneddomain"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/vault"
@@ -257,4 +259,54 @@ func TestVaultDeposit_ExpiredCleanupReplaysOnlyErasedCredentials(t *testing.T) {
 	corruptIssuerDirectoryAfter, err := env.LedgerEntry(keylet.OwnerDir(corruptIssuer.ID))
 	require.NoError(t, err)
 	require.Equal(t, corruptIssuerDirectoryBefore, corruptIssuerDirectoryAfter)
+}
+
+func TestVaultDepositRoundsDeltasToDepositorScale(t *testing.T) {
+	const currency = "USD"
+	for _, tt := range []struct {
+		name    string
+		balance int64
+		cleanup bool
+		want    string
+		after   int64
+	}{
+		{"cleanup=false/even_balance", 2_000_000_000_000_000, false, "tesSUCCESS", 1_999_999_999_899_998},
+		{"cleanup=false/odd_balance", 2_000_000_000_000_001, false, "tecINVARIANT_FAILED", 2_000_000_000_000_001},
+		{"cleanup=true/even_balance", 2_000_000_000_000_000, true, "tesSUCCESS", 1_999_999_999_899_998},
+		{"cleanup=true/odd_balance", 2_000_000_000_000_001, true, "tesSUCCESS", 1_999_999_999_900_000},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newVaultEnv(t)
+			env.EnableFeature("fixCleanup3_2_0")
+			if tt.cleanup {
+				env.EnableFeature("fixCleanup3_4_0")
+			} else {
+				env.DisableFeature("fixCleanup3_4_0")
+			}
+			env.Close()
+			issuer, owner, depositor := jtx.NewAccount("issuer"), jtx.NewAccount("owner"), jtx.NewAccount("depositor")
+			env.Fund(issuer, owner, depositor)
+			jtx.RequireTxSuccess(t, env.Submit(accountset.AccountSet(issuer).DefaultRipple().Build()))
+			env.Close()
+			usd := func(mantissa int64, exponent int) tx.Amount {
+				return state.NewIssuedAmountFromValue(mantissa, exponent, currency, issuer.Address)
+			}
+			env.Trust(depositor, usd(1, 12))
+			jtx.RequireTxSuccess(t, env.Submit(payment.PayIssued(issuer, depositor, usd(tt.balance, -5)).Build()))
+
+			seq := env.Seq(owner)
+			create := vault.NewVaultCreate(owner.Address, tx.Asset{Currency: currency, Issuer: issuer.Address})
+			scale := uint8(10)
+			create.Scale = &scale
+			create.Common.Fee = createFee
+			jtx.RequireTxSuccess(t, env.Submit(create))
+
+			result := env.Submit(vault.NewVaultDeposit(depositor.Address, vaultID(owner, seq), usd(10_000_149_996, -10)))
+			require.Equal(t, tt.want, result.Code)
+			require.True(t, result.Applied)
+			require.Equal(t, env.BaseFee(), result.Fee)
+			balance := env.IOUBalance(depositor, issuer, currency)
+			require.Zero(t, balance.Compare(usd(tt.after, -5)), "balance %s", balance.Value())
+		})
+	}
 }

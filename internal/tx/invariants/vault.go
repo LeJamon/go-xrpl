@@ -3,7 +3,6 @@ package invariants
 import (
 	"bytes"
 	"encoding/json"
-	"math/big"
 	"slices"
 	"strconv"
 
@@ -23,12 +22,11 @@ const vvMaxMPTokenAmount = protocol.MaxMPTokenAmount
 
 // vvAsset is a vault's underlying asset: native XRP, an MPT, or an IOU.
 type vvAsset struct {
-	isXRP       bool
-	isMPT       bool
-	mptID       [24]byte
-	currency    string
-	issuer      [20]byte // IOU issuer
-	numberScale state.MantissaScale
+	isXRP    bool
+	isMPT    bool
+	mptID    [24]byte
+	currency string
+	issuer   [20]byte // IOU issuer
 }
 
 func (a vvAsset) integral() bool { return a.isXRP || a.isMPT }
@@ -60,44 +58,7 @@ func (a vvAsset) round(n state.XRPLNumber, scale int) state.XRPLNumber {
 }
 
 func (a vvAsset) roundMode(n state.XRPLNumber, scale int, mode state.RoundingMode) state.XRPLNumber {
-	if a.integral() || n.IsZero() {
-		return n.RoundToAssetScale(a.integral(), scale, mode)
-	}
-
-	iou := n.ToIOUAmountValueRounded(mode)
-	if iou.Exponent() >= scale {
-		return state.NewXRPLNumberScaled(
-			iou.Mantissa(), iou.Exponent(), a.numberScale, state.RoundToNearest)
-	}
-
-	// Round the canonical IOU coefficient to the requested decimal exponent.
-	divisor := new(big.Int).Exp(
-		big.NewInt(10), big.NewInt(int64(scale-iou.Exponent())), nil)
-	mantissa := big.NewInt(iou.Mantissa())
-	negative := mantissa.Sign() < 0
-	mantissa.Abs(mantissa)
-	quotient, remainder := new(big.Int), new(big.Int)
-	quotient.QuoRem(mantissa, divisor, remainder)
-
-	increment := false
-	switch mode {
-	case state.RoundDownward:
-		increment = negative && remainder.Sign() != 0
-	case state.RoundUpward:
-		increment = !negative && remainder.Sign() != 0
-	case state.RoundToNearest:
-		twiceRemainder := new(big.Int).Lsh(new(big.Int).Set(remainder), 1)
-		cmp := twiceRemainder.Cmp(divisor)
-		increment = cmp > 0 || cmp == 0 && quotient.Bit(0) == 1
-	}
-	if increment {
-		quotient.Add(quotient, big.NewInt(1))
-	}
-	if negative {
-		quotient.Neg(quotient)
-	}
-	return state.NewXRPLNumberScaled(
-		quotient.Int64(), scale, a.numberScale, state.RoundToNearest)
+	return n.RoundToAssetScale(a.integral(), scale, mode)
 }
 
 func (a vvAsset) makeDelta(before, after state.XRPLNumber) vvDelta {
@@ -1130,7 +1091,7 @@ func vvMakeVault(decoded decodedLendingEntry, key [32]byte, scale state.Mantissa
 	if err != nil {
 		return v, false
 	}
-	if v.asset, ok = vvAssetFromIssue(issue, scale); !ok {
+	if v.asset, ok = vvAssetFromIssue(issue); !ok {
 		return v, false
 	}
 	v.pseudoID, err = model.GetAccount()

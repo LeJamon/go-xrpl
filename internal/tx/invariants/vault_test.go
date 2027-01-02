@@ -773,7 +773,7 @@ func TestValidVault_FeePayerAttributionAndZeroNormalization(t *testing.T) {
 	destination, _ := vvTestAccount(t, 0x44)
 	const fee = uint64(10)
 	const scale = state.MantissaScaleSmall
-	asset := vvAsset{isXRP: true, numberScale: scale}
+	asset := vvAsset{isXRP: true}
 	fixedRules := amendment.NewRules([][32]byte{
 		amendment.FeatureSingleAssetVault,
 		amendment.FeatureFixCleanup3_2_0,
@@ -1072,7 +1072,7 @@ func TestValidVault_FixedPrecisionLossUsesDeployedBalance(t *testing.T) {
 	cash := state.NewXRPLNumberScaled(1, 18, state.MantissaScaleLarge, state.RoundToNearest)
 	one := state.NewXRPLNumberScaled(1, 0, state.MantissaScaleLarge, state.RoundToNearest)
 	account := vvVault{
-		asset:      vvAsset{currency: "USD", issuer: pseudo, numberScale: state.MantissaScaleLarge},
+		asset:      vvAsset{currency: "USD", issuer: pseudo},
 		shareMPTID: shareID, leVersion: vault.VaultVersionFixedPrecision,
 		assetsAvailable: cash, assetsTotal: cash, assetsDeployed: one, lossUnrealized: one,
 	}
@@ -1103,7 +1103,7 @@ func TestValidVault_FixedPrecisionRejectsUnrepresentableAssetsDeployed(t *testin
 	_, pseudo, _, _, shareMPTID := vvTestIDs()
 	zero := state.NewXRPLNumberScaled(0, 0, state.MantissaScaleLarge, state.RoundToNearest)
 	deployed := state.NewXRPLNumberScaled(1, -1, state.MantissaScaleLarge, state.RoundToNearest)
-	asset := vvAsset{isXRP: true, numberScale: state.MantissaScaleLarge}
+	asset := vvAsset{isXRP: true}
 	vaultState := vvVault{
 		asset:           asset,
 		pseudoID:        pseudo,
@@ -1129,7 +1129,7 @@ func TestValidVault_FixedPrecisionZeroSharesRejectsAssetsDeployed(t *testing.T) 
 	_, pseudo, _, _, shareMPTID := vvTestIDs()
 	zero := state.NewXRPLNumberScaled(0, 0, state.MantissaScaleLarge, state.RoundToNearest)
 	vaultState := vvVault{
-		asset:           vvAsset{isXRP: true, numberScale: state.MantissaScaleLarge},
+		asset:           vvAsset{isXRP: true},
 		pseudoID:        pseudo,
 		shareMPTID:      shareMPTID,
 		assetsTotal:     zero,
@@ -1156,7 +1156,7 @@ func TestValidVault_FixedPrecisionBalanceWriters(t *testing.T) {
 		return state.NewXRPLNumberScaled(mantissa, 0, scale, state.RoundToNearest)
 	}
 	before := vvVault{
-		asset:           vvAsset{isXRP: true, numberScale: scale},
+		asset:           vvAsset{isXRP: true},
 		shareMPTID:      shareMPTID,
 		assetsTotal:     value(3),
 		assetsAvailable: value(2),
@@ -1206,7 +1206,7 @@ func TestValidVault_LegacyLossWriterRestrictionsRemain(t *testing.T) {
 		return state.NewXRPLNumberScaled(mantissa, 0, scale, state.RoundToNearest)
 	}
 	before := vvVault{
-		asset:           vvAsset{isXRP: true, numberScale: scale},
+		asset:           vvAsset{isXRP: true},
 		shareMPTID:      shareMPTID,
 		assetsTotal:     value(3),
 		assetsAvailable: value(2),
