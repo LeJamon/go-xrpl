@@ -20,8 +20,8 @@ import (
 
 type roundProbe struct{ elapsed time.Duration }
 
-func (p *roundProbe) GetLastCloseInfo() (int, time.Duration) { return 7, p.elapsed }
-func (*roundProbe) GetJSON(full bool) map[string]any         { return map[string]any{"full": full} }
+func (p *roundProbe) LastAcceptedClose() (int, time.Duration) { return 7, p.elapsed }
+func (*roundProbe) GetJSON(full bool) map[string]any          { return map[string]any{"full": full} }
 
 type operatingProbe struct {
 	snapshot adaptor.StateAccountingSnapshot

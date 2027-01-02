@@ -2,7 +2,6 @@ package rcl
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -112,29 +111,18 @@ func participantsNeeded(participants, percent int) int {
 	return result
 }
 
-// mostVotedAscending returns the most-voted close time among those with count
-// >= minCount, breaking ties toward the LARGEST time. Ascending iteration makes
-// the result independent of Go's randomized map order — two nodes tallying the
-// same votes must agree or they fork. The bool reports whether any time met
-// minCount; callers must use it, since the zero time is a legitimate winner.
-func mostVotedAscending(votes map[time.Time]int, minCount int) (time.Time, int, bool) {
-	sorted := make([]time.Time, 0, len(votes))
-	for t := range votes {
-		sorted = append(sorted, t)
-	}
-	sort.Slice(sorted, func(i, j int) bool {
-		return sorted[i].Before(sorted[j])
-	})
-
+// Prefer the earliest time on a tie, including zero (disagreement).
+// A zero count means no bin reached the voting threshold.
+func mostVotedCloseTime(votes map[time.Time]int, minCount int) (time.Time, int) {
 	var best time.Time
-	bar := minCount
-	found := false
-	for _, t := range sorted {
-		if count := votes[t]; count >= bar {
-			best = t
-			bar = count
-			found = true
+	var bestCount int
+	for candidate, count := range votes {
+		if count < minCount {
+			continue
+		}
+		if count > bestCount || (count == bestCount && candidate.Before(best)) {
+			best, bestCount = candidate, count
 		}
 	}
-	return best, bar, found
+	return best, bestCount
 }

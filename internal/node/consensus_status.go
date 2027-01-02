@@ -9,7 +9,7 @@ import (
 )
 
 type roundStatus interface {
-	GetLastCloseInfo() (int, time.Duration)
+	LastAcceptedClose() (int, time.Duration)
 	GetJSON(full bool) map[string]any
 }
 
@@ -37,7 +37,7 @@ type routerStatus interface {
 
 func bindConsensusStatus(dst *types.ServiceGraphBuilder, round roundStatus, state operatingStatus) {
 	dst.LastCloseInfo = func() (int, int) {
-		proposers, elapsed := round.GetLastCloseInfo()
+		proposers, elapsed := round.LastAcceptedClose()
 		return proposers, int(elapsed.Milliseconds())
 	}
 	dst.ConsensusInfo = round.GetJSON

@@ -68,6 +68,24 @@ func TestPeer_DispatchEvent_NilChannel(t *testing.T) {
 	peer.dispatchEvent(Event{Type: EventMessageReceived, PeerID: 1})
 }
 
+func TestProposalOffsetAtDispatch(t *testing.T) {
+	for _, initial := range []time.Duration{0, -3 * time.Second, time.Second} {
+		offset := initial
+		o := &Overlay{consensusEvents: make(chan Event, 1)}
+		o.SetProposalOffset(func() time.Duration { return offset })
+		p := newPeer(1, Endpoint{}, false, nil, o.peerIntake())
+		require.True(t, p.dispatchEvent(Event{Type: EventMessageReceived, MessageType: message.TypeProposeLedger}))
+		offset += time.Second
+		event := <-o.consensusEvents
+		require.False(t, event.ReceivedAt.IsZero())
+		for _, msg := range []*InboundMessage{event.retainedInboundMessage(), event.inboundMessage()} {
+			require.Equal(t, event.ReceivedAt, msg.ReceivedAt)
+			require.Equal(t, event.ReceivedAt.Add(initial), msg.ProposalTime)
+			require.NoError(t, msg.Close())
+		}
+	}
+}
+
 func TestPeer_DispatchEventCarriesIngressMetadata(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		id, err := NewIdentity()

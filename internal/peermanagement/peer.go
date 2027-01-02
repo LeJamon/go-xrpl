@@ -285,6 +285,7 @@ type peerIntake struct {
 	manifestMessages       chan<- *InboundMessage
 	manifestEnqueue        func(*InboundMessage) bool
 	prepareStatus          func(*Peer, []byte) *message.StatusChange
+	proposalOffset         func() time.Duration
 	inboundReadBudget      *readBudget
 	manifestSpoolDir       string
 	// Zero means DefaultMaxManifestPayload.
@@ -365,6 +366,11 @@ func (p *Peer) dispatchEvent(evt Event) bool {
 		// Status and transaction frames take different queues after dispatch.
 		// Apply status and capture tracking while still in wire order.
 		switch evt.MessageType {
+		case message.TypeProposeLedger:
+			evt.proposalTime = evt.ReceivedAt
+			if p.proposalOffset != nil {
+				evt.proposalTime = evt.proposalTime.Add(p.proposalOffset())
+			}
 		case message.TypeStatusChange:
 			if p.prepareStatus != nil {
 				evt.decodedStatus = p.prepareStatus(p, evt.Payload)

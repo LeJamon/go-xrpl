@@ -61,6 +61,7 @@ type engineObservability interface {
 	IsProposing() bool
 
 	GetLastCloseInfo() (proposers int, convergeTime time.Duration)
+	LastAcceptedClose() (proposers int, convergeTime time.Duration)
 
 	// GetJSON returns the consensus-round state as a JSON map backing the
 	// consensus_info RPC; full requests the detailed view.
