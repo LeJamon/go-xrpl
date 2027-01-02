@@ -3,7 +3,6 @@ package service
 import (
 	"bytes"
 	"container/list"
-	"errors"
 	"sync"
 	"time"
 
@@ -237,11 +236,7 @@ func (s *Service) drainHeld(wait bool) {
 		h.mu.Unlock()
 		for _, ptx := range batch {
 			outcome, err := s.submitOpenLedgerTx(ptx.Blob, false, "held")
-			if errors.Is(err, errDetachedIngressBusy) {
-				// Admission may be busy during a close. Retain the already-authorized
-				// transaction for the next close if it could not enter the apply path.
-				h.restore(ptx)
-			} else if err == nil && (outcome.Applied || outcome.Queued) {
+			if err == nil && (outcome.Applied || outcome.Queued) {
 				s.mu.RLock()
 				router := s.txRouter
 				s.mu.RUnlock()
@@ -255,16 +250,4 @@ func (s *Service) drainHeld(wait bool) {
 	close(h.draining)
 	h.draining = nil
 	h.mu.Unlock()
-}
-
-func (h *heldTransactions) restore(ptx openledger.PendingTx) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.accounts == nil {
-		h.accounts = make(map[[20]byte]map[[32]byte]openledger.PendingTx)
-	}
-	if h.accounts[ptx.Account] == nil {
-		h.accounts[ptx.Account] = make(map[[32]byte]openledger.PendingTx)
-	}
-	h.accounts[ptx.Account][ptx.Hash] = ptx
 }

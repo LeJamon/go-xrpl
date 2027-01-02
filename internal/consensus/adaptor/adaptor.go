@@ -349,6 +349,7 @@ type adaptorLedgers interface {
 	SubmitOpenLedgerTxDetailedOwned(pending openledger.PendingTx, local bool) (openledger.SubmitOutcome, error)
 	LearnOpenLedgerTxOwned(pending openledger.PendingTx) (openledger.SubmitOutcome, error)
 	RetryHeldTransactions()
+	WaitOpenLedger(ctx context.Context) error
 }
 
 // LedgerService is the composition-time view used to wire the consensus
@@ -949,6 +950,17 @@ func (a *Adaptor) GetPendingTxs() [][]byte {
 func (a *Adaptor) RetryHeldTransactions() {
 	if a.ledgerService != nil {
 		a.ledgerService.RetryHeldTransactions()
+	}
+}
+
+// WaitOpenLedger waits until the open ledger holds the transactions carried
+// over the last close.
+func (a *Adaptor) WaitOpenLedger(ctx context.Context) {
+	if a.ledgerService == nil {
+		return
+	}
+	if err := a.ledgerService.WaitOpenLedger(ctx); err != nil {
+		a.logger.Debug("open ledger wait ended early", "err", err)
 	}
 }
 

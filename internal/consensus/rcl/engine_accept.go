@@ -380,7 +380,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	validations := e.proposalTracker.validationsFor(newLedger.ID())
 
 	e.buildingLedgerSeq.Store(0)
-	e.notifyConsensusReachedUnlocked(newLedger, validations, roundTime)
+	e.notifyConsensusReachedUnlocked(work.ctx, newLedger, validations, roundTime)
 	e.buildInProgress = false
 
 	e.eventBus.Publish(&consensus.LedgerAcceptedEvent{
@@ -481,13 +481,20 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 // ordering while allowing it to call public Engine methods that acquire e.mu.
 // The accepted round remains frozen under buildInProgress until it returns.
 func (e *Engine) notifyConsensusReachedUnlocked(
+	ctx context.Context,
 	ledger consensus.Ledger,
 	validations []*consensus.Validation,
 	roundTime time.Duration,
 ) {
+	pending := e.takePendingPostUnlockLocked()
 	e.mu.Unlock()
 	defer e.mu.Lock()
 	e.adaptor.OnConsensusReached(ledger, validations, roundTime)
+	// Our validation goes out before the wait for the open ledger.
+	runPostUnlock(pending)
+	if waiter, ok := e.adaptor.(interface{ WaitOpenLedger(context.Context) }); ok {
+		waiter.WaitOpenLedger(ctx)
+	}
 }
 
 // The wire epoch and a local vote for disagreement share one bin.

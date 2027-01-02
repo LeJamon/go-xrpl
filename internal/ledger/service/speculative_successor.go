@@ -127,6 +127,12 @@ func (s *Service) stopSpeculativeSuccessors() {
 	s.mu.Unlock()
 }
 
+// WaitOpenLedger waits until the open ledger holds the transactions carried
+// over the last close.
+func (s *Service) WaitOpenLedger(ctx context.Context) error {
+	return s.waitSpeculativeSuccessor(ctx)
+}
+
 func (s *Service) waitSpeculativeSuccessor(ctx context.Context) error {
 	for {
 		s.mu.RLock()

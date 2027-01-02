@@ -309,7 +309,7 @@ func (s *Service) prepareProposedTransaction(
 	outcome openledger.SubmitOutcome,
 	current *ledger.Ledger,
 ) *SubmittedTxEvent {
-	if !s.eventPublisher.hasSubmittedTxCallback() || rawBlob == nil || !outcome.Applied || current == nil ||
+	if !s.eventPublisher.wantsSubmittedTx() || rawBlob == nil || !outcome.Applied || current == nil ||
 		ptx.Parsed == nil || !mayPublishProposedTransaction(ptx.Parsed.GetCommon().GetFlags()) {
 		return nil
 	}

@@ -628,13 +628,14 @@ func TestDetachedIngressRejectsExhaustedMemory(t *testing.T) {
 	require.Zero(t, budget.Used())
 }
 
-func TestDetachedIngressAdmissionBoundsWaitersAndStops(t *testing.T) {
+func TestDetachedIngressAdmissionQueuesWaitersAndStops(t *testing.T) {
 	var admission detachedIngressAdmission
 	releaseActive, err := admission.acquire()
 	require.NoError(t, err)
 
-	results := make(chan error, detachedIngressWaitLimit)
-	for range detachedIngressWaitLimit {
+	const callers = 40
+	results := make(chan error, callers)
+	for range callers {
 		go func() {
 			release, err := admission.acquire()
 			if err == nil {
@@ -646,11 +647,8 @@ func TestDetachedIngressAdmissionBoundsWaitersAndStops(t *testing.T) {
 	require.Eventually(t, func() bool {
 		admission.mu.Lock()
 		defer admission.mu.Unlock()
-		return len(admission.waiters) == detachedIngressWaitLimit
+		return len(admission.waiters) == callers
 	}, progressTimeout, time.Millisecond)
-
-	_, err = admission.acquire()
-	require.ErrorIs(t, err, errDetachedIngressBusy)
 
 	done := admission.stop()
 	select {
@@ -658,7 +656,7 @@ func TestDetachedIngressAdmissionBoundsWaitersAndStops(t *testing.T) {
 		t.Fatal("active detached ingress completed before its owner released")
 	default:
 	}
-	for range detachedIngressWaitLimit {
+	for range callers {
 		require.ErrorIs(t, <-results, errServiceNotRunning)
 	}
 

@@ -437,6 +437,15 @@ func (sm *Manager) HasStreamSubscriptions(registration *Registration) bool {
 	return false
 }
 
+// HasProposedTransactionSubscribers reports whether any connection subscribes to
+// proposed transactions, by stream or by account.
+func (sm *Manager) HasProposedTransactionSubscribers() bool {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	return len(sm.streamIndex[types.SubTransactionsProposed]) != 0 ||
+		len(sm.accountIndex[types.SubAccountsProposed]) != 0
+}
+
 // HasMPTIssuanceSubscribers reports whether any connection subscribes to an
 // MPT issuance.
 func (sm *Manager) HasMPTIssuanceSubscribers() bool {
