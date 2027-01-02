@@ -555,9 +555,7 @@ func (e *Engine) leaveConsensusLocked() {
 	e.setMode(consensus.ModeObserving)
 }
 
-// reproposeCurrentLocked re-emits our current position unchanged with a
-// bumped seq and fresh timestamp (rippled's freshness re-proposal). Caller
-// holds e.mu; caller guarantees OurPosition and prevLedger are non-nil.
+// A refresh publishes the current vote, including its rounded close time.
 func (e *Engine) reproposeCurrentLocked() {
 	cur := e.state.OurPosition
 	nodeID, err := e.adaptor.GetValidatorKey()
@@ -569,7 +567,7 @@ func (e *Engine) reproposeCurrentLocked() {
 		NodeID:         nodeID,
 		Position:       cur.Position + 1,
 		TxSet:          cur.TxSet,
-		CloseTime:      cur.CloseTime,
+		CloseTime:      closeTimeVote(cur.CloseTime, e.currentCloseTimeResolution()),
 		PreviousLedger: e.prevLedger.ID(),
 		Timestamp:      e.adaptor.Now(),
 	}
@@ -838,7 +836,7 @@ func (e *Engine) updatePosition() {
 			NodeID:         nodeID,
 			Position:       e.state.OurPosition.Position + 1,
 			TxSet:          newTxSet.ID(),
-			CloseTime:      e.state.OurPosition.CloseTime,
+			CloseTime:      closeTimeVote(e.state.OurPosition.CloseTime, e.currentCloseTimeResolution()),
 			PreviousLedger: e.prevLedger.ID(),
 			Timestamp:      e.adaptor.Now(),
 		}

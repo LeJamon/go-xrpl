@@ -118,6 +118,71 @@ func TestUnchangedCloseTimePosition(t *testing.T) {
 	}
 }
 
+func TestRefreshedPositionBreaksNextTie(t *testing.T) {
+	self := protocol.FromRippleTime(4294967260)
+	other := protocol.FromRippleTime(4294967261)
+	parent := protocol.FromRippleTime(4294967200)
+	a := newMockAdaptor()
+	a.lastLCL = &resolutionLedger{
+		mockLedger: &mockLedger{id: consensus.LedgerID{1}, seq: 100, closeTime: parent},
+		resolution: 60 * time.Second, closeAgree: true,
+	}
+	adaptor := &pendingSetAdaptor{&deferredAcceptAdaptor{mockAdaptor: a}}
+	eng := startCloseTimeRound(t, adaptor, a, self, []time.Time{other}, true)
+	eng.prevRoundTime = 30 * time.Second
+	propose := func(seq uint32, txSet consensus.TxSetID, closeTime time.Time) {
+		t.Helper()
+		require.NoError(t, eng.OnProposal(&consensus.Proposal{
+			Round: eng.state.Round, PreviousLedger: eng.state.Round.ParentHash, NodeID: consensus.NodeID{2},
+			Position: seq, TxSet: txSet, CloseTime: closeTime, Timestamp: a.now,
+		}, 1))
+	}
+	a.now = self.Add(time.Second)
+	propose(1, consensus.TxSetID{9}, other)
+	a.now = self.Add(12 * time.Second)
+	eng.TimerEntry()
+	require.Equal(t, consensus.PhaseEstablish, eng.Phase())
+	require.Len(t, a.proposalsBroadcast, 2)
+	rounded := protocol.FromRippleTime(4294967280)
+	require.Equal(t, rounded, a.proposalsBroadcast[1].CloseTime)
+	require.Equal(t, rounded, eng.determineCloseTime())
+
+	a.now = self.Add(13 * time.Second)
+	propose(2, eng.ourTxSet.ID(), protocol.FromRippleTime(4294967220))
+	eng.TimerEntry()
+	require.Len(t, a.proposalsBroadcast, 2)
+	require.Equal(t, rounded, eng.determineCloseTime())
+	adaptor.completion(t)()
+	require.Equal(t, parent.Add(time.Second), a.lastLCL.CloseTime())
+}
+
+func TestSetChangePublishesWinningCloseTime(t *testing.T) {
+	self := protocol.FromRippleTime(800_000_002)
+	selected := protocol.FromRippleTime(800_000_000)
+	a := newMockAdaptor()
+	a.lastLCL = &resolutionLedger{
+		mockLedger: &mockLedger{id: consensus.LedgerID{1}, seq: 100, closeTime: selected.Add(-10 * time.Second)},
+		resolution: 10 * time.Second, closeAgree: true,
+	}
+	x, y := makeTxID('X'), makeTxID('Y')
+	a.proposableOverride = [][]byte{x[:]}
+	xy, err := a.BuildTxSet([][]byte{x[:], y[:]})
+	require.NoError(t, err)
+	eng := startCloseTimeRound(t, a, a, self, []time.Time{selected, selected, selected}, true)
+	for id := byte(2); id <= 4; id++ {
+		require.NoError(t, eng.OnProposal(&consensus.Proposal{
+			Round: eng.state.Round, PreviousLedger: eng.state.Round.ParentHash, NodeID: consensus.NodeID{id},
+			Position: 1, TxSet: xy.ID(), CloseTime: selected, Timestamp: a.now,
+		}, uint64(id-1)))
+	}
+	a.now = self.Add(2 * time.Second)
+	eng.TimerEntry()
+	require.Len(t, a.proposalsBroadcast, 2)
+	require.Equal(t, xy.ID(), a.proposalsBroadcast[1].TxSet)
+	require.Equal(t, selected, a.proposalsBroadcast[1].CloseTime)
+	require.Equal(t, selected, a.lastLCL.CloseTime())
+}
+
 func TestCloseTimeTieWithDisagreement(t *testing.T) {
 	early := time.Unix(1_750_000_000, 0).UTC()
 	for _, peer := range []uint32{0, 1, ^uint32(0)} {
@@ -127,9 +192,9 @@ func TestCloseTimeTieWithDisagreement(t *testing.T) {
 				mockLedger: &mockLedger{id: consensus.LedgerID{1}, seq: 100, closeTime: early.Add(-10 * time.Second)},
 				resolution: 10 * time.Second, closeAgree: true,
 			}
-			adaptor := &cancelingBuildAdaptor{mockAdaptor: a}
 			var flags []bool
 			adaptor := trackCloseTimeFlags(a, &flags)
+			eng := startCloseTimeRound(t, adaptor, a, early, []time.Time{protocol.FromRippleTime(peer)}, true)
 			a.now = a.now.Add(2 * time.Second)
 			eng.TimerEntry()
 			require.Equal(t, []bool{false}, flags)

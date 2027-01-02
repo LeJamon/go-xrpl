@@ -535,22 +535,23 @@ func (e *Engine) updateCloseTimePosition() {
 		}
 	}
 
+	// Tally the position from the start of this tick. A refresh or a new
+	// transaction set may already have revised the outgoing proposal.
+	raw := e.closeTime.consensusCloseTime
+	if !e.closeTime.consensusCloseTimeSet {
+		raw = e.state.CloseTimes.Self
+		if e.state.OurPosition != nil {
+			raw = e.state.OurPosition.CloseTime
+		}
+	}
+	ourRounded := closeTimeVote(raw, resolution)
 	if participants == 0 {
 		e.closeTime.haveConsensus = true
-		raw := e.closeTime.consensusCloseTime
-		if !e.closeTime.consensusCloseTimeSet {
-			raw = e.state.CloseTimes.Self
-			if e.state.OurPosition != nil {
-				raw = e.state.OurPosition.CloseTime
-			}
-		}
-		e.recordCloseTimePosition(closeTimeVote(raw, resolution), resolution)
+		e.recordCloseTimePosition(ourRounded, resolution)
 		return
 	}
 
-	// Add our own vote if proposing
 	if e.mode == consensus.ModeProposing && e.state.OurPosition != nil {
-		ourRounded := closeTimeVote(e.state.OurPosition.CloseTime, resolution)
 		closeTimeVotes[ourRounded]++
 		participants++
 	}
@@ -594,7 +595,6 @@ func (e *Engine) updateCloseTimePosition() {
 
 	// Update our proposal if close time changed
 	if e.mode == consensus.ModeProposing && e.state.OurPosition != nil {
-		ourRounded := closeTimeVote(e.state.OurPosition.CloseTime, resolution)
 		if consensusCloseTime != ourRounded {
 			oldCT := e.state.OurPosition.CloseTime.Unix() - protocol.RippleEpochUnix
 			e.state.OurPosition.CloseTime = consensusCloseTime
