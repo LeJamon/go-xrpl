@@ -157,20 +157,10 @@ func (v *VaultSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) 
 	if vd.Owner != accountID {
 		return ter.TecNO_PERMISSION
 	}
-	if !checkAssetsMaximumRepresentable(v.AssetsMaximum, vaultAssetOf(vd), config.RequireRules()) {
+	rules := config.RequireRules()
+	asset := vaultAssetOf(vd)
+	if !checkAssetsMaximumRepresentable(v.AssetsMaximum, asset, rules) {
 		return ter.TecPRECISION_LOSS
-	}
-	if vd.LEVersion == VaultVersionFixedPrecision && v.AssetsMaximum != nil {
-		maximum, nerr := parseCreateSetNumberForRules(*v.AssetsMaximum, config.RequireRules())
-		if nerr != nil || !IsOnAssetBaseGrid(vaultAssetOf(vd), maximum, baseScaleForAsset(vaultAssetOf(vd), vd.Scale)) {
-			return ter.TecPRECISION_LOSS
-		}
-	}
-	if config.RequireRules().Enabled(amendment.FeatureLendingProtocolV1_2) && v.AssetsMaximum != nil {
-		maximum, nerr := parseCreateSetNumberForRules(*v.AssetsMaximum, config.RequireRules())
-		if nerr != nil || !IsOnAssetBaseGrid(vaultAssetOf(vd), maximum, vaultScaleForData(vd, config.RequireRules())) {
-			return ter.TecPRECISION_LOSS
-		}
 	}
 
 	shareData, rerr := view.Read(keylet.MPTIssuance(vd.ShareMPTID))
@@ -199,6 +189,14 @@ func (v *VaultSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) 
 		}
 		if issuance.Flags&entry.LsfMPTRequireAuth == 0 {
 			return ter.TefINTERNAL
+		}
+	}
+
+	// Domain errors take precedence over vault-scale precision loss.
+	if v.AssetsMaximum != nil && (vd.LEVersion == VaultVersionFixedPrecision || rules.Enabled(amendment.FeatureLendingProtocolV1_2)) {
+		maximum, err := parseCreateSetNumberForRules(*v.AssetsMaximum, rules)
+		if err != nil || !IsOnAssetBaseGrid(asset, maximum, vaultScaleForData(vd, rules)) {
+			return ter.TecPRECISION_LOSS
 		}
 	}
 
