@@ -179,8 +179,6 @@ func (vt *ValidationTracker) trustChangedLocked(previous map[consensus.NodeID]bo
 //
 // preResolved is the ledger Add() walked outside vt.mu. preResolvedTrie
 // identifies the trie that was current during that lookup.
-// prior is the (seq, id) of the node's superseded validation, cleared
-// from any parked entry first.
 //
 // Precondition: caller holds vt.mu (write) and has verified nodeID is
 // trusted. negUNL validators are intentionally inserted (they steer
@@ -190,15 +188,11 @@ func (vt *ValidationTracker) updateTrieLocked(
 	validation *consensus.Validation,
 	preResolved ancestryResolution,
 	preResolvedTrie *ledgertrie.Trie,
-	prior *acquiringKey,
 ) {
 	if vt.trie == nil || vt.ancestry == nil {
 		return
 	}
 
-	if prior != nil {
-		vt.unparkLocked(*prior, nodeID)
-	}
 	key := acquiringKey{seq: validation.LedgerSeq, id: validation.LedgerID}
 	if preResolved.ledger != nil && !preResolved.retryable &&
 		preResolved.id == validation.LedgerID &&
@@ -227,13 +221,23 @@ func (vt *ValidationTracker) updateTrieLocked(
 // available. Resolution runs outside vt.mu because the production ancestry
 // provider enters the ledger service.
 func (vt *ValidationTracker) checkAcquired() {
-	vt.mu.RLock()
-	if vt.trie == nil || vt.ancestry == nil || len(vt.acquiring) == 0 {
-		vt.mu.RUnlock()
+	trie, _, acquired := vt.resolvePending()
+	if len(acquired) == 0 {
 		return
 	}
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
+	vt.applyAcquiredLocked(trie, acquired)
+}
+
+func (vt *ValidationTracker) resolvePending() (*ledgertrie.Trie, LedgerAncestryProvider, map[acquiringKey]ancestryResolution) {
+	vt.mu.RLock()
 	trie := vt.trie
 	ancestry := vt.ancestry
+	if trie == nil || ancestry == nil || len(vt.acquiring) == 0 {
+		vt.mu.RUnlock()
+		return trie, ancestry, nil
+	}
 	keys := make([]acquiringKey, 0, len(vt.acquiring))
 	for key := range vt.acquiring {
 		keys = append(keys, key)
@@ -246,12 +250,10 @@ func (vt *ValidationTracker) checkAcquired() {
 			resolved[key] = lgr
 		}
 	}
-	if len(resolved) == 0 {
-		return
-	}
+	return trie, ancestry, resolved
+}
 
-	vt.mu.Lock()
-	defer vt.mu.Unlock()
+func (vt *ValidationTracker) applyAcquiredLocked(trie *ledgertrie.Trie, resolved map[acquiringKey]ancestryResolution) {
 	if vt.trie != trie {
 		return
 	}
