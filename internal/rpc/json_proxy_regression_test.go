@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
+	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,6 +26,7 @@ func TestJSONProxyUsesSingleDispatchAccounting(t *testing.T) {
 		Timeout:  time.Second,
 		Services: graph,
 		Registry: mustTestMethodRegistryWithOverrides(t, map[string]types.MethodHandler{
+			"json": &handlers.JSONProxyMethod{},
 			"json_proxy_target": &stubHandler{
 				handle: func(ctx *types.RpcContext, _ json.RawMessage) (any, *rpcerrors.RpcError) {
 					targetCalls++
@@ -71,6 +73,7 @@ func TestJSONProxyHonorsDisabledPublicRPC(t *testing.T) {
 		Timeout:  time.Second,
 		Services: types.NewTestServiceGraph(types.NewServiceContainer(nil)),
 		Registry: mustTestMethodRegistryWithOverrides(t, map[string]types.MethodHandler{
+			"json": &handlers.JSONProxyMethod{},
 			"json_proxy_target": &stubHandler{
 				handle: func(*types.RpcContext, json.RawMessage) (any, *rpcerrors.RpcError) {
 					targetCalls++
@@ -154,6 +157,7 @@ func TestHTTPStructuredIDRedactionAcrossDispatchShapes(t *testing.T) {
 				Timeout:  time.Second,
 				Services: graph,
 				Registry: mustTestMethodRegistryWithOverrides(t, map[string]types.MethodHandler{
+					"json": &handlers.JSONProxyMethod{},
 					"capture": &stubHandler{
 						handle: func(_ *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
 							var received map[string]any

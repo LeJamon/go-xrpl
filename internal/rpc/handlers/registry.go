@@ -69,7 +69,6 @@ var methodDescriptors = []MethodDescriptor{
 	requiring(guest("ledger_current", &ledgerCurrentMethod{}), types.NeedsCurrentLedger),
 	guest("ledger_data", &LedgerDataMethod{}),
 	guest("ledger_entry", &LedgerEntryMethod{}),
-	admin("ledger_range", &LedgerRangeMethod{}),
 	v1Only(guest("ledger_header", &LedgerHeaderMethod{})),
 	admin("ledger_request", &LedgerRequestMethod{}),
 	requiring(admin("ledger_cleaner", &LedgerCleanerMethod{}), types.NeedsNetworkConnection),
@@ -104,14 +103,12 @@ var methodDescriptors = []MethodDescriptor{
 
 	user("channel_authorize", &ChannelAuthorizeMethod{}),
 	guest("channel_verify", &ChannelVerifyMethod{}),
-	guest("json", &jsonMethod{}),
 	admin("wallet_propose", &WalletProposeMethod{}),
 	requiring(guest("deposit_authorized", &DepositAuthorizedMethod{}), types.NeedsCurrentLedger),
 	guest("nft_buy_offers", &NftBuyOffersMethod{}),
 	guest("nft_sell_offers", &NftSellOffersMethod{}),
 
 	admin("stop", &StopMethod{}),
-	admin("replay_recover", &ReplayRecoverMethod{}),
 	admin("validation_create", &ValidationCreateMethod{}),
 	user("manifest", &ManifestMethod{}),
 	admin("peer_reservations_add", &PeerReservationsAddMethod{}),
@@ -204,9 +201,28 @@ func registerAll(registry *types.MethodRegistryBuilder) error {
 // BuildRegistry returns a freshly built copy of the production RPC method
 // catalogue.
 func BuildRegistry() (*types.MethodRegistry, error) {
+	return BuildRegistryWithOperators(nil)
+}
+
+// BuildRegistryWithOperators adds only explicitly requested admin extensions.
+func BuildRegistryWithOperators(names []string) (*types.MethodRegistry, error) {
 	builder := types.NewMethodRegistryBuilder()
 	if err := registerAll(builder); err != nil {
 		return nil, err
+	}
+	for _, name := range names {
+		var handler types.MethodHandler
+		switch name {
+		case "ledger_range":
+			handler = &LedgerRangeMethod{}
+		case "replay_recover":
+			handler = &ReplayRecoverMethod{}
+		default:
+			return nil, fmt.Errorf("unknown operator RPC %q", name)
+		}
+		if err := builder.Register(name, handler); err != nil {
+			return nil, err
+		}
 	}
 	return builder.Build()
 }

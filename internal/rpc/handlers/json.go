@@ -8,12 +8,10 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
 
-// jsonMethod handles the json RPC method.
-// This is a proxy that forwards calls to other RPC methods.
-// Reference: rippled JSON.cpp
-type jsonMethod struct{ baseHandler }
+// JSONProxyMethod forwards a nested call in explicitly configured registries.
+type JSONProxyMethod struct{ baseHandler }
 
-func (m *jsonMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
+func (m *JSONProxyMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
 	var request struct {
 		Method string          `json:"method"`
 		Params json.RawMessage `json:"params,omitempty"`

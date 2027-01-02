@@ -37,7 +37,7 @@ func specByMethod(t *testing.T, method string) rpcCommandSpec {
 }
 
 func TestRPCCommandSpecsAreRegisteredHandlers(t *testing.T) {
-	registry, err := handlers.BuildRegistry()
+	registry, err := handlers.BuildRegistryWithOperators([]string{"ledger_range"})
 	if err != nil {
 		t.Fatalf("build registry: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestRPCCommandSpecsAreRegisteredHandlers(t *testing.T) {
 		}
 		seen[method] = struct{}{}
 		if _, registered := registry.Get(method); !registered {
-			t.Errorf("rpc command %q has no handler registered by handlers.BuildRegistry", method)
+			t.Errorf("rpc command %q has no registered handler", method)
 		}
 		if spec.command().Args == nil {
 			t.Errorf("rpc command %q has no positional argument validator", method)

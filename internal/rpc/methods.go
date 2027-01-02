@@ -19,11 +19,10 @@ func defaultMethodRegistry() *types.MethodRegistry {
 // ValidateDisabledPublicRPCs checks the startup method list against the
 // published RPC catalogue. Unknown names are configuration errors rather than
 // silently ignored typos.
-func ValidateDisabledPublicRPCs(names []string) error {
+func ValidateDisabledPublicRPCs(known *types.MethodRegistry, names []string) error {
 	if len(names) == 0 {
 		return nil
 	}
-	known := defaultMethodRegistry()
 	unknown := make([]string, 0)
 	for _, name := range names {
 		if _, ok := known.Get(name); !ok {

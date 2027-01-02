@@ -912,7 +912,7 @@ See rippled's LedgerEntry.cpp for the full list of selectors.`,
 	},
 	{
 		use:   "ledger_range <start> <end>",
-		short: "Get range of ledgers",
+		short: "Get range of ledgers (requires ledger_range in operator_rpcs)",
 		args:  cobra.ExactArgs(2),
 		params: func(args []string) (any, error) {
 			start, err := parseUint32("start ledger", args[0])
