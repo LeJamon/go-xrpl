@@ -410,15 +410,9 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 		e.adaptor.AdjustCloseTime(e.state.CloseTimes)
 	}
 
-	// Refresh the tracker's trusted set, quorum, and negative UNL each accept,
-	// and advance the minSeq floor so far-stale validations are rejected at Add().
+	// Refresh the tracker's trusted set, quorum, and negative UNL each accept.
 	if e.validationTracker != nil {
 		quorum := e.refreshValidationConfigDeferredLocked()
-		if newLedger.Seq() > 128 {
-			// Keep a small history window so late validations for the
-			// just-accepted ledger still count.
-			e.validationTracker.setMinSeq(newLedger.Seq() - 128)
-		}
 		// rippled feeds getCurrentNodeIDs() into updateTrusted, but its quorum
 		// ignores the set — surface it for partial-outage visibility, not quorum.
 		slog.Debug("live validator participation",
