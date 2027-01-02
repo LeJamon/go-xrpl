@@ -1088,8 +1088,13 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 		if txMap != nil {
 			txErr = txMap.FinishSyncContext(ctx)
 		}
-		stateComplete := stateMap != nil && stateErr == nil
-		txComplete := txMap != nil && txErr == nil
+		var stateHashes, txHashes [][32]byte
+		if stateErr != nil && !missingWalkYield(stateErr) {
+			stateHashes = l.initialMissingHashes(ctx, stateMap)
+		}
+		if txErr != nil && !missingWalkYield(txErr) {
+			txHashes = l.initialMissingHashes(ctx, txMap)
+		}
 		if err == nil {
 			if errors.Is(stateErr, shamap.ErrAcquisitionMemory) {
 				err = stateErr
@@ -1100,11 +1105,13 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 
 		l.mu.Lock()
 		if l.state == StateWantBase || l.state == StateWantState {
-			if stateComplete && l.stateMap == stateMap {
-				l.haveState = true
+			if stateMap != nil && l.stateMap == stateMap {
+				l.haveState = stateErr == nil
+				l.neededState = stateHashes
 			}
-			if txComplete && l.txMap == txMap {
-				l.haveTx = true
+			if txMap != nil && l.txMap == txMap {
+				l.haveTx = txErr == nil
+				l.neededTx = txHashes
 			}
 			if l.state == StateWantState {
 				l.recomputeComplete()
@@ -1230,6 +1237,24 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 	)
 
 	return useful, nil
+}
+
+// The first request walk may be deferred, especially for transactions.
+// Collect a display window on the worker without consuming its request cursor.
+func (l *Ledger) initialMissingHashes(ctx context.Context, m *shamap.SHAMap) [][32]byte {
+	view, err := m.MutableFork()
+	if err != nil {
+		return nil
+	}
+	if l.memory != nil {
+		view.SetAcquisitionBudget(l.memory)
+	}
+	defer view.ReleaseAcquisitionBudget()
+	if err := view.StartSync(); err != nil {
+		return nil
+	}
+	hashes, _ := neededHashesContext(ctx, view, missingNodeBatch)
+	return hashes
 }
 
 // GotStateNodes processes state tree nodes received from the peer.
@@ -2618,9 +2643,15 @@ func (l *Ledger) snapshotLocked() Snapshot {
 	}
 	if !l.haveState {
 		s.NeededState = cloneHashes(l.neededState)
+		if l.header != nil && l.stateMap == nil {
+			s.NeededState = [][32]byte{l.header.AccountHash}
+		}
 	}
 	if !l.haveTx {
 		s.NeededTx = cloneHashes(l.neededTx)
+		if l.header != nil && l.txMap == nil && l.header.TxHash != ([32]byte{}) {
+			s.NeededTx = [][32]byte{l.header.TxHash}
+		}
 	}
 	if l.transactionOnly {
 		s.OldestRequest = l.oldestRequestLocked()

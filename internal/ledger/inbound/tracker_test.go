@@ -656,10 +656,61 @@ func TestTracker_InfoDistinguishesUnscannedAndEmptyFrontiers(t *testing.T) {
 		t.Fatalf("needed_state_hashes = %#v, want present empty array", entry["needed_state_hashes"])
 	}
 
-	unscanned := New([32]byte{0x50}, 504, 7, discardLogger()).Snapshot()
-	if _, ok := AcquisitionJSON(unscanned)["needed_state_hashes"]; ok {
-		t.Fatal("unscanned frontier was emitted")
+	beforeHeader := New([32]byte{0x50}, 504, 7, discardLogger()).Snapshot()
+	require.NotContains(t, AcquisitionJSON(beforeHeader), "needed_state_hashes")
+	unscanned := AcquisitionJSON(Snapshot{HaveHeader: true})
+	require.Equal(t, []any{}, unscanned["needed_state_hashes"])
+	require.Equal(t, []any{}, unscanned["needed_transaction_hashes"])
+}
+
+func TestAcquisitionJSONNeededHashes(t *testing.T) {
+	var hashes [][32]byte
+	var want []any
+	for i := byte(1); i <= 17; i++ {
+		hash := [32]byte{31: i}
+		hashes = append(hashes, hash)
+		want = append(want, protocol.Hash256Hex(hash))
 	}
+	snap := Snapshot{NeededState: hashes, NeededTx: hashes}
+	before := AcquisitionJSON(snap)
+	require.NotContains(t, before, "needed_state_hashes")
+	require.NotContains(t, before, "needed_transaction_hashes")
+
+	snap.HaveHeader = true
+	pending := AcquisitionJSON(snap)
+	require.Equal(t, want[:16], pending["needed_state_hashes"])
+	require.Equal(t, want[:16], pending["needed_transaction_hashes"])
+
+	snap.HaveState, snap.HaveTransactions, snap.Complete = true, true, true
+	done := AcquisitionJSON(snap)
+	require.NotContains(t, done, "needed_state_hashes")
+	require.NotContains(t, done, "needed_transaction_hashes")
+}
+
+func TestTracker_InfoBeforeScanExcludesStoredBranches(t *testing.T) {
+	shared, _, _ := buildBackedTestState(t, 0)
+	_, hash, root := buildBackedTestState(t, 2)
+	data, ledgerHash := encodeHeader(header.LedgerHeader{LedgerIndex: 505, AccountHash: hash})
+	l := New(ledgerHash, 505, 7, discardLogger(), WithFamily(seedFamilyFrom(t, shared)))
+	require.NoError(t, l.GotBase([]message.LedgerNode{{NodeData: data}, {NodeData: root}}))
+	tr := NewTracker()
+	tr.Track(l)
+	// Only the extra branch at 0xE is absent from the shared state.
+	node, err := shamap.DeserializeFromWire(root)
+	require.NoError(t, err)
+	missing, err := node.(shamap.InnerNodeReader).ChildHash(0xE)
+	require.NoError(t, err)
+	want := []any{protocol.Hash256Hex(missing)}
+	check := func() {
+		t.Helper()
+		entry := tr.Info()["505"].(map[string]any)
+		require.Equal(t, want, entry["needed_state_hashes"])
+		require.NotContains(t, entry, "needed_transaction_hashes")
+	}
+	check()
+	state, _ := l.CollectMissingRequest(false)
+	require.Len(t, state, 1)
+	check()
 }
 
 func TestTracker_InfoDoesNotWaitForWorkerStoreRead(t *testing.T) {
@@ -745,6 +796,23 @@ func requireNoError(t *testing.T, err error) {
 	}
 }
 
+func rootChildHashes(t *testing.T, wire []message.LedgerNode, typ shamap.Type) []any {
+	t.Helper()
+	var hashes []any
+	for _, w := range wire {
+		id, err := w.SHAMapNodeID()
+		require.NoError(t, err)
+		if id.Depth() != 1 {
+			continue
+		}
+		entry, err := shamap.FlushEntryFromWire(w.NodeData, 700, typ)
+		require.NoError(t, err)
+		hashes = append(hashes, protocol.Hash256Hex(entry.Hash))
+	}
+	require.NotEmpty(t, hashes)
+	return hashes
+}
+
 // TestInbound_FullAcquisitionWithTransactions drives a ledger with both a
 // non-empty state tree and a non-empty transaction tree through the full
 // acquisition. fetch_info reports have_transactions + needed_transaction_hashes
@@ -757,9 +825,25 @@ func TestInbound_FullAcquisitionWithTransactions(t *testing.T) {
 
 	hdr, hash := encodeHeader(header.LedgerHeader{LedgerIndex: 700, AccountHash: stateRootHash, TxHash: txRootHash})
 	il := New(hash, 700, 7, discardLogger())
+	tr := NewTracker()
+	tr.Track(il)
+	row := func() map[string]any { return tr.Info()["700"].(map[string]any) }
+	require.NotContains(t, row(), "needed_state_hashes")
+	require.NotContains(t, row(), "needed_transaction_hashes")
+	require.NoError(t, il.GotBase([]message.LedgerNode{{NodeData: hdr}}))
+	require.Equal(t, []any{protocol.Hash256Hex(stateRootHash)}, row()["needed_state_hashes"])
+	require.Equal(t, []any{protocol.Hash256Hex(txRootHash)}, row()["needed_transaction_hashes"])
+
+	stateHashes := rootChildHashes(t, stateWire, shamap.TypeState)
+	txHashes := rootChildHashes(t, txWire, shamap.TypeTransaction)
+	require.NoError(t, il.GotBase([]message.LedgerNode{{NodeData: hdr}, {NodeData: stateRoot}}))
+	require.ElementsMatch(t, stateHashes, row()["needed_state_hashes"])
+	require.Equal(t, []any{protocol.Hash256Hex(txRootHash)}, row()["needed_transaction_hashes"])
 	if err := il.GotBase([]message.LedgerNode{{NodeData: hdr}, {NodeData: stateRoot}, {NodeData: txRoot}}); err != nil {
 		t.Fatalf("GotBase: %v", err)
 	}
+	require.ElementsMatch(t, stateHashes, row()["needed_state_hashes"])
+	require.ElementsMatch(t, txHashes, row()["needed_transaction_hashes"])
 	if il.State() != StateWantState {
 		t.Fatalf("state = %d, want StateWantState", il.State())
 	}
@@ -768,16 +852,12 @@ func TestInbound_FullAcquisitionWithTransactions(t *testing.T) {
 		t.Fatalf("initial state request = %#v, complete=%t, err=%v", requests, complete, err)
 	}
 
-	tr := NewTracker()
-	tr.Track(il)
-
-	entry := tr.Info()["700"].(map[string]any)
+	entry := row()
 	if entry["have_transactions"] != false {
 		t.Errorf("have_transactions = %v, want false", entry["have_transactions"])
 	}
-	if _, ok := entry["needed_transaction_hashes"]; ok {
-		t.Errorf("unscanned transaction frontier should be omitted, got %#v", entry["needed_transaction_hashes"])
-	}
+	require.ElementsMatch(t, stateHashes, entry["needed_state_hashes"])
+	require.ElementsMatch(t, txHashes, entry["needed_transaction_hashes"])
 
 	// State completes first; the acquisition must still wait for the tx tree.
 	if err := il.GotStateNodes(stateWire); err != nil {
@@ -787,14 +867,17 @@ func TestInbound_FullAcquisitionWithTransactions(t *testing.T) {
 		t.Fatal("acquisition complete before tx tree fetched")
 	}
 	il.ReleaseMissingPeer(7)
+	il.CollectMissingRequest(false)
+	require.Equal(t, true, row()["have_state"])
+	require.NotContains(t, row(), "needed_state_hashes")
+	require.ElementsMatch(t, txHashes, row()["needed_transaction_hashes"])
 	requests, complete, err = il.CollectMissingReplyRequestsContext(context.Background(), []uint64{7})
 	if err != nil || complete || len(requests) == 0 || !requests[0].Transaction {
 		t.Fatalf("transaction request = %#v, complete=%t, err=%v", requests, complete, err)
 	}
-	entry = tr.Info()["700"].(map[string]any)
-	if needed, ok := entry["needed_transaction_hashes"].([]any); !ok || len(needed) == 0 {
-		t.Errorf("worker-cached transaction frontier = %#v, want non-empty", entry["needed_transaction_hashes"])
-	}
+	entry = row()
+	require.NotContains(t, entry, "needed_state_hashes")
+	require.ElementsMatch(t, txHashes, entry["needed_transaction_hashes"])
 
 	// Tx completes; the acquisition is now complete.
 	if err := il.GotTransactionNodes(txWire); err != nil {
@@ -808,7 +891,8 @@ func TestInbound_FullAcquisitionWithTransactions(t *testing.T) {
 		t.Fatalf("Result tx map = %v (err %v), want the acquired tree", gotTx, err)
 	}
 
-	entry = tr.Info()["700"].(map[string]any)
+	entry = row()
+	require.NotContains(t, entry, "needed_state_hashes")
 	if entry["complete"] != true {
 		t.Errorf("complete = %v, want true", entry["complete"])
 	}
