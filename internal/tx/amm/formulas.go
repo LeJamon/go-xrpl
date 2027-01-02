@@ -174,8 +174,8 @@ func adjustAssetInByTokens(math numberMath, fixAMMv1_3 bool, balance, amount, lp
 	}
 	assetAdj := ammAssetIn(math, balance, lptAMMBalance, tokens, tfee, true)
 	tokensAdj := tokens
-	// Rounding didn't work the right way.
-	if math.fromAmount(assetAdj).Cmp(math.fromAmount(amount)) > 0 {
+	// Converting to a 16-digit Number can hide an overshoot of a few drops.
+	if isGreater(assetAdj, amount) {
 		diff := math.subAmounts(assetAdj, amount, state.RoundToNearest)
 		adjAmountFull := math.subAmounts(amount, diff, state.RoundToNearest)
 		t := lpTokensOut(math, balance, adjAmountFull, lptAMMBalance, tfee, true)
@@ -193,8 +193,7 @@ func adjustAssetOutByTokens(math numberMath, fixAMMv1_3 bool, balance, amount, l
 	}
 	assetAdj := ammAssetOut(math, balance, lptAMMBalance, tokens, tfee, true)
 	tokensAdj := tokens
-	// Rounding didn't work the right way.
-	if math.fromAmount(assetAdj).Cmp(math.fromAmount(amount)) > 0 {
+	if isGreater(assetAdj, amount) {
 		diff := math.subAmounts(assetAdj, amount, state.RoundToNearest)
 		adjAmountFull := math.subAmounts(amount, diff, state.RoundToNearest)
 		t := calcLPTokensIn(math, balance, adjAmountFull, lptAMMBalance, tfee, true)
