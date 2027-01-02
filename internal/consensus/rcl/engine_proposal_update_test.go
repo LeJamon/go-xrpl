@@ -36,6 +36,7 @@ func TestEstablishPublishesOneProposal(t *testing.T) {
 		{"time", false, true, false},
 		{"set and time", true, true, false},
 		{"refresh", false, false, true},
+		{"refresh and set", true, false, true},
 		{"refresh and time", false, true, true},
 		{"refresh, set and time", true, true, true},
 	} {
@@ -91,7 +92,7 @@ func TestEstablishPublishesOneProposal(t *testing.T) {
 				a.now = self.Add(12 * time.Second)
 			}
 			e.TimerEntry()
-			var sequences []uint32
+			sequences := make([]uint32, 0, len(a.proposalsBroadcast))
 			for _, p := range a.proposalsBroadcast {
 				sequences = append(sequences, p.Position)
 			}
