@@ -596,7 +596,8 @@ func (e *Engine) needsProposalLocked(now time.Time) bool {
 		if interval%time.Second != 0 {
 			return now.Sub(last) >= interval
 		}
-		return last.Unix() <= now.Add(-interval).Unix()
+		cutoff := protocol.ToRippleTime(now) - uint32(interval/time.Second)
+		return protocol.ToRippleTime(last) <= cutoff
 	}
 	return false
 }

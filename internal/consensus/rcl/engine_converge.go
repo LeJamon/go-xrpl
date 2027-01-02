@@ -11,7 +11,7 @@ import (
 
 // phaseEstablish re-evaluates convergence each heartbeat. Caller must hold e.mu.
 // A nil stage sink disables nested timer diagnostics.
-func (e *Engine) phaseEstablish(stages *[]slowHeartbeatStage) {
+func (e *Engine) phaseEstablish(networkNow time.Time, stages *[]slowHeartbeatStage) {
 	// All votes and acceptance gates use the same whole-millisecond sample.
 	roundTime := e.now().Sub(e.roundStartTime).Truncate(time.Millisecond)
 	e.currentRoundTime = roundTime
@@ -43,7 +43,7 @@ func (e *Engine) phaseEstablish(stages *[]slowHeartbeatStage) {
 	})
 	e.recordHeartbeatStageLocked(stages, "close-time-consensus", func() {
 		e.updateCloseTimePosition()
-		e.publishPositionLocked()
+		e.publishPositionLocked(networkNow)
 	})
 
 	// Keep positions fresh while a quorum-blocking share of validators
@@ -557,8 +557,7 @@ func (e *Engine) leaveConsensusLocked() {
 }
 
 // A single signed proposal carries every change from this establish tick.
-func (e *Engine) publishPositionLocked() {
-	now := e.adaptor.Now()
+func (e *Engine) publishPositionLocked(now time.Time) {
 	if !e.needsProposalLocked(now) {
 		return
 	}

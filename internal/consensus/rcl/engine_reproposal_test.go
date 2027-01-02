@@ -44,7 +44,7 @@ func TestEngine_UpdatePosition_FreshnessRepropose(t *testing.T) {
 
 	engine.updatePosition()
 	engine.updateCloseTimePosition()
-	engine.publishPositionLocked()
+	engine.publishPositionLocked(engine.adaptor.Now())
 	newSeq := engine.state.OurPosition.Position
 	engine.mu.Unlock()
 
@@ -93,7 +93,7 @@ func TestEngine_UpdatePosition_FreshPositionNoRepropose(t *testing.T) {
 
 	engine.updatePosition()
 	engine.updateCloseTimePosition()
-	engine.publishPositionLocked()
+	engine.publishPositionLocked(engine.adaptor.Now())
 	engine.mu.Unlock()
 
 	adaptor.mu.RLock()

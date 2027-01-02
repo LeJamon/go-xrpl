@@ -86,6 +86,8 @@ func (e *Engine) run() {
 // timerEntry is the single heartbeat dispatch; runs each
 // ledgerGRANULARITY and dispatches on current phase.
 func (e *Engine) timerEntry() {
+	// Lock contention and ledger checks must not advance this tick's proposal cutoff.
+	networkNow := e.adaptor.Now()
 	tickStart := e.heartbeatNow()
 	e.mu.Lock()
 	// The accepted round stays immutable while its callback runs without e.mu.
@@ -205,7 +207,7 @@ func (e *Engine) timerEntry() {
 		slowStages = e.finishHeartbeatStage(slowStages, stage)
 	case consensus.PhaseEstablish:
 		stage = e.startHeartbeatStageLocked("phase-establish")
-		e.phaseEstablish(&slowStages)
+		e.phaseEstablish(networkNow, &slowStages)
 		slowStages = e.finishHeartbeatStage(slowStages, stage)
 	case consensus.PhaseAccepted:
 		stage = e.startHeartbeatStageLocked("round-start")
