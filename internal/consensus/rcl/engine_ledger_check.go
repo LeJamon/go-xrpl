@@ -480,7 +480,7 @@ func (e *Engine) checkLedgerAt(networkNow time.Time) {
 			"net", fmt.Sprintf("%x", netLgr[:8]),
 		)
 		e.demoteForLedgerChange()
-	e.handleWrongLedgerAt(netLgr, target, networkNow)
+		e.handleWrongLedgerAt(netLgr, target, networkNow)
 	}
 }
 
