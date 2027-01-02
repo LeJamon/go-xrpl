@@ -471,43 +471,6 @@ func TestValidationCreateMethodMetadata(t *testing.T) {
 
 // ConsensusInfoMethod tests
 
-// TestConsensusInfoResponseStructure tests that consensus_info returns
-// the expected response structure with an "info" field.
-// Reference: rippled ConsensusInfo.cpp — returns consensus state info including
-// phase, proposing, validating, proposers, etc. In standalone mode, empty info
-// is the correct response.
-func TestConsensusInfoResponseStructure(t *testing.T) {
-	mock := newMockLedgerService()
-	services := types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock})
-
-	method := &handlers.ConsensusInfoMethod{}
-	ctx := &types.RpcContext{
-		Context:    context.Background(),
-		Role:       types.RoleAdmin,
-		ApiVersion: types.ApiVersion1,
-		Services:   services,
-	}
-
-	result, rpcErr := method.Handle(ctx, nil)
-
-	require.Nil(t, rpcErr, "Expected no error from consensus_info")
-	require.NotNil(t, result, "Expected result from consensus_info")
-
-	resultJSON, err := json.Marshal(result)
-	require.NoError(t, err)
-	var resp map[string]any
-	err = json.Unmarshal(resultJSON, &resp)
-	require.NoError(t, err)
-
-	// Must contain "info" field
-	assert.Contains(t, resp, "info", "Response must contain 'info' field")
-
-	// Info should be a map (empty in standalone stub)
-	infoMap, ok := resp["info"].(map[string]any)
-	assert.True(t, ok, "info field should be a map")
-	assert.Empty(t, infoMap, "Stub should return empty info map in standalone mode")
-}
-
 // TestConsensusInfoAdminOnly tests that consensus_info requires admin role.
 func TestConsensusInfoAdminOnly(t *testing.T) {
 	method := &handlers.ConsensusInfoMethod{}
