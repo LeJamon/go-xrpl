@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
@@ -93,7 +94,21 @@ func TestRvl_CollectionChargeUsesInboundLifecycle(t *testing.T) {
 	check("duplicate first delivery", duplicate, resource.FeeTrivialPeer(), message.TypeValidatorListCollection.String())
 	check("duplicate", duplicate, resource.FeeUselessData(), "vl-coll-duplicate")
 	check("invalid signature", rvlSignedCollection(t, 0x45, 0x46, 3, true), resource.FeeInvalidSignature(), "vl-coll-badsig-invalid")
+	oversized := rvlSignedCollection(t, 0x43, 0x44, 2, false)
+	oversized.Blobs = append(oversized.Blobs, message.ValidatorBlobInfo{
+		Manifest:  bytes.Repeat([]byte{'A'}, manifest.MaxManifestBase64+1),
+		Blob:      []byte("blob"),
+		Signature: []byte("signature"),
+	})
+	for range 2 {
+		check("oversized blob manifest", oversized, resource.FeeMalformedData(), "vl-coll-oversized-manifest")
+	}
+	trusted := rvlPublisherKey(0x43)
+	_, available := agg.AvailableList(hex.EncodeToString(trusted[:]), 2)
+	require.False(t, available)
 	check("accepted", rvlSignedCollection(t, 0x43, 0x44, 2, false), resource.FeeTrivialPeer(), message.TypeValidatorListCollection.String())
+	_, available = agg.AvailableList(hex.EncodeToString(trusted[:]), 2)
+	require.True(t, available)
 }
 
 func rvlPublisherKey(seed byte) validatorlist.PublisherKey {

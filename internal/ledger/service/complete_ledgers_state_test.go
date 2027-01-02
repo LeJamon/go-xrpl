@@ -505,6 +505,48 @@ func TestCompleteLedgers_InvalidationRejectsStalePersistenceCompletion(t *testin
 	assert.Equal(t, "30", svc.completeLedgersString())
 }
 
+func TestCompleteLedgers_ClearKeepsValidatedTipAndPendingSave(t *testing.T) {
+	db := newTestNodeStore(t, 100)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	svc, err := New(Config{NodeStore: db, SHAMapFamily: backend.New(db)})
+	require.NoError(t, err)
+
+	const seq uint32 = 30
+	for i := range uint32(3) {
+		l := makeStubLedger(t, seq-2+i, [32]byte{byte(seq - 2 + i)}, [32]byte{byte(seq - 3 + i)})
+		require.NoError(t, svc.persistValidatedLedger(t.Context(), l, true))
+	}
+	require.Equal(t, "28-30", svc.completeLedgersString())
+
+	svc.ClearCompleteLedger(29)
+	require.Equal(t, "28,30", svc.completeLedgersString())
+	svc.ClearCompleteLedger(seq)
+	require.Equal(t, "28", svc.completeLedgersString())
+	tip, err := db.Fetch(t.Context(), validatedTipKey)
+	require.NoError(t, err)
+	require.Equal(t, seq, tip.LedgerSeq)
+	require.Equal(t, byte(seq), tip.Data[0])
+
+	token := svc.beginValidatedPersistence(seq, [32]byte{byte(seq)})
+	svc.ClearCompleteLedger(seq)
+	svc.recordValidatedPersistence(seq, token, true)
+	require.True(t, svc.HasCompleteLedgerHash(seq, [32]byte{byte(seq)}))
+}
+
+func TestCompleteLedgers_ClearDropsHistoryWithoutState(t *testing.T) {
+	db := newTestNodeStore(t, 100)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	svc, err := New(Config{NodeStore: db, SHAMapFamily: backend.New(db)})
+	require.NoError(t, err)
+
+	svc.recordValidatedPersistence(28, svc.beginValidatedPersistence(28, [32]byte{0x28}), true)
+	svc.recordValidatedPersistence(29, svc.trackValidatedPersistence(29, [32]byte{0x29}, false), true)
+	require.Equal(t, "28-29", svc.GetServerInfo().CompleteLedgers)
+
+	svc.ClearCompleteLedger(29)
+	require.Equal(t, "28", svc.GetServerInfo().CompleteLedgers)
+}
+
 func TestCompleteLedgers_OnlineDeleteClampRejectsOlderPersists(t *testing.T) {
 	svc, err := New(DefaultConfig())
 	require.NoError(t, err)

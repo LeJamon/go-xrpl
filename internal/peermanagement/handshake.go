@@ -490,19 +490,14 @@ func VerifyPeerHandshake(headers http.Header, sharedValue []byte, localPubKey st
 		}
 	}
 
-	if netTimeStr := headers.Get(HeaderNetworkTime); netTimeStr != "" {
-		netTime, err := strconv.ParseInt(netTimeStr, 10, 64)
+	if values := headers.Values(HeaderNetworkTime); len(values) > 0 {
+		netTime, err := strconv.ParseUint(strings.TrimPrefix(values[0], "+"), 10, 32)
 		if err != nil {
-			return nil, fmt.Errorf("invalid network time: %w", err)
+			return nil, errors.New("Invalid peer clock timestamp")
 		}
-
-		peerTime := time.Unix(netTime+protocol.RippleEpochUnix, 0)
-		diff := time.Since(peerTime)
-		if diff < 0 {
-			diff = -diff
-		}
-		if diff > NetworkClockTolerance {
-			return nil, fmt.Errorf("%w: clock skew %v", ErrHandshakeFailed, diff)
+		offset := time.Duration(int64(netTime)-protocol.RippleSeconds(time.Now())) * time.Second
+		if offset.Abs() > NetworkClockTolerance {
+			return nil, fmt.Errorf("%w: clock skew %v", ErrHandshakeFailed, offset)
 		}
 	}
 
@@ -879,7 +874,8 @@ func ParseHandshakeExtras(
 	out.ServerHeader = headers.Get(HeaderServer)
 	out.CrawlPublic = strings.EqualFold(headers.Get(HeaderCrawl), "public")
 
-	if v := headers.Get(HeaderClosedLedger); v != "" {
+	if values := headers.Values(HeaderClosedLedger); len(values) > 0 {
+		v := values[0]
 		h, err := parseLedgerHashHeader(v)
 		if err != nil {
 			return out, fmt.Errorf("%w: malformed Closed-Ledger %q: %v",
@@ -888,7 +884,8 @@ func ParseHandshakeExtras(
 		out.ClosedLedger = h
 		out.HasClosedLedger = true
 	}
-	if v := headers.Get(HeaderPreviousLedger); v != "" {
+	if values := headers.Values(HeaderPreviousLedger); len(values) > 0 {
+		v := values[0]
 		h, err := parseLedgerHashHeader(v)
 		if err != nil {
 			return out, fmt.Errorf("%w: malformed Previous-Ledger %q: %v",
@@ -903,7 +900,8 @@ func ParseHandshakeExtras(
 	}
 
 	// Local-IP / Remote-IP are validated and discarded.
-	if v := headers.Get(HeaderLocalIP); v != "" {
+	if values := headers.Values(HeaderLocalIP); len(values) > 0 {
+		v := values[0]
 		localReported := net.ParseIP(v)
 		if localReported == nil {
 			return out, fmt.Errorf("%w: invalid Local-IP %q",
@@ -917,7 +915,8 @@ func ParseHandshakeExtras(
 		}
 	}
 
-	if v := headers.Get(HeaderRemoteIP); v != "" {
+	if values := headers.Values(HeaderRemoteIP); len(values) > 0 {
+		v := values[0]
 		remoteReported := net.ParseIP(v)
 		if remoteReported == nil {
 			return out, fmt.Errorf("%w: invalid Remote-IP %q",

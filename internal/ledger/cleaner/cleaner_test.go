@@ -3,6 +3,8 @@ package cleaner
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -91,6 +93,7 @@ type fakeSource struct {
 	roots       map[uint32][2][32]byte // seq -> {stateRoot, txRoot}
 	min, max    uint32
 	hasRange    bool
+	clear       func(uint32)
 	reacquire   func(context.Context, uint32) error
 	repair      func(context.Context, uint32) error
 	canonical   func(context.Context, uint32) ([32]byte, bool, error)
@@ -131,6 +134,11 @@ func (s *fakeSource) RepairLedgerIndex(ctx context.Context, info LedgerData) (bo
 		return false, nil
 	}
 	return s.repairIndex(ctx, info)
+}
+func (s *fakeSource) ClearLedger(seq uint32) {
+	if s.clear != nil {
+		s.clear(seq)
+	}
 }
 func (s *fakeSource) Reacquire(ctx context.Context, seq uint32) error {
 	if s.reacquire == nil {
@@ -774,6 +782,82 @@ func TestCleaner_RejectsCanonicalHeaderMismatchBeforeNodeWalk(t *testing.T) {
 			}
 			if final.MinLedger != 10 || final.MaxLedger != 10 {
 				t.Fatalf("mismatched ledger advanced: %+v", final)
+			}
+		})
+	}
+}
+
+func TestCleaner_ClearsDamagedLedgerBeforeReacquiring(t *testing.T) {
+	cleared, reacquired := "clear 10", "reacquire 10"
+	for _, test := range []struct {
+		name  string
+		setup func(*fakeSource, [32]byte)
+		want  []string
+	}{
+		{
+			name:  "missing node",
+			setup: func(src *fakeSource, root [32]byte) { src.family.deleteOneNonRoot(root) },
+			want:  []string{cleared, reacquired},
+		},
+		{
+			name:  "missing root",
+			setup: func(src *fakeSource, root [32]byte) { src.family.delete(root) },
+			want:  []string{cleared, reacquired},
+		},
+		{
+			name:  "ledger unavailable",
+			setup: func(src *fakeSource, _ [32]byte) { src.roots = nil },
+			want:  []string{cleared, reacquired},
+		},
+		{
+			name: "canonical hash unknown",
+			setup: func(src *fakeSource, _ [32]byte) {
+				src.roots = nil
+				src.canonical = func(context.Context, uint32) ([32]byte, bool, error) { return [32]byte{}, false, nil }
+			},
+			want: []string{reacquired},
+		},
+		{
+			name: "canonical hash differs",
+			setup: func(src *fakeSource, _ [32]byte) {
+				src.canonical = func(context.Context, uint32) ([32]byte, bool, error) { return [32]byte{0xEE}, true, nil }
+			},
+			want: []string{reacquired},
+		},
+		{
+			name: "read error",
+			setup: func(src *fakeSource, _ [32]byte) {
+				src.ledger = func(context.Context, uint32) (LedgerData, bool, error) {
+					return LedgerData{}, false, errors.New("read failed")
+				}
+			},
+			want: []string{reacquired},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			family := newFakeFamily()
+			root := putStateTree(t, family, sampleKeys)
+			calls := make(chan string, 2)
+			src := &fakeSource{family: family, roots: map[uint32][2][32]byte{10: {root, {}}}}
+			src.clear = func(seq uint32) { calls <- fmt.Sprintf("clear %d", seq) }
+			src.reacquire = func(_ context.Context, seq uint32) error {
+				calls <- fmt.Sprintf("reacquire %d", seq)
+				return nil
+			}
+			test.setup(src, root)
+			c := New(src, nil)
+			c.retryDelay = time.Hour
+			c.Start()
+			defer c.Stop()
+			c.Clean(Params{Ledger: uint32Ptr(10)})
+			waitFailure(t, c)
+			close(calls)
+			var got []string
+			for call := range calls {
+				got = append(got, call)
+			}
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("calls = %v, want %v", got, test.want)
 			}
 		})
 	}

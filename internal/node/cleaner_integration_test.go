@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	ledgercleaner "github.com/LeJamon/go-xrpl/internal/ledger/cleaner"
+	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	ledgerservice "github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -213,4 +215,68 @@ func TestLedgerCleanerProductionBoundaryRepairsDurableTransactionRoot(t *testing
 	accountTransactions, err = repositories.AccountTransaction().GetNewestAccountTxsPage(ctx, accountOptions)
 	require.NoError(t, err)
 	require.NotEmpty(t, accountTransactions.Transactions)
+}
+
+func TestLedgerCleanerRemovesDamagedLedgerFromCompleteLedgers(t *testing.T) {
+	ctx := t.Context()
+	store := memorydb.New()
+	db, err := nodestore.NewKVDatabase(store, nodestore.DatabaseConfig{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	family := backend.New(db)
+	svc, err := ledgerservice.New(ledgerservice.Config{
+		Standalone:      true,
+		GenesisConfig:   genesis.DefaultConfig(),
+		NodeStore:       db,
+		SHAMapFamily:    family,
+		LedgerCacheSize: 2,
+	})
+	require.NoError(t, err)
+	require.NoError(t, svc.Start())
+	t.Cleanup(svc.Stop)
+	const damaged = 5
+	var root [32]byte
+	for svc.GetValidatedLedgerIndex() < 8 {
+		_, err := svc.AcceptLedger(ctx)
+		require.NoError(t, err)
+		svc.FlushPersists()
+		if tip := svc.GetValidatedLedger(); tip.Sequence() == damaged {
+			root = tip.Header().AccountHash
+		}
+	}
+	require.Equal(t, "2-8", svc.GetServerInfo().CompleteLedgers)
+	encodedRoot, err := store.Get(root[:])
+	require.NoError(t, err)
+	batch, err := store.NewBatch()
+	require.NoError(t, err)
+	require.NoError(t, batch.Delete(root[:]))
+	require.NoError(t, batch.Write())
+	require.NoError(t, batch.Close())
+
+	completeAtRequest := make(chan string, 1)
+	source := &ledgerCleanerSource{svc: svc, family: family}
+	source.SetReacquire(func(_ context.Context, _ [32]byte, seq uint32) error {
+		if seq != damaged {
+			return errors.New("unexpected ledger requested")
+		}
+		completeAtRequest <- svc.GetServerInfo().CompleteLedgers
+		return store.Put(root[:], encodedRoot)
+	})
+	cleaner := ledgercleaner.New(source, nil)
+	cleaner.Start()
+	t.Cleanup(cleaner.Stop)
+	full, first, last := true, uint32(2), uint32(8)
+	cleaner.Clean(ledgercleaner.Params{MinLedger: &first, MaxLedger: &last, Full: &full})
+
+	select {
+	case complete := <-completeAtRequest:
+		require.Equal(t, "2-4,6-8", complete)
+	case <-time.After(progressTimeout):
+		t.Fatal("cleaner did not request the damaged ledger")
+	}
+	require.Eventually(t, func() bool { return cleaner.Status().State == "idle" }, progressTimeout, 5*time.Millisecond)
+	require.Equal(t, uint64(7), cleaner.Status().LedgersChecked)
+	missing, ok := svc.NewestMissingLedger(svc.GetValidatedLedgerIndex())
+	require.True(t, ok)
+	require.Equal(t, uint32(damaged), missing)
 }

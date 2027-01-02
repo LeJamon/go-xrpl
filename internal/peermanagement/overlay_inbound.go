@@ -228,13 +228,7 @@ func (o *Overlay) handleInbound(ctx context.Context, conn net.Conn) {
 	remoteAddr := conn.RemoteAddr().String()
 	endpoint, _ := ParseEndpoint(remoteAddr)
 
-	inboundUsage, admitted := o.acquireInboundUsage(endpoint.String())
-	if !admitted {
-		slog.Info("Inbound rejected: endpoint over resource drop threshold",
-			"t", "Overlay", "remote", remoteAddr)
-		conn.Close()
-		return
-	}
+	var inboundUsage *resource.Consumer
 	defer func() {
 		if inboundUsage != nil {
 			inboundUsage.Release()
@@ -243,19 +237,29 @@ func (o *Overlay) handleInbound(ctx context.Context, conn net.Conn) {
 
 	peerID := PeerID(o.nextID.Add(1))
 	peer := newPeer(peerID, endpoint, true, o.identity, o.peerIntake())
-	if !o.reserveInboundIP(endpoint.Host) {
-		slog.Info("Inbound rejected: IP connection limit reached",
-			"t", "Overlay", "remote", remoteAddr)
-		conn.Close()
-		return
-	}
-	added := false
+	admitted, added := false, false
 	defer func() {
-		if !added {
+		if admitted && !added {
 			o.releasePeerKey(peer)
 			o.releaseInboundIP(endpoint.Host)
 		}
 	}()
+	admit := func() bool {
+		usage, ok := o.acquireInboundUsage(endpoint.String())
+		if !ok {
+			slog.Info("Inbound rejected: endpoint over resource drop threshold",
+				"t", "Overlay", "remote", remoteAddr)
+			return false
+		}
+		inboundUsage = usage
+		if !o.reserveInboundIP(endpoint.Host) {
+			slog.Info("Inbound rejected: IP connection limit reached",
+				"t", "Overlay", "remote", remoteAddr)
+			return false
+		}
+		admitted = true
+		return true
+	}
 	if err := peer.AcceptConnection(conn); err != nil {
 		slog.Warn("Inbound rejected: peer not in disconnected state",
 			"t", "Overlay", "remote", remoteAddr, "err", err)
@@ -270,7 +274,7 @@ func (o *Overlay) handleInbound(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	if err := o.performInboundHandshake(ctx, peer, tlsConn); err != nil {
+	if err := o.performInboundHandshake(ctx, peer, tlsConn, admit); err != nil {
 		conn.Close()
 		// Admission rejections (non-peer Connect-As, slot-full, duplicate)
 		// already emitted their response in lieu of the 101 upgrade and are
@@ -312,7 +316,8 @@ func (o *Overlay) handleInbound(ctx context.Context, conn net.Conn) {
 	}()
 }
 
-func (o *Overlay) performInboundHandshake(ctx context.Context, peer *Peer, tlsConn peertls.PeerConn) error {
+// performInboundHandshake calls admit once the request is a peer upgrade.
+func (o *Overlay) performInboundHandshake(ctx context.Context, peer *Peer, tlsConn peertls.PeerConn, admit func() bool) error {
 	reservedKey := false
 	defer func() {
 		if reservedKey {
@@ -368,6 +373,9 @@ func (o *Overlay) performInboundHandshake(ctx context.Context, peer *Peer, tlsCo
 	if err := validateHandshakeRequest(req); err != nil {
 		writeInboundHandshakeError(tlsConn, hsCfg, tcpRemoteIP(tlsConn), err)
 		return NewHandshakeError(peer.Endpoint(), "validate_envelope", err)
+	}
+	if !admit() {
+		return errInboundRejected
 	}
 
 	// A dialer that does not advertise the "peer" role (a crawler or a

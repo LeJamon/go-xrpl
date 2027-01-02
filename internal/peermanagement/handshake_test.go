@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -552,6 +554,48 @@ func TestVerifyPeerHandshake_NetworkID(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, pubKey)
 			assert.Equal(t, remoteID.EncodedPublicKey(), pubKey.Encode())
+		})
+	}
+}
+
+func TestVerifyPeerHandshakeNetworkTime(t *testing.T) {
+	const (
+		invalid = "Invalid peer clock timestamp"
+		skewed  = "clock skew"
+	)
+	for _, tc := range []struct{ name, value, wantErr string }{
+		{name: "now", value: "3600"},
+		{name: "plus sign", value: "+3600"},
+		{name: "slow within tolerance", value: "3580"},
+		{name: "slow", value: "3579", wantErr: skewed},
+		{name: "fast within tolerance", value: "3620"},
+		{name: "fast", value: "3621", wantErr: skewed},
+		{name: "largest value", value: "4294967295", wantErr: skewed},
+		{name: "empty", value: "", wantErr: invalid},
+		{name: "negative", value: "-1", wantErr: invalid},
+		{name: "above 32 bits", value: "4294967296", wantErr: invalid},
+		{name: "four centuries ahead", value: "13000000000", wantErr: invalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(time.Hour + 500*time.Millisecond)
+				localID, err := NewIdentity()
+				require.NoError(t, err)
+				remoteID, err := NewIdentity()
+				require.NoError(t, err)
+				sharedValue := bytes.Repeat([]byte{1}, 32)
+				cfg := defaultHandshakeConfig()
+				headers := BuildHandshakeResponse(emptyHandshakeRequest(), remoteID, sharedValue, cfg, "").Header
+				require.Equal(t, "3600", headers.Get(HeaderNetworkTime))
+				headers.Set(HeaderNetworkTime, tc.value)
+
+				_, err = VerifyPeerHandshake(headers, sharedValue, localID.EncodedPublicKey(), cfg)
+				if tc.wantErr == "" {
+					require.NoError(t, err)
+					return
+				}
+				require.ErrorContains(t, err, tc.wantErr)
+			})
 		})
 	}
 }
@@ -1900,6 +1944,18 @@ func TestHandshake_MalformedLedgerHashRejected(t *testing.T) {
 		assert.ErrorIs(t, err, ErrInvalidHandshake)
 		assert.Contains(t, err.Error(), "Previous-Ledger without Closed-Ledger")
 	})
+}
+
+func TestParseHandshakeExtrasRejectsEmptyHeaders(t *testing.T) {
+	for _, name := range []string{HeaderClosedLedger, HeaderPreviousLedger, HeaderLocalIP, HeaderRemoteIP} {
+		t.Run(name, func(t *testing.T) {
+			headers := http.Header{}
+			headers.Set(name, "")
+			_, err := ParseHandshakeExtras(headers, nil, nil)
+			require.ErrorIs(t, err, ErrInvalidHandshake)
+			require.ErrorContains(t, err, name)
+		})
+	}
 }
 
 // generateInstanceCookie must produce values in [1, MAX_UINT64] to

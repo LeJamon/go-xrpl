@@ -14,6 +14,7 @@ import (
 type ledgerCleanerService interface {
 	AvailableLedgerRange() (uint32, uint32, bool)
 	CleanerLedger(context.Context, uint32) (*ledger.Ledger, error)
+	ClearCompleteLedger(uint32)
 	CleanerReacquireTarget(context.Context, uint32) ([32]byte, uint32, bool, error)
 	CanonicalLedgerHash(context.Context, uint32) ([32]byte, bool, error)
 	RepairCleanerLedgerIndex(context.Context, uint32, [32]byte, [32]byte) (bool, error)
@@ -77,6 +78,8 @@ func (s *ledgerCleanerSource) SetReacquire(fn func(context.Context, [32]byte, ui
 	s.reacquire = fn
 	s.mu.Unlock()
 }
+
+func (s *ledgerCleanerSource) ClearLedger(seq uint32) { s.svc.ClearCompleteLedger(seq) }
 
 func (s *ledgerCleanerSource) Reacquire(ctx context.Context, seq uint32) error {
 	s.mu.RLock()

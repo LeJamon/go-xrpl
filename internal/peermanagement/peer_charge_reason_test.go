@@ -40,6 +40,7 @@ func TestChargeForReasonProtocolTiers(t *testing.T) {
 		"replay-delta-malformed":          resource.FeeMalformedData(),
 		"replay-delta-verify":             resource.FeeInvalidData(),
 		"validation-invalid-signature":    resource.FeeInvalidSignature(),
+		"vl-coll-oversized-manifest":      resource.FeeMalformedData(),
 		"vl-coll-too-many-blobs":          resource.FeeInvalidData(),
 		"transactions-batch-too-large":    resource.FeeInvalidData(),
 		"endpoints-too-large":             resource.FeeInvalidData(),

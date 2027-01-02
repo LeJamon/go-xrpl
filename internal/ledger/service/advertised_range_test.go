@@ -1,19 +1,15 @@
 package service
 
 import (
-	"encoding/binary"
 	"testing"
 	"time"
+
+	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
+	"github.com/LeJamon/go-xrpl/shamap/backend"
+	"github.com/stretchr/testify/require"
 )
 
-func rangeTestHash(seq uint32) [32]byte {
-	var hash [32]byte
-	hash[0] = 0xA5
-	binary.BigEndian.PutUint32(hash[28:], seq)
-	return hash
-}
-
-func newRangeTestService(t *testing.T, lo, hi, validated, closed, fetchDepth uint32) *Service {
+func newRangeTestService(t *testing.T, lo, hi, published, closed, fetchDepth uint32) *Service {
 	t.Helper()
 	cfg := DefaultConfig()
 	cfg.FetchDepth = fetchDepth
@@ -21,25 +17,10 @@ func newRangeTestService(t *testing.T, lo, hi, validated, closed, fetchDepth uin
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-
-	var parent [32]byte
-	for seq := lo; seq <= hi; seq++ {
-		hash := rangeTestHash(seq)
-		svc.putHistoryLocked(makeStubLedger(t, seq, hash, parent))
-		parent = hash
-	}
-	if validated != 0 {
-		svc.validatedLedger = svc.ledgerHistory[validated]
-		if svc.validatedLedger == nil {
-			t.Fatalf("validated seq %d not in history [%d,%d]", validated, lo, hi)
-		}
-	}
-	if closed != 0 {
-		svc.closedLedger = svc.ledgerHistory[closed]
-		if svc.closedLedger == nil {
-			t.Fatalf("closed seq %d not in history [%d,%d]", closed, lo, hi)
-		}
-	}
+	svc.completedLedgers.addRange(lo, hi)
+	svc.publishedLedgerSeq = published
+	svc.havePublished = published != 0
+	svc.closedLedger = makeStubLedger(t, closed, [32]byte{0xA5}, [32]byte{})
 	return svc
 }
 
@@ -52,43 +33,62 @@ func requireAdvertisableRange(t *testing.T, svc *Service, wantFirst, wantLast ui
 	}
 }
 
-func TestAdvertisableLedgerRange_NoValidated(t *testing.T) {
+func TestAdvertisableLedgerRange_NoPublished(t *testing.T) {
 	svc := newRangeTestService(t, 10, 100, 0, 100, 0)
 	requireAdvertisableRange(t, svc, 0, 0, false)
 }
 
-func TestAdvertisableLedgerRange_EndsAtValidatedTip(t *testing.T) {
+func TestAdvertisableLedgerRange_EndsAtPublishedTip(t *testing.T) {
 	svc := newRangeTestService(t, 10, 100, 80, 100, 0)
 	requireAdvertisableRange(t, svc, 10, 80, true)
 }
 
 func TestAdvertisableLedgerRange_UsesContiguousSuffix(t *testing.T) {
-	t.Run("gap", func(t *testing.T) {
-		svc := newRangeTestService(t, 10, 100, 100, 100, 0)
-		svc.deleteHistoryLocked(60)
-		requireAdvertisableRange(t, svc, 61, 100, true)
-	})
-
-	t.Run("parent mismatch", func(t *testing.T) {
-		svc := newRangeTestService(t, 10, 100, 100, 100, 0)
-		hash := svc.ledgerHistory[80].Hash()
-		svc.putHistoryLocked(makeStubLedger(t, 80, hash, [32]byte{0xFF}))
-		requireAdvertisableRange(t, svc, 80, 100, true)
-	})
+	svc := newRangeTestService(t, 10, 100, 100, 100, 0)
+	svc.completedLedgers.remove(60)
+	requireAdvertisableRange(t, svc, 61, 100, true)
 }
 
-func TestAdvertisableLedgerRange_RequiresValidatedTipInHistory(t *testing.T) {
-	t.Run("missing", func(t *testing.T) {
-		svc := newRangeTestService(t, 10, 100, 100, 100, 0)
-		delete(svc.ledgerHistory, 100)
-		requireAdvertisableRange(t, svc, 0, 0, false)
-	})
-
-	t.Run("different hash", func(t *testing.T) {
-		svc := newRangeTestService(t, 10, 100, 100, 100, 0)
-		svc.putHistoryLocked(makeStubLedger(t, 100, [32]byte{0xFF}, rangeTestHash(99)))
-		requireAdvertisableRange(t, svc, 0, 0, false)
-	})
+func TestAdvertisableLedgerRange_CoversLedgersEvictedFromMemory(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		fetchDepth uint32
+		wantFirst  uint32
+	}{
+		{name: "full depth", wantFirst: 2},
+		{name: "fetch depth", fetchDepth: 7, wantFirst: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newTestNodeStore(t, 1000)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			svc, err := New(Config{
+				Standalone:      true,
+				GenesisConfig:   genesis.DefaultConfig(),
+				NodeStore:       db,
+				SHAMapFamily:    backend.New(db),
+				RelationalDB:    newTestRepositories(t, t.Context()),
+				LedgerCacheSize: 4,
+				FetchDepth:      tc.fetchDepth,
+			})
+			require.NoError(t, err)
+			require.NoError(t, svc.Start())
+			t.Cleanup(svc.Stop)
+			for svc.GetValidatedLedgerIndex() < 12 {
+				_, err := svc.AcceptLedger(t.Context())
+				require.NoError(t, err)
+				svc.FlushPersists()
+			}
+			require.Eventually(t, func() bool {
+				_, published, ok := svc.AvailableLedgerRange()
+				return ok && published == 12
+			}, progressTimeout, time.Millisecond)
+			require.Nil(t, svc.historyComponent.ledgerBySequence(tc.wantFirst))
+			served, err := svc.GetLedgerBySequence(tc.wantFirst)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantFirst, served.Sequence())
+			requireAdvertisableRange(t, svc, tc.wantFirst, 12, true)
+		})
+	}
 }
 
 func TestAdvertisableLedgerRange_ClampsToConfiguredAndOnlineFloors(t *testing.T) {

@@ -4,9 +4,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
+	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
@@ -47,6 +49,14 @@ func (r *Router) handleValidatorListCollection(msg *peermanagement.InboundMessag
 
 	if len(coll.Blobs) == 0 {
 		selectPeerChargeOrRecord(r, msg, msg.PeerID, resource.FeeHeavyBurdenPeer(), "vl-coll-no-blobs")
+		return
+	}
+
+	if len(coll.Manifest) > manifest.MaxManifestBase64 ||
+		slices.ContainsFunc(coll.Blobs, func(b message.ValidatorBlobInfo) bool {
+			return len(b.Manifest) > manifest.MaxManifestBase64
+		}) {
+		selectPeerChargeOrRecord(r, msg, msg.PeerID, resource.FeeMalformedData(), "vl-coll-oversized-manifest")
 		return
 	}
 
