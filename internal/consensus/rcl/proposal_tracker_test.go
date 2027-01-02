@@ -462,7 +462,6 @@ func TestProposalTracker_ReplayReshareOnlyStored(t *testing.T) {
 func TestProposalTracker_PruneStale(t *testing.T) {
 	pt := newProposalTracker()
 	now := time.Unix(2000, 0)
-	cutoff := now.Add(-10 * time.Second)
 
 	stale := consensus.NodeID{1}
 	fresh := consensus.NodeID{2}
@@ -471,7 +470,7 @@ func TestProposalTracker_PruneStale(t *testing.T) {
 	pt.store(&consensus.Proposal{NodeID: fresh, Timestamp: now})
 	pt.store(&consensus.Proposal{NodeID: zero}) // zero timestamp — never pruned
 
-	removed := pt.pruneStale(cutoff)
+	removed := pt.pruneStale(now, 10*time.Second)
 	if len(removed) != 1 || removed[0] != stale {
 		t.Fatalf("removed = %v, want [%v]", removed, stale)
 	}

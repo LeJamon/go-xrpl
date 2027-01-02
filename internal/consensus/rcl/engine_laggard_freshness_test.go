@@ -361,7 +361,7 @@ func TestAgreementExpiresSuccessorBeforeBuild(t *testing.T) {
 	e.mu.Lock()
 	e.currentRoundTime = e.now().Sub(e.roundStartTime).Truncate(time.Millisecond)
 	e.closeTime.haveConsensus = true
-	e.checkConvergence(nil)
+	e.checkConvergence(a.Now(), nil)
 	e.mu.Unlock()
 	require.True(t, expiredAtBuild)
 	require.Equal(t, uint32(101), a.lastLCL.Seq())
