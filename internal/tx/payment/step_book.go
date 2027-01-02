@@ -84,30 +84,6 @@ type BookStep struct {
 	// inactive indicates the step is dry (too many offers consumed)
 	inactive bool
 
-	// lastTipFullyConsumed records whether the last offer crossed in the current
-	// pass was fully consumed, i.e. whether rippled's eachOffer callback returned
-	// true for it (so the do-while runs offers.step() again, grooming trailing
-	// found-unfunded offers). The full-take branch always returns true; the
-	// partial-take branch (demand met mid-offer) returns offer.fully_consumed(),
-	// which is false for a still-funded tip — in that case rippled breaks without
-	// another offers.step(), so no trailing groom happens.
-	// Reference: rippled BookStep.cpp eachOffer lines 1041-1081.
-	lastTipFullyConsumed bool
-
-	// lastConsumedTipKey records the key of the last CLOB offer the callback fully
-	// consumed in the current pass; lastConsumedTipValid reports whether the field
-	// is set. rippled's forEachOffer do-while calls offers.step() after a
-	// fully-consumed tip, and BookTip::step deletes that previous tip from the view
-	// before advancing (BookTip.cpp:37-41). goXRPL consumes the tip in place —
-	// consumeOffer erases it only when its remainder reaches zero — so a funded-cap
-	// full take that drains the owner leaves a became-unfunded offer with a
-	// non-zero remainder in the book directory. The trailing-offer drain removes it,
-	// replicating that delete-on-advance, so the next flow iteration's strand-
-	// quality re-sort and book walk both advance past it instead of re-reading its
-	// stale (better) quality.
-	lastConsumedTipKey   [32]byte
-	lastConsumedTipValid bool
-
 	// offersUsed tracks offers consumed in last execution
 	offersUsed uint32
 
@@ -621,7 +597,7 @@ func (s *BookStep) forEachOffer(
 		}
 		offerAttempted = true
 		callbackEntered = true
-		res := callback(offerExec{
+		return callback(offerExec{
 			ofrIn:        ofrIn,
 			ofrOut:       ofrOut,
 			stpIn:        stpIn,
@@ -635,18 +611,6 @@ func (s *BookStep) forEachOffer(
 			ammOffer:     ammOffer,
 			clobOffer:    clobOffer,
 		})
-		// Track the CLOB offer the callback just fully consumed so the trailing
-		// drain can replicate BookTip::step's delete-on-advance for a became-
-		// unfunded full take whose remainder consumeOffer left in the book.
-		if !isAMM {
-			if s.lastTipFullyConsumed {
-				s.lastConsumedTipKey = clobKey
-				s.lastConsumedTipValid = true
-			} else {
-				s.lastConsumedTipValid = false
-			}
-		}
-		return res
 	}
 
 	// tryAMM attempts to process an AMM offer with an optional CLOB quality
@@ -736,45 +700,18 @@ func (s *BookStep) forEachOffer(
 		ofrIn := s.offerTakerPays(offer)
 		ofrOut := s.offerTakerGets(offer)
 		offerQ := s.offerQuality(offer)
-		removalsBeforeOffer := s.removalsSeen
 		if !execOffer(ofrIn, ofrOut, offerQ, ofrTrIn, ofrTrOut, false,
 			nil, offer, offerKey) {
 			break
 		}
 		consumed = true
 
-		// BookTip::step erases a skipped tip from the working view before
-		// advancing, even when it was self-crossed/unauthorized rather than
-		// consumed. Keep the permanent-removal set for discarded strands, but
-		// do not defer this working-view deletion to Flow's sorted cleanup:
-		// offer-key order can differ from book order, changing adjacent deleted
-		// owner pages' link metadata (testnet ledger 21481628). This write stays
-		// in sb, so a reverse/forward reset discards it with the attempted pass.
-		if s.removalsSeen != removalsBeforeOffer {
-			if err := DeleteOfferAtomically(sb, offerKey); err != nil {
-				throwOfferCleanupFailure(err)
-			}
-		}
-
-		// Per-advance became-unfunded deletion. rippled's forEachOffer do-while
-		// runs offers.step() after execOffer returns true. BookTip::step
-		// first deletes the just-consumed tip from the view (offerDelete of
-		// m_entry) before advancing to the next offer (BookTip.cpp:35-42). goXRPL's
-		// consumeOffer only erases a tip whose remainder reached zero, so a
-		// funded-cap full take — where the owner's funds, not the demand, bounded
-		// the consume — is left in the book with a non-zero remainder backed by
-		// zero owner funds (a became-unfunded tip). Delete it here, as the walk
-		// advances past it, so a later tip or the AMM satisfying the demand does
-		// not leave it stale in the book (its better quality would otherwise be
-		// re-read on the next pass/iteration).
-		// removeConsumedTipIfUnfunded only deletes when the owner is now drained
-		// (funded amount zero) and writes straight into sb, so a limiting-step
-		// reset rolls it back with the rest of an over-extended pass (issue #1029)
-		// and the re-executed final pass re-derives it.
-		if s.lastConsumedTipValid {
-			if err := s.removeConsumedTipIfUnfunded(sb); err != nil {
-				throwConsumeFailure(err)
-			}
+		// Advancing removes the tip in book order, even when the owner still
+		// has funds. An MPT issuer's net debit can leave capacity after the
+		// entire fee-limited output was taken. Keep the deletion in this
+		// sandbox so resetting a strand also restores the offer.
+		if err := DeleteOfferAtomically(sb, offerKey); err != nil {
+			throwOfferCleanupFailure(err)
 		}
 	}
 
@@ -793,44 +730,6 @@ func (s *BookStep) forEachOffer(
 		}
 		tryAMM(quality)
 	}
-}
-
-// removeConsumedTipIfUnfunded deletes the just-fully-consumed CLOB tip from the
-// working sandbox when its funding cap drained the owner and consumeOffer left a
-// non-zero remainder in the book. This replicates rippled's BookTip::step, which
-// offerDeletes the previous tip from the view when the forEachOffer do-while
-// steps past a fully-consumed offer (BookTip.cpp:37-41). consumeOffer already
-// erases a tip whose remainder reached zero, so this only fires for a funded-cap
-// full take: in that case stpAmt.out is sourced from the owner's funds, so the
-// owner is drained and the remaining offer is became-unfunded. The delete goes
-// straight into the working sandbox (the same erase path consumeOffer uses for a
-// zero-remainder tip, and the same view offerDelete BookTip::step uses), so it
-// rides the sandbox's reset/apply lifecycle: a limiting-step reset rolls it back
-// with the rest of an over-extended pass, and the re-executed final pass re-runs
-// it. Reference: rippled BookTip.cpp:37-41 (offerDelete of m_entry on view_).
-func (s *BookStep) removeConsumedTipIfUnfunded(sb *PaymentSandbox) error {
-	key := s.lastConsumedTipKey
-	offerData, err := sb.Read(keylet.Keylet{Key: key})
-	if err != nil || offerData == nil {
-		return nil
-	}
-	offer, err := state.ParseLedgerOffer(offerData)
-	if err != nil {
-		return nil
-	}
-	funds, err := s.getOfferFundedAmount(sb, offer)
-	if err != nil {
-		return err
-	}
-	if !funds.IsZero() {
-		return nil
-	}
-	owner, err := state.DecodeAccountID(offer.Account)
-	if err != nil {
-		return nil
-	}
-	_ = s.deleteOffer(sb, offer, owner)
-	return nil
 }
 
 // prevStepDebtDir returns the previous step's debt direction for the given
@@ -867,8 +766,6 @@ func (s *BookStep) Rev(
 ) (EitherAmount, EitherAmount) {
 	s.cache = nil
 	s.offersUsed = 0
-	s.lastTipFullyConsumed = false
-	s.lastConsumedTipValid = false
 	s.maxOffersToConsume = maxOffersToConsume()
 
 	trIn := s.transferRateIn(sb, s.prevStepDebtDir(sb, StrandDirectionReverse))
@@ -906,7 +803,7 @@ func (s *BookStep) Rev(
 			// An input-limited offer still has a funded remainder and cannot be
 			// crossed again in this step. Otherwise the full take advances once so
 			// the next offer can be groomed, matching rippled's do-while.
-			s.lastTipFullyConsumed = !e.inLimited
+			return !e.inLimited
 		} else {
 			// Partial take: limitStepOut
 			stpAdjOut := remainingOut
@@ -930,18 +827,8 @@ func (s *BookStep) Rev(
 			totalIn = totalInAdj
 			totalOut = totalOutAdj
 			remainingOut = s.zeroOut()
-			// Demand met mid-offer: rippled returns offer.fully_consumed() here. A
-			// still-funded partially-filled tip is NOT fully consumed, so the
-			// do-while breaks without another offers.step() and trailing offers are
-			// never groomed.
-			s.lastTipFullyConsumed = s.tipFullyConsumed(e)
+			return s.tipFullyConsumed(e)
 		}
-
-		// rippled eachOffer return: a full take always returns true ("even if the
-		// payment is satisfied, we need to consume the offer"), so the do-while
-		// steps once more and grooms the trailing run; a partial fill returns
-		// offer.fully_consumed(). lastTipFullyConsumed carries exactly that value.
-		return s.lastTipFullyConsumed
 	}
 
 	s.forEachOffer(sb, afView, ofrsToRm, trIn, trOut, revCallback)
@@ -977,8 +864,6 @@ func (s *BookStep) Fwd(
 	prevCache := s.cache
 	s.cache = nil
 	s.offersUsed = 0
-	s.lastTipFullyConsumed = false
-	s.lastConsumedTipValid = false
 	s.maxOffersToConsume = maxOffersToConsume()
 
 	trIn := s.transferRateIn(sb, s.prevStepDebtDir(sb, StrandDirectionForward))
@@ -1005,14 +890,12 @@ func (s *BookStep) Fwd(
 		savedOutsBefore := savedOuts.clone()
 		totalInBefore, totalOutBefore := totalIn, totalOut
 		remainingInBefore := remainingIn
-		lastTipFullyConsumedBefore := s.lastTipFullyConsumed
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				savedIns = savedInsBefore
 				savedOuts = savedOutsBefore
 				totalIn, totalOut = totalInBefore, totalOutBefore
 				remainingIn = remainingInBefore
-				s.lastTipFullyConsumed = lastTipFullyConsumedBefore
 				panic(recovered)
 			}
 		}()
@@ -1068,8 +951,7 @@ func (s *BookStep) Fwd(
 					)
 					s.tryConsumeOffer(sb, e, adjStpIn, adjOfrIn, adjStpOut, ownerGivesAdj)
 					remainingIn = s.zeroIn()
-					s.lastTipFullyConsumed = processMore || s.tipFullyConsumed(e)
-					return s.lastTipFullyConsumed
+					return processMore || s.tipFullyConsumed(e)
 				}
 				// Reconciliation declined: rippled re-inserts the erased output
 				// (BookStep.cpp:1220) so the running totals stay consistent.
@@ -1164,17 +1046,9 @@ func (s *BookStep) Fwd(
 
 			remainingIn = s.zeroIn()
 			s.tryConsumeOffer(sb, e, stpAdjIn, ofrAdjIn, stpAdjOut, ownerGivesAdj)
-			// Demand met mid-offer: rippled has processMore = false and returns
-			// offer.fully_consumed(), so a still-funded tip breaks the do-while
-			// without another offers.step() (no trailing groom).
-			s.lastTipFullyConsumed = s.tipFullyConsumed(e)
 		}
 
-		// rippled fwd eachOffer return: processMore || offer.fully_consumed(). A
-		// full take continues unless the input was capped; a partial fill returns
-		// offer.fully_consumed().
-		s.lastTipFullyConsumed = processMore || s.tipFullyConsumed(e)
-		return s.lastTipFullyConsumed
+		return processMore || s.tipFullyConsumed(e)
 	}
 
 	s.forEachOffer(sb, afView, ofrsToRm, trIn, trOut, fwdCallback)
