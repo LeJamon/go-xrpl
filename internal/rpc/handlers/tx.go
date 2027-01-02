@@ -388,14 +388,6 @@ func (m *TxMethod) ctidResponse(
 	networkID := uint16(ctx.Services.Ledger().GetServerInfo().NetworkID)
 	response := m.buildResponse(ctx, storedTx, txInfo, hashStr, closeTimeSec, binary)
 
-	if binary {
-		// buildResponseV1's "inLedger" and "date" fields have no CTID
-		// equivalent.
-		delete(response, "inLedger")
-		delete(response, "date")
-		return response
-	}
-
 	if ctx.ApiVersion > 1 {
 		if txJSON, ok := response["tx_json"].(map[string]any); ok {
 			// buildResponseV2 omits the ctid for ledger 0; the CTID lookup
