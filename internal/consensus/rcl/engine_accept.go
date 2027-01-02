@@ -584,14 +584,7 @@ func (e *Engine) needsProposalLocked(now time.Time) bool {
 		if e.ourTxSet != nil && e.ourTxSet.ID() != e.state.OurPosition.TxSet {
 			return true
 		}
-		last := e.state.OurPosition.Timestamp
-		interval := e.timing.ProposeInterval
-		// Simulations can configure intervals finer than the network clock.
-		if interval%time.Second != 0 {
-			return now.Sub(last) >= interval
-		}
-		cutoff := protocol.ToRippleTime(now) - uint32(interval/time.Second)
-		return protocol.ToRippleTime(last) <= cutoff
+		return proposalIsStale(e.state.OurPosition.Timestamp, now, e.timing.ProposeInterval)
 	}
 	return false
 }

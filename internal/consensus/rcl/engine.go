@@ -28,6 +28,7 @@ type roundState struct {
 	StartTime      time.Time
 	PhaseStart     time.Time
 	HaveCorrectLCL bool
+	Proposers      int
 }
 
 // Engine implements the RCL consensus algorithm.
@@ -61,8 +62,7 @@ type Engine struct {
 	// (server_info → IsProposing) and to break an ABBA deadlock between
 	// OnValidation and GetServerInfo. Written in setMode under e.mu.
 	modeAtomic atomic.Int32
-	// lastCloseAtomic mirrors (prevProposers, prevRoundTime) for lock-free
-	// GetLastCloseInfo reads (same RPC-hot-path rationale as modeAtomic).
+	// lastCloseAtomic publishes statistics for the last accepted round for lock-free reads.
 	// Written from acceptLedger under e.mu via storeLastCloseLocked.
 	lastCloseAtomic atomic.Pointer[lastCloseInfo]
 	// bowedOut is the per-round voluntary bow-out: the configured validator
@@ -986,13 +986,14 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	proposing, recovering, prepared bool,
 	preparation consensus.PreferredLedgerPreparation,
 ) error {
+	networkNow := e.adaptor.Now()
 	if recovering && e.prevLedger != nil {
 		if !prepared {
 			if err := e.adaptor.OnLedgerSwitched(e.prevLedger); err != nil {
 				return fmt.Errorf("switch ledger: %w", err)
 			}
 		}
-		e.leaveConsensusLocked()
+		e.leaveConsensusAtLocked(networkNow)
 		if prepared {
 			e.enqueuePreferredLedgerSwitchedLocked(e.prevLedger, preparation)
 		}
@@ -1096,7 +1097,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		Round:          round,
 		CloseTimes:     consensus.CloseTimes{Peers: make(map[time.Time]int)},
 		StartTime:      e.now(),
-		PhaseStart:     e.adaptor.Now(),
+		PhaseStart:     networkNow,
 		HaveCorrectLCL: true,
 	}
 
@@ -1123,7 +1124,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	e.eventBus.Publish(&consensus.RoundStartedEvent{
 		Round:     round,
 		Mode:      e.mode,
-		Timestamp: e.adaptor.Now(),
+		Timestamp: networkNow,
 	})
 
 	// Replay buffered proposals for this round's prevLedger.
@@ -1158,8 +1159,8 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		// Peer pressure: if a majority of prior proposers already closed,
 		// consider closing now — still gated by shouldCloseLedger timing.
 		if replayed > e.prevProposers/2 {
-			if e.shouldCloseLedger() {
-				e.closeLedger()
+			if e.shouldCloseLedger(networkNow) {
+				e.closeLedgerAt(networkNow)
 				// No checkConvergence here: accepting on only replayed close
 				// times causes hash mismatches; the establish timer
 				// evaluates after fresh proposals arrive.
@@ -1421,13 +1422,9 @@ type lastCloseInfo struct {
 // proposers so a cold start doesn't report 0 while peers propose.
 func (e *Engine) GetLastCloseInfo() (proposers int, convergeTime time.Duration) {
 	if info := e.lastCloseAtomic.Load(); info != nil {
-		proposers = info.Proposers
-		convergeTime = info.RoundTime
+		return info.Proposers, info.RoundTime
 	}
-	if proposers > 0 {
-		return proposers, convergeTime
-	}
-	return e.recentTrustedProposerCount(), convergeTime
+	return e.recentTrustedProposerCount(), 0
 }
 
 // recentTrustedProposerCount counts trusted nodes with a buffered
@@ -1444,7 +1441,7 @@ func (e *Engine) recentTrustedProposerCount() int {
 // mirror. Caller must hold e.mu.
 func (e *Engine) storeLastCloseLocked() {
 	e.lastCloseAtomic.Store(&lastCloseInfo{
-		Proposers: e.prevProposers,
+		Proposers: e.state.Proposers,
 		RoundTime: e.prevRoundTime,
 	})
 }
@@ -1519,12 +1516,12 @@ func (e *Engine) setPhase(newPhase consensus.Phase) {
 // shouldCloseLedger decides whether to close now, in gate order: no prev
 // ledger → never; out-of-bounds close times → recover; peer pressure →
 // stay in step; else the elapsed-time timers.
-func (e *Engine) shouldCloseLedger() bool {
+func (e *Engine) shouldCloseLedger(networkNow time.Time) bool {
 	if e.prevLedger == nil {
 		return false
 	}
 	openTime := e.now().Sub(e.state.StartTime)
-	now := protocol.RippleSeconds(e.adaptor.Now())
+	now := protocol.RippleSeconds(networkNow)
 	previous := protocol.RippleSeconds(e.lastCloseBaseline())
 	timeSincePrevClose := time.Duration(now-previous) * time.Second
 
@@ -1703,17 +1700,16 @@ func (e *Engine) closeOnTimers(openTime, timeSincePrevClose time.Duration) bool 
 
 // phaseOpen closes the ledger if shouldCloseLedger. Caller must hold e.mu.
 func (e *Engine) phaseOpen(networkNow time.Time) {
-	if e.shouldCloseLedger() {
+	if e.shouldCloseLedger(networkNow) {
 		e.eventBus.Publish(&consensus.TimerFiredEvent{
 			Timer:     consensus.TimerLedgerClose,
 			Round:     e.state.Round,
-			Timestamp: e.adaptor.Now(),
+			Timestamp: networkNow,
 		})
 		e.closeLedgerAt(networkNow)
 	}
 }
 
-// Replayed proposals can close the ledger outside a heartbeat.
 func (e *Engine) closeLedger() {
 	e.closeLedgerAt(e.adaptor.Now())
 }

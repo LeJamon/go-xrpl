@@ -35,7 +35,9 @@ func (e *Engine) phaseEstablish(networkNow time.Time, stages *[]slowHeartbeatSta
 	// not have its tally diluted forever by a silent peer's stale vote.
 	e.recordHeartbeatStageLocked(stages, "proposal-pruning", func() {
 		e.pruneUntrustedProposalsLocked()
-		e.pruneStaleProposalsLocked()
+		// The last-close report counts participants before stale votes are withdrawn.
+		e.state.Proposers = e.proposalTracker.count()
+		e.pruneStaleProposalsLocked(networkNow)
 	})
 
 	e.recordHeartbeatStageLocked(stages, "dispute-position-update", func() {
@@ -89,9 +91,8 @@ func (e *Engine) unvoteDeadProposalsLocked() {
 
 // pruneStaleProposalsLocked drops peer proposals older than the freshness
 // window and revokes their dispute votes. Caller must hold e.mu.
-func (e *Engine) pruneStaleProposalsLocked() {
-	cutoff := e.adaptor.Now().Add(-e.timing.ProposeFreshness)
-	for _, nodeID := range e.proposalTracker.pruneStale(cutoff) {
+func (e *Engine) pruneStaleProposalsLocked(networkNow time.Time) {
+	for _, nodeID := range e.proposalTracker.pruneStale(networkNow, e.timing.ProposeFreshness) {
 		if e.disputeTracker != nil {
 			e.disputeTracker.unVote(nodeID)
 		}

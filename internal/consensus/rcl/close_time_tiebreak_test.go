@@ -13,6 +13,64 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestLastPeerExpiryAtAcceptance(t *testing.T) {
+	start := protocol.FromRippleTime(800_000_000)
+	later := start.Add(10 * time.Second)
+	for _, tc := range []struct {
+		name                string
+		proposing           bool
+		previous            time.Duration
+		acceptAt            int
+		initial, want       time.Time
+		remaining, reported int
+	}{
+		{"observer retains selection", false, 18 * time.Second, 20, later, later, 0, 1},
+		{"tie with remaining peer", true, 18 * time.Second, 20, start, start, 1, 2},
+		{"empty snapshot", false, 19 * time.Second, 21, later, later, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newMockAdaptor()
+			a.validator = tc.proposing
+			a.now = start
+			a.setTrusted([]consensus.NodeID{{1}, {2}, {3}})
+			e := startClosedRound(t, a, a, a.Now)
+			e.prevProposers, e.prevRoundTime = 4, tc.previous
+			e.roundCloseResolution = 10 * time.Second
+			round := e.state.Round
+			propose := func(node byte, parent consensus.LedgerID, closeTime time.Time) {
+				t.Helper()
+				require.NoError(t, e.OnProposal(&consensus.Proposal{
+					NodeID: consensus.NodeID{node}, Round: round, PreviousLedger: parent,
+					TxSet: e.ourTxSet.ID(), Timestamp: a.now, CloseTime: closeTime,
+				}, uint64(node)))
+			}
+			propose(2, round.ParentHash, tc.initial)
+			for i := 1; i < tc.acceptAt; i++ {
+				a.now = start.Add(time.Duration(i) * time.Second)
+				e.TimerEntry()
+				require.Equal(t, consensus.PhaseEstablish, e.Phase())
+			}
+			if tc.proposing {
+				propose(3, round.ParentHash, later)
+			} else if tc.reported == 0 {
+				propose(3, consensus.LedgerID{99}, later)
+				require.Positive(t, e.recentTrustedProposerCount())
+			}
+			a.now = start.Add(time.Duration(tc.acceptAt) * time.Second)
+			e.TimerEntry()
+			require.Equal(t, round.Seq, e.prevLedger.Seq())
+			require.Equal(t, tc.want, e.prevLedger.CloseTime())
+			require.Equal(t, tc.remaining, e.prevProposers)
+			reported, elapsed := e.GetLastCloseInfo()
+			require.Equal(t, tc.reported, reported)
+			require.Equal(t, time.Duration(tc.acceptAt)*time.Second, elapsed)
+			if !tc.proposing {
+				require.Empty(t, a.proposalsBroadcast)
+			}
+		})
+	}
+}
+
 func TestCloseTimeTieBreak(t *testing.T) {
 	early := time.Unix(1_750_000_000, 0).UTC()
 	late := early.Add(10 * time.Second)
@@ -208,6 +266,73 @@ func TestCloseTimeTieWhenSigningFails(t *testing.T) {
 	eng.TimerEntry()
 	require.Len(t, a.proposalsBroadcast, 1)
 	require.Equal(t, late, a.proposalsBroadcast[0].CloseTime)
+	require.Equal(t, early, a.lastLCL.CloseTime())
+}
+
+func TestIdleCloseUsesHeartbeatTime(t *testing.T) {
+	a := &delayedHeartbeatAdaptor{
+		proposalRecordingAdaptor: &proposalRecordingAdaptor{mockAdaptor: newMockAdaptor()},
+	}
+	start := protocol.FromRippleTime(800_000_004)
+	a.now = start.Add(900 * time.Millisecond)
+	parent := &idleLedger{&reporterLedger{
+		mockLedger: &mockLedger{id: consensus.LedgerID{101}, seq: 101, closeTime: start.Add(-19 * time.Second)},
+		closeAgree: true, parentCloseTime: start.Add(-29 * time.Second),
+	}}
+	require.NoError(t, a.StoreLedger(parent))
+	a.validatedLedgerHashOverride = parent.ID()
+	cfg := DefaultConfig()
+	cfg.ManualTick, cfg.Clock = true, a.Now
+	e := NewEngine(a, cfg)
+	require.NoError(t, e.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, e.Stop()) })
+	require.NoError(t, e.StartRound(consensus.RoundID{Seq: 102, ParentHash: parent.ID()}, true))
+	a.delay = 200 * time.Millisecond
+	e.TimerEntry()
+	require.Equal(t, consensus.PhaseOpen, e.Phase())
+	require.Empty(t, a.signed)
+	e.TimerEntry()
+	require.Len(t, a.signed, 1)
+	require.Equal(t, a.now, a.signed[0].CloseTime)
+}
+
+type delayedRelayAdaptor struct{ *mockAdaptor }
+
+func (*delayedRelayAdaptor) CloseTimeResolution() time.Duration { return 10 * time.Second }
+
+func (a *delayedRelayAdaptor) RelayProposal(p *consensus.Proposal, peer uint64) error {
+	a.mu.Lock()
+	a.now = a.now.Add(200 * time.Millisecond)
+	a.mu.Unlock()
+	return a.mockAdaptor.RelayProposal(p, peer)
+}
+
+func TestReplayCloseUsesRoundStartTime(t *testing.T) {
+	a := &delayedRelayAdaptor{newMockAdaptor()}
+	early := protocol.FromRippleTime(800_000_000)
+	start := early.Add(4900 * time.Millisecond)
+	a.now = start
+	parent := a.lastLCL.(*mockLedger)
+	parent.closeTime = early.Add(-10 * time.Second)
+	peer := consensus.NodeID{2}
+	a.setTrusted([]consensus.NodeID{a.nodeID, peer})
+	cfg := DefaultConfig()
+	cfg.ManualTick, cfg.Clock = true, a.Now
+	e := NewEngine(a, cfg)
+	require.NoError(t, e.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, e.Stop()) })
+	round := consensus.RoundID{Seq: 101, ParentHash: parent.ID()}
+	e.proposalTracker.bufferRecent(&consensus.Proposal{
+		NodeID: peer, Round: round, PreviousLedger: parent.ID(),
+		CloseTime: early.Add(10 * time.Second), Timestamp: start,
+	})
+	require.NoError(t, e.StartRound(round, true))
+	require.Len(t, a.proposalsBroadcast, 1)
+	require.Equal(t, start, a.proposalsBroadcast[0].CloseTime)
+	require.Equal(t, start.Add(200*time.Millisecond), a.proposalsBroadcast[0].Timestamp)
+	a.now = a.now.Add(2 * time.Second)
+	e.TimerEntry()
+	require.Equal(t, round.Seq, a.lastLCL.Seq())
 	require.Equal(t, early, a.lastLCL.CloseTime())
 }
 
