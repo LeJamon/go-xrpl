@@ -638,7 +638,7 @@ func TestObserverAcceptanceUsesCloseTimeGateWinner(t *testing.T) {
 	})
 	e.proposalTracker.store(&consensus.Proposal{NodeID: peerB, Position: 0, CloseTime: closeB})
 	e.proposalTracker.store(&consensus.Proposal{NodeID: peerC, Position: 0, CloseTime: closeB})
-	e.pruneStaleProposalsLocked()
+	e.pruneStaleProposalsLocked(a.Now())
 	e.updateCloseTimePosition()
 	if !e.closeTime.haveConsensus {
 		t.Fatal("close-time gate did not reach consensus")

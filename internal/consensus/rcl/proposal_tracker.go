@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // recentProposalsPerNode caps the per-node cross-round playback buffer —
@@ -142,19 +143,23 @@ func (pt *proposalTracker) deadNodeIDs() []consensus.NodeID {
 	return ids
 }
 
-// The cutoff includes the entire network second in which the position arrived.
-func proposalIsStale(timestamp, cutoff time.Time) bool {
-	return timestamp.Unix() <= cutoff.Unix()
+func proposalIsStale(timestamp, now time.Time, interval time.Duration) bool {
+	// Simulations can configure intervals finer than the network clock.
+	if interval%time.Second != 0 {
+		return now.Sub(timestamp) >= interval
+	}
+	cutoff := protocol.ToRippleTime(now) - uint32(interval/time.Second)
+	return protocol.ToRippleTime(timestamp) <= cutoff
 }
 
 // pruneStale returns the removed node IDs so the caller can withdraw their votes.
-func (pt *proposalTracker) pruneStale(cutoff time.Time) []consensus.NodeID {
+func (pt *proposalTracker) pruneStale(now time.Time, freshness time.Duration) []consensus.NodeID {
 	var removed []consensus.NodeID
 	for nodeID, p := range pt.proposals {
 		if p.Timestamp.IsZero() {
 			continue
 		}
-		if proposalIsStale(p.Timestamp, cutoff) {
+		if proposalIsStale(p.Timestamp, now, freshness) {
 			delete(pt.proposals, nodeID)
 			removed = append(removed, nodeID)
 		}
@@ -185,14 +190,13 @@ func (pt *proposalTracker) hasBufferedFor(prevID consensus.LedgerID) bool {
 // latestFresh returns each trusted node's newest buffered proposal timestamped
 // within freshness of now. Buffers are in arrival order, so it scans newest-first.
 func (pt *proposalTracker) latestFresh(trusted func(consensus.NodeID) bool, now time.Time, freshness time.Duration) map[consensus.NodeID]*consensus.Proposal {
-	cutoff := now.Add(-freshness)
 	out := make(map[consensus.NodeID]*consensus.Proposal)
 	for nodeID, positions := range pt.recentProposals {
 		if !trusted(nodeID) {
 			continue
 		}
 		for i := len(positions) - 1; i >= 0; i-- {
-			if proposalIsStale(positions[i].Timestamp, cutoff) {
+			if proposalIsStale(positions[i].Timestamp, now, freshness) {
 				continue
 			}
 			out[nodeID] = cloneProposal(positions[i])

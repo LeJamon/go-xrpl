@@ -9,28 +9,55 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPeerProposalCutoff(t *testing.T) {
+	received := protocol.FromRippleTime(1)
+	for _, tc := range []struct {
+		now       time.Time
+		freshness time.Duration
+		stale     bool
+	}{
+		{protocol.FromRippleTime(19), 20 * time.Second, true},
+		{protocol.FromRippleTime(20), 20 * time.Second, false},
+		{protocol.FromRippleTime(21), 20 * time.Second, true},
+		{received.Add(99 * time.Millisecond), 100 * time.Millisecond, false},
+		{received.Add(100 * time.Millisecond), 100 * time.Millisecond, true},
+	} {
+		pt := newProposalTracker()
+		p := &consensus.Proposal{NodeID: consensus.NodeID{1}, Timestamp: received}
+		pt.store(p)
+		pt.bufferRecent(p)
+		fresh := pt.latestFresh(alwaysTrusted, tc.now, tc.freshness)
+		require.Equal(t, !tc.stale, fresh[p.NodeID] != nil)
+		removed := pt.pruneStale(tc.now, tc.freshness)
+		require.Equal(t, tc.stale, len(removed) == 1)
+	}
+}
+
 func TestEnginePeerProposalFreshness(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		receipt, poll time.Duration
-		stale         bool
+		name                 string
+		receipt, poll, delay time.Duration
+		stale                bool
 	}{
-		{"19 seconds", time.Second, 20 * time.Second, false},
-		{"20 seconds", 0, 20 * time.Second, true},
-		{"21 seconds", 0, 21 * time.Second, true},
-		{"same network second", 800 * time.Millisecond, 20200 * time.Millisecond, true},
-		{"just past cutoff", 0, 20001 * time.Millisecond, true},
+		{"19 seconds", time.Second, 20 * time.Second, 0, false},
+		{"delayed heartbeat", 800 * time.Millisecond, 19999 * time.Millisecond, 2 * time.Millisecond, false},
+		{"20 seconds", 0, 20 * time.Second, 0, true},
+		{"21 seconds", 0, 21 * time.Second, 0, true},
+		{"same network second", 800 * time.Millisecond, 20200 * time.Millisecond, 0, true},
+		{"just past cutoff", 0, 20001 * time.Millisecond, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := protocol.FromRippleTime(800_000_000)
 			x, y := consensus.TxID{10}, consensus.TxID{11}
-			a := newMockAdaptor()
+			a := &delayedHeartbeatAdaptor{
+				proposalRecordingAdaptor: &proposalRecordingAdaptor{mockAdaptor: newMockAdaptor()},
+			}
 			a.now = start
 			a.setTrusted([]consensus.NodeID{{1}, {2}, {3}, {4}})
 			a.proposableOverride = [][]byte{x[:]}
 			xy, err := a.BuildTxSet([][]byte{x[:], y[:]})
 			require.NoError(t, err)
-			e := startClosedRound(t, a, a, a.Now)
+			e := startClosedRound(t, a, a.mockAdaptor, a.Now)
 			e.prevProposers = 3
 			e.prevRoundTime = 30100 * time.Millisecond
 			round := e.state.Round
@@ -70,7 +97,9 @@ func TestEnginePeerProposalFreshness(t *testing.T) {
 			require.Equal(t, own, a.proposalsBroadcast[1].TxSet)
 
 			a.now = start.Add(tc.poll)
+			a.delay = tc.delay
 			e.TimerEntry()
+			require.Equal(t, start.Add(tc.poll+tc.delay), a.now)
 			require.Equal(t, 2, d.Yays)
 			require.Equal(t, tc.stale, d.OurVote)
 			if tc.stale {
