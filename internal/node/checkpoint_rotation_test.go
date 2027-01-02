@@ -204,7 +204,7 @@ func TestOnlineDeleteKeepsLastRotatedLedgerReadable(t *testing.T) {
 			boundaryContents := read(boundary)
 			stopRuntime()
 
-			restarted, _, _ := startRotationRuntime(t, cfg, service.StartupNormal)
+			restarted, _, stopRestarted := startRotationRuntime(t, cfg, service.StartupNormal)
 			require.NoError(t, restarted.configureMaintenance())
 			restored, err := restarted.ledger.GetLedgerBySequence(boundarySeq)
 			require.NoError(t, err)
@@ -216,6 +216,19 @@ func TestOnlineDeleteKeepsLastRotatedLedgerReadable(t *testing.T) {
 			require.Equal(t, boundaryContents, read(restored))
 			_, err = restarted.ledger.GetLedgerBySequence(boundarySeq - 1)
 			require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
+			stopRestarted()
+
+			filled, _, _ := startRotationRuntime(t, cfg, service.StartupNormal)
+			require.NoError(t, filled.configureMaintenance())
+			require.True(t, filled.ledger.FillStoredHistory(t.Context(), lastRotated.Sequence()-1))
+			require.Eventually(t, func() bool {
+				return filled.ledger.HasCompleteLedger(boundarySeq)
+			}, progressTimeout, 10*time.Millisecond)
+			require.Equal(t, fmt.Sprintf("%d-%d", boundarySeq, lastRotated.Sequence()),
+				filled.ledger.GetServerInfo().CompleteLedgers)
+			restored, err = filled.ledger.GetLedgerBySequence(boundarySeq)
+			require.NoError(t, err)
+			require.Equal(t, boundaryContents, read(restored))
 		})
 	}
 }
