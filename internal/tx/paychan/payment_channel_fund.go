@@ -46,14 +46,14 @@ func (p *PaymentChannelFund) Consequences() tx.Consequences {
 	return tx.Consequences{PotentialSpend: uint64(p.Amount.Drops())}
 }
 
-// Reference: rippled PayChan.cpp PayChanFund::preflight()
 func (p *PaymentChannelFund) Validate() error {
+	return p.PreflightWithRules(nil)
+}
+
+func (p *PaymentChannelFund) PreflightWithRules(rules *amendment.Rules) error {
 	if err := p.BaseTx.Validate(); err != nil {
 		return err
 	}
-
-	// The tfUniversalMask flag check is gated on fix1543 and runs in Preclaim,
-	// where the amendment rules are available.
 
 	// Channel is required
 	if p.Channel == "" {
@@ -64,6 +64,10 @@ func (p *PaymentChannelFund) Validate() error {
 	channelBytes, err := hex.DecodeString(p.Channel)
 	if err != nil || len(channelBytes) != 32 {
 		return ter.Errorf(ter.TemMALFORMED, "Channel must be a valid 256-bit hash")
+	}
+
+	if rules != nil && rules.FixCleanup3_2_0Enabled() && [32]byte(channelBytes) == [32]byte{} {
+		return ter.Errorf(ter.TemMALFORMED, "Channel must not be zero")
 	}
 
 	// Amount is required and must be XRP
@@ -92,15 +96,6 @@ func (p *PaymentChannelFund) Flatten() (map[string]any, error) {
 // Reference: rippled PayChan.cpp PayChanFund::getFlagsMask.
 func (p *PaymentChannelFund) GetFlagsMask(rules *amendment.Rules) uint32 {
 	return tx.TfUniversalMask
-}
-
-// PreflightRules rejects a zero Channel once fixCleanup3_2_0 is enabled: a zero
-// hash cannot be a ledger key.
-func (p *PaymentChannelFund) PreflightRules(rules *amendment.Rules) error {
-	if rules.FixCleanup3_2_0Enabled() && isZeroChannel(p.Channel) {
-		return ter.Errorf(ter.TemMALFORMED, "Channel must not be zero")
-	}
-	return nil
 }
 
 // Reference: rippled PayChan.cpp PayChanFund::doApply()
