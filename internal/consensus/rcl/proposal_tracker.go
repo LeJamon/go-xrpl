@@ -15,6 +15,9 @@ const recentProposalsPerNode = 10
 // buffer, and the validations gathered for the accepted ledger. Not
 // independently synchronized: every method runs under the Engine's e.mu.
 type proposalTracker struct {
+	// The parent whose positions are active, even while acquisition retries.
+	parentID consensus.LedgerID
+
 	// each trusted node's current-round position; reset at round start, removed on bow-out
 	proposals map[consensus.NodeID]*consensus.Proposal
 
@@ -37,17 +40,11 @@ func newProposalTracker() *proposalTracker {
 	}
 }
 
-// resetRound clears per-round positions and dead nodes at round start; it
-// leaves recentProposals and validations (different lifecycles).
+// resetRound clears positions and bow-outs before replaying a new parent.
 func (pt *proposalTracker) resetRound() {
+	pt.parentID = consensus.LedgerID{}
 	pt.proposals = make(map[consensus.NodeID]*consensus.Proposal)
 	pt.deadNodes = make(map[consensus.NodeID]struct{})
-}
-
-// resetProposals clears current-round positions only (wrong-ledger switch
-// keeps the dead-node set).
-func (pt *proposalTracker) resetProposals() {
-	pt.proposals = make(map[consensus.NodeID]*consensus.Proposal)
 }
 
 func (pt *proposalTracker) count() int {
@@ -214,6 +211,7 @@ type replayCloseTime struct {
 // without counting as a proposer. Buffered duplicates at a non-increasing
 // ProposeSeq are dropped: not counted, not relayed.
 func (pt *proposalTracker) replay(prevID consensus.LedgerID, trusted func(consensus.NodeID) bool) (closeTimes []replayCloseTime, trustedReplayed int, relay []*consensus.Proposal) {
+	pt.parentID = prevID
 	// A trust transition can occur between rounds, leaving an old current
 	// position behind while its validator's buffered entries are replayed.
 	// Remove it before replay can expose the current set to callers.

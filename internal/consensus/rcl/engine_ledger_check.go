@@ -449,6 +449,13 @@ func (e *Engine) checkLedger() {
 		}
 	}
 	netLgr := e.getNetworkLedger()
+	if netLgr == ourID && e.mode == consensus.ModeWrongLedger && netLgr != e.proposalTracker.parentID {
+		// Preference returned to the held parent. Restore its votes without
+		// acquiring the ledger or restarting the round.
+		e.resetWrongLedgerStateLocked(ourID)
+		e.wrongLedgerID = ourID
+		return
+	}
 	if netLgr != ourID {
 		// Network is on our parent: we're ahead, not wrong — wait, don't
 		// switch back.

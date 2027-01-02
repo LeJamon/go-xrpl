@@ -70,8 +70,7 @@ func (e *Engine) OnProposal(proposal *consensus.Proposal, originPeer uint64) err
 		return nil
 	}
 
-	// Reject proposals on a different previous ledger.
-	if e.prevLedger != nil && proposal.PreviousLedger != e.prevLedger.ID() {
+	if e.prevLedger != nil && proposal.PreviousLedger != e.proposalTracker.parentID {
 		return nil
 	}
 
