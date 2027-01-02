@@ -254,15 +254,19 @@ func (e *Engine) readValidationVotesLocked(id consensus.LedgerID, seq uint32) {
 		return
 	}
 	tracker := e.validationTracker
-	if !tracker.readHashVotes(id, seq, e.validatedSeqLocked()) || seq == e.buildingLedgerSeq.Load() {
+	if !tracker.readHashVotes(id, seq) || seq == e.voteBuildingSeq {
 		return
 	}
-	held, err := e.adaptor.GetLedger(id)
-	if err != nil || held == nil {
-		held, err = e.adaptor.GetLedgerBySeq(seq)
+	var held consensus.Ledger
+	if source, ok := e.adaptor.(interface {
+		GetLedgerForAcceptance(consensus.LedgerID) consensus.Ledger
+	}); ok {
+		held = source.GetLedgerForAcceptance(id)
+	} else if l, err := e.adaptor.GetLedger(id); err == nil {
+		held = l
 	}
-	if err == nil && held != nil && held.ID() == id {
-		tracker.ReadLedgerVotes(held, e.validatedVoteTipLocked(), e.adaptor.Now())
+	if held != nil && held.ID() == id {
+		tracker.ReadLedgerVotes(held, e.adaptor.Now())
 	}
 }
 

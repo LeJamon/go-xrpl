@@ -17,6 +17,21 @@ func (s *Service) GetCachedLedgerByHash(hash [32]byte) (*ledger.Ledger, bool) {
 		return nil, false
 	}
 	defer s.historyComponent.mu.RUnlock()
+	return s.cachedLedgerByHashLocked(hash)
+}
+
+// HeldLedgerByHash waits for any history writer and searches both adopted
+// and downloaded ledgers without consulting storage.
+func (s *Service) HeldLedgerByHash(hash [32]byte) (*ledger.Ledger, bool) {
+	if s == nil {
+		return nil, false
+	}
+	s.historyComponent.mu.RLock()
+	defer s.historyComponent.mu.RUnlock()
+	return s.cachedLedgerByHashLocked(hash)
+}
+
+func (s *Service) cachedLedgerByHashLocked(hash [32]byte) (*ledger.Ledger, bool) {
 	if seq, ok := s.ledgerByHash[hash]; ok {
 		if l := s.ledgerHistory[seq]; l != nil {
 			return l, true

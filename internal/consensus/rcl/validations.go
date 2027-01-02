@@ -176,8 +176,8 @@ type ValidationTracker struct {
 	steadyNow       func() time.Time
 	nextVoteRefresh time.Time
 
-	// A generic download can satisfy quorum before its local handoff.
-	// Keep its timing for subsequent checks without pinning the ledger.
+	// Seed from the installed ledger at startup. Thereafter a live check can
+	// precede a download's handoff or follow archival publication on a trust change.
 	acceptedVoteTip ledgerTiming
 	onFeeSample     func(uint32, []uint32)
 
@@ -234,11 +234,8 @@ type ValidationTracker struct {
 	dispatchingFinality bool
 	finalityDeferrals   int
 
-	// minSeq is the sequence floor for accepting new validations.
-	// Validations with LedgerSeq < minSeq are rejected in Add(). The
-	// gate prevents a flood of far-stale validations from a broken peer
-	// from inflating memory or tripping old-ledger quorum firings.
-	// Caller (the engine) advances minSeq as ledgers accept.
+	// minSeq limits archive and finality work. A fresh vote below this
+	// floor can still belong to the next Negative UNL scoring window.
 	minSeq uint32
 
 	// The next Negative UNL vote needs [keepLow, keepHigh).
@@ -406,10 +403,7 @@ func (vt *ValidationTracker) setNegativeUNLLocked(nodes []consensus.NodeID) {
 	}
 }
 
-// setMinSeq advances the sequence floor below which incoming
-// validations are rejected. Called by the engine after a ledger is
-// accepted to discard far-stale validations without holding them in
-// memory. Passing a value <= current minSeq is a no-op.
+// setMinSeq advances the archive floor as ledgers are accepted.
 func (vt *ValidationTracker) setMinSeq(seq uint32) {
 	vt.mu.Lock()
 	defer vt.mu.Unlock()
@@ -532,10 +526,7 @@ func (vt *ValidationTracker) Add(validation *consensus.Validation) bool {
 //     already signed a different ledger — or the same ledger with a
 //     different sign time — at that seq, as multiple on a cookie
 //     mismatch, else as badSeq.
-//   - Validations with seq below minSeq are rejected. Once a ledger
-//     accepts, validations for seqs many rounds back are noise that
-//     can never retroactively become quorum; keeping them in memory
-//     wastes work on every checkFullValidation pass.
+//   - Validations below minSeq enter the voting history only.
 //   - The current/by-node tip follows rippled's signing-time rule: a
 //     validation replaces the current tip only when its sign time is newer.
 //     Sequence monotonicity and equivocation remain enforced independently by
@@ -623,7 +614,17 @@ func (vt *ValidationTracker) addStatusWithFinality(validation *consensus.Validat
 		return valStatusBadSeq
 	}
 
-	// Reject far-stale validations below the sequence floor.
+	votes := vt.votes[validation.LedgerID]
+	if votes == nil {
+		votes = &voteSet{
+			first:   resolvedID,
+			touched: vt.steadyNow(),
+			byNode:  make(map[consensus.NodeID]*consensus.Validation),
+		}
+		vt.votes[validation.LedgerID] = votes
+	}
+	votes.byNode[resolvedID] = validation
+
 	if vt.minSeq > 0 && validation.LedgerSeq < vt.minSeq {
 		return valStatusStale
 	}
@@ -638,16 +639,6 @@ func (vt *ValidationTracker) addStatusWithFinality(validation *consensus.Validat
 		vt.validations[validation.LedgerID] = ledgerVals
 	}
 	ledgerVals.vals[resolvedID] = validation
-	votes := vt.votes[validation.LedgerID]
-	if votes == nil {
-		votes = &voteSet{
-			first:   resolvedID,
-			touched: vt.steadyNow(),
-			byNode:  make(map[consensus.NodeID]*consensus.Validation),
-		}
-		vt.votes[validation.LedgerID] = votes
-	}
-	votes.byNode[resolvedID] = validation
 
 	// Rippled's current_ map is replaced by signing time, not by sequence.
 	// A higher-sequence validation with an older/equal sign time remains in
@@ -936,17 +927,17 @@ func (vt *ValidationTracker) quorumUnavailableLocked() bool {
 	return vt.quorumUnavailable != nil && vt.quorumUnavailable()
 }
 
-// The hash lookup also happens at the tip and below quorum. Only a newer
-// ledger with quorum can advance acceptance.
-func (vt *ValidationTracker) readHashVotes(id consensus.LedgerID, seq, validatedSeq uint32) bool {
+// The reported height gates the hash lookup, including reads at the tip
+// and below quorum. Acceptance uses the held ledger's own height.
+func (vt *ValidationTracker) readHashVotes(id consensus.LedgerID, seq uint32) bool {
 	vt.mu.Lock()
 	defer vt.mu.Unlock()
-	tip := max(validatedSeq, vt.acceptedVoteTip.seq)
+	tip := vt.acceptedVoteTip.seq
 	if seq < tip {
 		return false
 	}
 	vt.votesLocked(id)
-	return seq > tip && vt.hasLiveQuorumLocked(id, seq)
+	return seq > tip
 }
 
 // SetFeeSampleCallback receives fees from trusted full validations of a ledger
@@ -960,21 +951,17 @@ func (vt *ValidationTracker) SetFeeSampleCallback(fn func(uint32, []uint32)) {
 // ReadLedgerVotes refreshes the candidate before testing quorum. Only a
 // successful check reads the parent. It reports whether the accepted tip
 // has reached the candidate's height.
-func (vt *ValidationTracker) ReadLedgerVotes(candidate, validated consensus.Ledger, now time.Time) bool {
+func (vt *ValidationTracker) ReadLedgerVotes(candidate consensus.Ledger, now time.Time) bool {
 	if candidate == nil || candidate.Seq() == 0 {
 		return false
 	}
 	id, parent, seq := candidate.ID(), candidate.ParentID(), candidate.Seq()
-	tip := timingOf(validated)
 	vt.mu.Lock()
-	if vt.acceptedVoteTip.seq > tip.seq {
-		tip = vt.acceptedVoteTip
-	}
-	if seq <= tip.seq {
+	if seq <= vt.acceptedVoteTip.seq {
 		vt.mu.Unlock()
 		return true
 	}
-	if !canBeCurrent(candidate, tip, now.Truncate(time.Second)) {
+	if !canBeCurrent(candidate, vt.acceptedVoteTip, now.Truncate(time.Second)) {
 		vt.mu.Unlock()
 		return false
 	}
@@ -1017,7 +1004,7 @@ func (vt *ValidationTracker) appendFeesLocked(fees []uint32, votes map[consensus
 
 // An alternative must have strictly more than quorum, even when the
 // directly built ledger would need only quorum.
-func (vt *ValidationTracker) alternativeLedger(validatedSeq uint32) (consensus.LedgerID, uint32) {
+func (vt *ValidationTracker) alternativeLedger() (consensus.LedgerID, uint32) {
 	vt.mu.Lock()
 	defer vt.mu.Unlock()
 	if vt.quorumUnavailableLocked() {
@@ -1029,8 +1016,7 @@ func (vt *ValidationTracker) alternativeLedger(validatedSeq uint32) (consensus.L
 		count int
 	}
 	counts := make(map[consensus.LedgerID]tally)
-	floor := max(validatedSeq, vt.acceptedVoteTip.seq)
-	bestSeq := floor
+	bestSeq := vt.acceptedVoteTip.seq
 	var best consensus.LedgerID
 	vt.visitCurrentLocked(vt.now(), func(node consensus.NodeID, v *consensus.Validation) {
 		if !v.Full || !vt.trusted[node] || vt.negUNL[node] {
@@ -1046,7 +1032,7 @@ func (vt *ValidationTracker) alternativeLedger(validatedSeq uint32) (consensus.L
 			best, bestSeq = v.LedgerID, t.seq
 		}
 	})
-	if bestSeq == floor {
+	if bestSeq == vt.acceptedVoteTip.seq {
 		return consensus.LedgerID{}, 0
 	}
 	return best, bestSeq
@@ -1109,14 +1095,6 @@ func (vt *ValidationTracker) ArchivedTrustedFullValidations(
 		return nil
 	}
 	return vt.cloneTrustedFullLocked(set.vals, ledgerSeq)
-}
-
-// HasLiveQuorum checks eligibility for fee sampling without refreshing a
-// surviving minority of votes after an archived quorum has been published.
-func (vt *ValidationTracker) HasLiveQuorum(ledgerID consensus.LedgerID, seq uint32) bool {
-	vt.mu.RLock()
-	defer vt.mu.RUnlock()
-	return vt.hasLiveQuorumLocked(ledgerID, seq)
 }
 
 func (vt *ValidationTracker) hasLiveQuorumLocked(ledgerID consensus.LedgerID, seq uint32) bool {
@@ -1594,10 +1572,8 @@ func (vt *ValidationTracker) flushStale() {
 // A set created or read within validationSetExpires is retained even
 // below the sequence floor — rippled's access-age expiry
 // (validationSET_EXPIRES with byLedger touch) — so hot ledgers stay
-// queryable for RPC and late peers. Memory stays bounded: Add rejects
-// below the engine's minSeq gate, so a below-floor set cannot reheat
-// from the network, and it drops on the first ExpireOld after going
-// cold. Voting history expires separately during the periodic sweep.
+// queryable for RPC and late peers. Voting history expires separately
+// during the periodic sweep.
 func (vt *ValidationTracker) ExpireOld(minSeq uint32) {
 	vt.mu.Lock()
 

@@ -8,6 +8,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func (vt *ValidationTracker) hasLiveQuorum(id consensus.LedgerID, seq uint32) bool {
+	vt.mu.RLock()
+	defer vt.mu.RUnlock()
+	return vt.hasLiveQuorumLocked(id, seq)
+}
+
 func TestValidationVoteExpiry(t *testing.T) {
 	now := time.Unix(1_750_000_000, 0)
 	vt := NewValidationTracker(1)
@@ -23,15 +29,15 @@ func TestValidationVoteExpiry(t *testing.T) {
 	now = now.Add(10*time.Minute - time.Nanosecond)
 	require.Len(t, vt.GetTrustedFullValidations(read, 102), 1)
 	require.True(t, vt.Add(makeTrustedValidation(nodes[3], cold, 101, now)))
-	require.True(t, vt.HasLiveQuorum(cold, 101))
-	require.False(t, vt.HasLiveQuorum(cold, 102))
+	require.True(t, vt.hasLiveQuorum(cold, 101))
+	require.False(t, vt.hasLiveQuorum(cold, 102))
 
 	now = now.Add(time.Nanosecond)
 	vt.expireVotes()
 	require.Equal(t, 1, vt.proposersValidated(protected))
 	require.Len(t, vt.GetTrustedFullValidations(read, 102), 1)
 	require.Empty(t, vt.GetTrustedFullValidations(cold, 101))
-	require.False(t, vt.HasLiveQuorum(cold, 101))
+	require.False(t, vt.hasLiveQuorum(cold, 101))
 	vt.SetSeqToKeep(101, 102)
 	vt.expireVotes()
 	require.Zero(t, vt.proposersValidated(cold))
@@ -45,11 +51,11 @@ func TestValidationVoteExpiry(t *testing.T) {
 	require.Equal(t, 3, vt.getValidationCount(cold))
 	vt.SetTrustedAndQuorum(nodes, 2)
 	require.Len(t, vt.ArchivedTrustedFullValidations(cold, 101), 3)
-	require.False(t, vt.HasLiveQuorum(cold, 101))
+	require.False(t, vt.hasLiveQuorum(cold, 101))
 	vt.updateTrustedQuorumAndNegativeUNL(nodes, 1, nodes[:1])
-	require.False(t, vt.HasLiveQuorum(cold, 101))
+	require.False(t, vt.hasLiveQuorum(cold, 101))
 	vt.updateTrustedQuorumAndNegativeUNL(nodes, 1, nil)
-	require.True(t, vt.HasLiveQuorum(cold, 101))
+	require.True(t, vt.hasLiveQuorum(cold, 101))
 	vt.flush()
 	require.Empty(t, vt.GetTrustedFullValidations(cold, 101))
 	require.Empty(t, vt.ArchivedTrustedFullValidations(cold, 101))
@@ -63,6 +69,7 @@ func TestValidationVoteAcceptance(t *testing.T) {
 	nodes := []consensus.NodeID{{1}, {2}, {3}, {4}}
 	vt.updateTrustedQuorumAndNegativeUNL(nodes, 1, nodes[1:2])
 	parent := &mockLedger{id: consensus.LedgerID{100}, seq: 100, closeTime: now}
+	vt.acceptedVoteTip = timingOf(parent)
 	child := &mockLedger{id: consensus.LedgerID{101}, seq: 101, parentID: parent.ID(), closeTime: now}
 	v := makeTrustedValidation(nodes[1], child.ID(), 101, now)
 	v.SetLoadFee(0)
@@ -77,14 +84,14 @@ func TestValidationVoteAcceptance(t *testing.T) {
 	var samples [][]uint32
 	vt.SetFeeSampleCallback(func(seq uint32, fees []uint32) {
 		require.Equal(t, child.Seq(), seq)
-		require.True(t, vt.HasLiveQuorum(child.ID(), seq))
+		require.True(t, vt.hasLiveQuorum(child.ID(), seq))
 		samples = append(samples, fees)
 	})
-	require.False(t, vt.ReadLedgerVotes(child, parent, now))
+	require.False(t, vt.ReadLedgerVotes(child, now))
 	require.Empty(t, samples)
 	require.True(t, vt.Add(makeTrustedValidation(nodes[0], child.ID(), 101, now)))
-	require.True(t, vt.ReadLedgerVotes(child, parent, now))
-	require.True(t, vt.ReadLedgerVotes(child, parent, now))
+	require.True(t, vt.ReadLedgerVotes(child, now))
+	require.True(t, vt.ReadLedgerVotes(child, now))
 	require.Len(t, samples, 1)
 	require.ElementsMatch(t, []uint32{0, 256, 500}, samples[0])
 
@@ -95,12 +102,29 @@ func TestValidationVoteAcceptance(t *testing.T) {
 	now = now.Add(time.Second)
 	for _, seq := range []uint32{111, 112} {
 		next := &mockLedger{id: consensus.LedgerID{byte(seq)}, seq: seq, closeTime: now}
-		require.False(t, vt.ReadLedgerVotes(next, parent, now))
+		require.False(t, vt.ReadLedgerVotes(next, now))
 	}
 	now = now.Add(599 * time.Second)
 	vt.expireVotes()
 	require.Len(t, vt.GetTrustedFullValidations(consensus.LedgerID{111}, 111), 1)
 	require.Empty(t, vt.GetTrustedFullValidations(consensus.LedgerID{112}, 112))
+}
+
+func TestValidationVoteBeforeArchiveFloor(t *testing.T) {
+	now := time.Unix(1_750_000_000, 0)
+	vt := NewValidationTracker(1)
+	vt.steadyNow = func() time.Time { return now }
+	vt.SetNow(vt.steadyNow)
+	node, id := consensus.NodeID{1}, consensus.LedgerID{2}
+	vt.SetTrustedAndQuorum([]consensus.NodeID{node}, 1)
+	vt.SetSeqToKeep(1023, 1280)
+	vt.setMinSeq(1024)
+	require.False(t, vt.Add(makeTrustedValidation(node, id, 1023, now)))
+	require.Empty(t, vt.ArchivedTrustedFullValidations(id, 1023))
+	require.True(t, vt.Add(makeTrustedValidation(node, consensus.LedgerID{3}, 1152, now)))
+	now = now.Add(10 * time.Minute)
+	vt.expireVotes()
+	require.Len(t, vt.GetTrustedFullValidations(id, 1023), 1)
 }
 
 func TestValidationVoteReplacement(t *testing.T) {
@@ -241,6 +265,57 @@ func TestValidationVoteConsensusBuilt(t *testing.T) {
 	}
 }
 
+func TestValidationVoteQuorumDuringEstablish(t *testing.T) {
+	a := newMockAdaptor()
+	a.now = time.Unix(1_750_000_000, 0)
+	a.lastLCL.(*mockLedger).closeTime = a.now
+	a.validatedLedgerHashOverride = a.lastLCL.ID()
+	nodes := []consensus.NodeID{a.nodeID, {2}, {3}, {4}, {5}}
+	a.setTrusted(nodes)
+	a.quorum = 4
+	cfg := DefaultConfig()
+	cfg.ManualTick, cfg.Clock = true, a.Now
+	e := NewEngine(a, cfg)
+	require.NoError(t, e.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, e.Stop()) })
+	require.NoError(t, e.StartRound(consensus.RoundID{Seq: 101, ParentHash: a.lastLCL.ID()}, true))
+	e.mu.Lock()
+	e.closeLedgerAt(a.now)
+	e.mu.Unlock()
+	require.Equal(t, consensus.PhaseEstablish, e.Phase())
+	require.Zero(t, e.BuildingLedgerSeq())
+
+	id := consensus.LedgerID{101}
+	a.ledgers[id] = &mockLedger{id: id, parentID: a.lastLCL.ID(), seq: 101, closeTime: a.now}
+	a.onFullyValidated = func(hash consensus.LedgerID, _ uint32) {
+		a.mu.Lock()
+		a.validatedLedgerHashOverride = hash
+		a.mu.Unlock()
+	}
+	var samples [][]uint32
+	e.validationTracker.SetFeeSampleCallback(func(_ uint32, fees []uint32) {
+		samples = append(samples, fees)
+	})
+	for i, node := range nodes[1:] {
+		v := makeTrustedValidation(node, id, 101, a.now)
+		if i >= 2 {
+			v.SetLoadFee(512)
+		}
+		result, err := e.ProcessVerifiedValidation(v, consensus.ValidationOrigin{PeerID: 1})
+		require.NoError(t, err)
+		require.Equal(t, consensus.ValidationCurrent, result.Status)
+	}
+	require.Equal(t, id, a.GetValidatedLedgerHash())
+	require.Empty(t, samples)
+	e.mu.Lock()
+	e.acceptLedger(consensus.ResultSuccess)
+	e.mu.Unlock()
+	require.Len(t, a.validationsBroadcast, 1)
+	require.True(t, a.validationsBroadcast[0].Full)
+	require.Len(t, samples, 1)
+	require.ElementsMatch(t, []uint32{256, 256, 256, 512, 512}, samples[0])
+}
+
 type voteTipAdaptor struct{ *mockAdaptor }
 
 func (a *voteTipAdaptor) GetValidatedLedger() consensus.Ledger { return a.lastLCL }
@@ -310,6 +385,7 @@ func TestValidationVoteAlternativeSelection(t *testing.T) {
 	a.validatedLedgerHashOverride = a.lastLCL.ID()
 	e := NewEngine(a, DefaultConfig())
 	e.validationTracker = vt
+	vt.acceptedVoteTip = timingOf(a.lastLCL)
 	e.readBuiltVotesLocked(&mockLedger{id: consensus.LedgerID{101}, seq: 101, closeTime: now})
 	now = now.Add(9 * time.Minute)
 	vt.expireVotes()

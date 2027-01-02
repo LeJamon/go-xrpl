@@ -316,8 +316,7 @@ func (a *Adaptor) ancestorOf(ledger consensus.Ledger, targetSeq uint32) consensu
 
 // OnLedgerFullyValidated fires at trusted-validation quorum. It advances the
 // service's validated_ledger only if our stored ledger at that seq has the
-// matching hash (fork safety, keyed on the ledger not seq alone), then refreshes
-// LoadFeeTrack's remoteFee from the median sfLoadFee across trusted validations.
+// matching hash. Only live acceptance checks sample remote fees.
 func (a *Adaptor) OnLedgerFullyValidated(ledgerID consensus.LedgerID, seq uint32) {
 	for {
 		current := a.networkValidatedSeq.Load()

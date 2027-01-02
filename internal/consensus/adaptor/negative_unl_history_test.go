@@ -241,6 +241,79 @@ func TestValidationVoteHeldLedger(t *testing.T) {
 	}
 }
 
+func TestValidationVoteAcceptanceOrder(t *testing.T) {
+	for _, scenario := range []string{"local build", "trust then arrival", "held by hash"} {
+		t.Run(scenario, func(t *testing.T) {
+			svc := newTestService(t, nonStandaloneServiceConfig)
+			parent := svc.GetClosedLedger()
+			svc.SetValidatedLedgerAt(parent.Sequence(), parent.Hash(), parent.CloseTime())
+			require.NoError(t, svc.SwitchToPreferredLedger(parent))
+			when := parent.CloseTime().Add(5 * time.Second)
+			probe := newTestService(t, nonStandaloneServiceConfig)
+			require.NoError(t, probe.SwitchToPreferredLedger(parent))
+			seq, err := probe.AcceptConsensusResult(t.Context(), parent, nil, nil, when, true)
+			require.NoError(t, err)
+			child := probe.GetClosedLedger()
+			id := consensus.LedgerID(child.Hash())
+			nodes := []consensus.NodeID{{1}, {2}, {3}, {4}, {5}}
+			cfg := Config{LedgerService: svc, Validators: nodes}
+			switch scenario {
+			case "trust then arrival":
+				cfg.Validators = append(nodes, consensus.NodeID{6})
+				_, err := svc.AcceptConsensusResult(t.Context(), parent, nil, nil, when, true)
+				require.NoError(t, err)
+				require.Equal(t, child.Hash(), svc.GetClosedLedger().Hash())
+			case "held by hash":
+				storeRecoveryLedger(t, svc, child)
+				cfg.LedgerService = uncachedValidatedLedgers{svc}
+			}
+			a := &voteClockAdaptor{Adaptor: New(cfg), now: when}
+			config := rcl.DefaultConfig()
+			config.ManualTick, config.Clock = true, a.Now
+			engine := rcl.NewEngine(a, config)
+			require.NoError(t, engine.Start(t.Context()))
+			t.Cleanup(func() { require.NoError(t, engine.Stop()) })
+			svc.FeeTrack().SetRemoteFee(777)
+			send := func(node int, hash consensus.LedgerID, reported, fee uint32) consensus.ValidationStatus {
+				t.Helper()
+				result, err := engine.ProcessVerifiedValidation(&consensus.Validation{
+					NodeID: nodes[node], LedgerID: hash, LedgerSeq: reported, SignTime: a.now, Full: true, LoadFee: fee,
+				}, consensus.ValidationOrigin{PeerID: 1})
+				require.NoError(t, err)
+				return result.Status
+			}
+			for i, fee := range []uint32{256, 256, 512} {
+				require.Equal(t, consensus.ValidationCurrent, send(i, id, seq, fee))
+			}
+			if scenario == "held by hash" {
+				// Equal signing times retain the child's vote without triggering acceptance.
+				require.Equal(t, consensus.ValidationCurrent, send(3, parent.Hash(), seq-1, 512))
+				require.Equal(t, consensus.ValidationStale, send(3, id, seq, 512))
+				require.Equal(t, uint32(777), svc.FeeTrack().RemoteFee())
+				require.Equal(t, consensus.ValidationCurrent, send(4, id, seq+1, 512))
+				require.Equal(t, uint32(512), svc.FeeTrack().RemoteFee())
+				return
+			}
+			require.Equal(t, consensus.ValidationCurrent, send(3, id, seq, 512))
+			if scenario == "local build" {
+				set, err := a.BuildTxSet(nil)
+				require.NoError(t, err)
+				built, err := a.BuildLedger(t.Context(), WrapLedger(parent), set, when, true, nil, 0)
+				require.NoError(t, err)
+				require.Equal(t, id, built.ID())
+			} else {
+				require.Equal(t, 5, a.GetQuorum())
+				a.SetTrustedValidators(nodes, [][33]byte{{1}, {2}, {3}, {4}, {5}})
+			}
+			require.Equal(t, 4, a.GetQuorum())
+			require.Equal(t, seq, svc.GetValidatedLedgerIndex())
+			require.Equal(t, uint32(777), svc.FeeTrack().RemoteFee())
+			require.Equal(t, consensus.ValidationCurrent, send(4, id, seq, 256))
+			require.Equal(t, uint32(256), svc.FeeTrack().RemoteFee())
+		})
+	}
+}
+
 func TestValidationVoteGenericQuorum(t *testing.T) {
 	nodes := []consensus.NodeID{{2}, {3}}
 	f := newRouterFixture(t, withReplaySupport(), withoutIdentity(), withUNL(nodes...),

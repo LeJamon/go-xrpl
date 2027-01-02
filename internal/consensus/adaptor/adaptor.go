@@ -317,6 +317,7 @@ func parseRelayProposalsPolicy(s string) RelayProposalsPolicy {
 type adaptorLedgers interface {
 	FeeTrack() *feetrack.LoadFeeTrack
 	GetCachedLedgerByHash(hash [32]byte) (*ledger.Ledger, bool)
+	HeldLedgerByHash(hash [32]byte) (*ledger.Ledger, bool)
 	GetClosedLedger() *ledger.Ledger
 	GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error)
 	GetLedgerBySequence(seq uint32) (*ledger.Ledger, error)
@@ -630,11 +631,11 @@ func (a *Adaptor) readCompletedVotes(candidate consensus.Ledger, now time.Time) 
 	if historian == nil || candidate == nil {
 		return
 	}
-	validated := a.GetValidatedLedger()
 	if tracker, ok := historian.(*rcl.ValidationTracker); ok {
-		tracker.ReadLedgerVotes(candidate, validated, now)
+		tracker.ReadLedgerVotes(candidate, now)
 		return
 	}
+	validated := a.GetValidatedLedger()
 	if validated != nil && candidate.Seq() <= validated.Seq() {
 		return
 	}
@@ -874,13 +875,22 @@ func (a *Adaptor) GetLedger(id consensus.LedgerID) (consensus.Ledger, error) {
 	return WrapLedger(l), nil
 }
 
+// GetLedgerForAcceptance includes vote candidates stored by hash before
+// adoption. A concurrent history update must not hide a quorum ledger.
+func (a *Adaptor) GetLedgerForAcceptance(id consensus.LedgerID) consensus.Ledger {
+	if a.ledgerService == nil {
+		return nil
+	}
+	if l, ok := a.ledgerService.HeldLedgerByHash(id); ok {
+		return WrapLedger(l)
+	}
+	return nil
+}
+
 // GetLedgerBySeq returns the locally-held CLOSED ledger at seq from adopted
 // history only — never the mutable open ledger — so the catch-up walk can't
 // adopt an unclosed ledger as prevLedger.
 func (a *Adaptor) GetLedgerBySeq(seq uint32) (consensus.Ledger, error) {
-	if a.ledgerService == nil {
-		return nil, errLedgerNotFound
-	}
 	l, err := a.ledgerService.AdoptedLedgerBySequence(seq)
 	if err != nil || l == nil {
 		return nil, errLedgerNotFound
@@ -954,10 +964,6 @@ func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSe
 
 	seq, hash := built.Sequence(), built.Hash()
 	if signTime, result := a.recheckFullyValidated(seq, hash); result == validationRecheckAccepted {
-		// This publication can advance the tip before the engine sees the built ledger.
-		if !a.IsStandalone() {
-			a.readCompletedVotes(WrapLedger(built), a.Now())
-		}
 		a.ledgerService.SetValidatedLedgerAt(seq, hash, signTime)
 	}
 	return WrapLedger(built), nil

@@ -1114,10 +1114,10 @@ func getCandidateLedger(seq uint32) uint32 {
 // A successful acquisition checks votes even when consensus has moved on.
 // Retrying a handoff for an already stored ledger isn't a new acquisition.
 func (c *acquisitionRuntime) readAcquiredVotes(seq uint32, hash [32]byte) {
-	if c.ledgers == nil || c.adaptor == nil || c.stoppedForShutdown() || seq <= c.ledgers.GetValidatedLedgerIndex() {
+	if c.ledgers == nil || c.adaptor == nil || c.stoppedForShutdown() || seq == 0 {
 		return
 	}
-	if candidate, err := c.ledgers.GetLedgerByHash(hash); err == nil && candidate != nil {
+	if candidate, err := c.ledgers.GetLedgerByHash(hash); err == nil && candidate != nil && candidate.Sequence() == seq {
 		c.adaptor.readCompletedVotes(WrapLedger(candidate), c.adaptor.Now())
 	}
 }

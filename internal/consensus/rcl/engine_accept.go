@@ -143,6 +143,7 @@ func (e *Engine) acceptLedger(result consensus.Result) {
 	}
 	e.buildInProgress = true
 	e.buildingLedgerSeq.Store(work.prevLedger.Seq() + 1)
+	e.voteBuildingSeq = work.prevLedger.Seq() + 1
 	e.setPhase(consensus.PhaseAccepted)
 	if e.acceptDeferrer != nil {
 		complete := sync.OnceFunc(func() {
@@ -209,6 +210,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	if err != nil {
 		e.buildInProgress = false
 		e.buildingLedgerSeq.Store(0)
+		e.voteBuildingSeq = 0
 		// Build/validate/store failed off-lock; unwind to Establish so the next
 		// heartbeat retries (matches the pre-offload early-return).
 		e.setPhase(consensus.PhaseEstablish)
@@ -260,6 +262,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 		)
 		e.buildInProgress = false
 		e.buildingLedgerSeq.Store(0)
+		e.voteBuildingSeq = 0
 		e.handleWrongLedger(networkID, nil)
 		return
 	}
@@ -380,6 +383,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	validations := e.proposalTracker.validationsFor(newLedger.ID())
 
 	e.buildingLedgerSeq.Store(0)
+	e.voteBuildingSeq = 0
 	e.readBuiltVotesLocked(newLedger)
 	e.notifyConsensusReachedUnlocked(newLedger, validations, roundTime)
 	e.buildInProgress = false
@@ -400,7 +404,7 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	}
 
 	// Refresh the tracker's trusted set, quorum, and negative UNL each accept,
-	// and advance the minSeq floor so far-stale validations are rejected at Add().
+	// and advance the archive floor without shortening the voting window.
 	if e.validationTracker != nil {
 		quorum := e.refreshValidationConfigDeferredLocked()
 		if newLedger.Seq() > 128 {
@@ -482,15 +486,10 @@ func (e *Engine) readBuiltVotesLocked(built consensus.Ledger) {
 	if e.validationTracker == nil || e.adaptor.IsStandalone() {
 		return
 	}
-	validated := e.validatedVoteTipLocked()
-	var tipSeq uint32
-	if validated != nil {
-		tipSeq = validated.Seq()
-	}
-	if built.Seq() <= tipSeq || e.validationTracker.ReadLedgerVotes(built, validated, e.adaptor.Now()) {
+	if e.validationTracker.ReadLedgerVotes(built, e.adaptor.Now()) {
 		return
 	}
-	id, seq := e.validationTracker.alternativeLedger(tipSeq)
+	id, seq := e.validationTracker.alternativeLedger()
 	e.readValidationVotesLocked(id, seq)
 }
 

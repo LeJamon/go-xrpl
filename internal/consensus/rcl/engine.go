@@ -89,6 +89,9 @@ type Engine struct {
 	// Lock-free acquisition guard for the actual accept job, not the whole
 	// establish phase. A parked/abandoned round must not reserve its successor.
 	buildingLedgerSeq atomic.Uint32
+	// Hash-based acceptance waits from close through our own validation.
+	// This marker is under e.mu and does not reserve acquisition work.
+	voteBuildingSeq uint32
 	// Rate-limit diagnostics for a replay result retained while its live
 	// proposing round finishes. Unlike buildingLedgerSeq, this owns no work.
 	lastDeferredRecovery consensus.LedgerID
@@ -759,6 +762,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	trusted, quorum, negativeUNL := validationConfig(e.adaptor)
 	e.validationTracker = NewValidationTracker(quorum)
 	e.validationTracker.steadyNow = e.now
+	e.validationTracker.acceptedVoteTip = timingOf(e.validatedVoteTipLocked())
 	e.nextSweep = e.now().Add(e.sweepInterval)
 	e.setValidationConfig(trusted, quorum, negativeUNL)
 	e.validationTracker.setQuorumUnavailableFunc(e.adaptor.IsQuorumUnavailable)
@@ -1795,6 +1799,7 @@ func (e *Engine) closeLedgerAt(closeTime time.Time) {
 	// Our own tx set is immediately "acquired" so dispute wiring recognizes
 	// proposals referencing our position.
 	e.acquiredTxSets[txSet.ID()] = txSet
+	e.voteBuildingSeq = e.prevLedger.Seq() + 1
 
 	// Record the set we're proposing this round for censorship detection,
 	// unless we're acquiring the correct ledger.
