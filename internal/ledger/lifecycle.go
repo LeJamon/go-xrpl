@@ -77,6 +77,7 @@ func (l *Ledger) Close(closeTime time.Time, closeFlags uint8) error {
 	l.residentRoot, l.residentFamily = stateMap.ResidentStateRoot()
 	l.txMap = txMap
 	l.header = hdr
+	l.parentRoots = nil
 	l.rules = rules
 	l.fees = settings.ApplyTo(l.fees)
 	l.state = StateClosed

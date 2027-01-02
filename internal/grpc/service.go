@@ -226,7 +226,7 @@ func (s *Server) GetLedger(ctx context.Context, req *rpcv1.GetLedgerRequest) (*r
 	}
 
 	resp := &rpcv1.GetLedgerResponse{
-		LedgerHeader: header.AddRaw(l.Header(), true),
+		LedgerHeader: header.AddRaw(l.ReadViewHeader(), true),
 		Validated:    l.IsValidated(),
 	}
 
