@@ -62,8 +62,7 @@ type Engine struct {
 	// (server_info → IsProposing) and to break an ABBA deadlock between
 	// OnValidation and GetServerInfo. Written in setMode under e.mu.
 	modeAtomic atomic.Int32
-	// lastCloseAtomic publishes statistics for the last accepted round for lock-free reads.
-	// Written from acceptLedger under e.mu via storeLastCloseLocked.
+	// Published by the acceptance worker before ledger construction starts.
 	lastCloseAtomic atomic.Pointer[lastCloseInfo]
 	// bowedOut is the per-round voluntary bow-out: the configured validator
 	// list expired, so this round neither proposes nor validates. Snapshotted
@@ -962,22 +961,7 @@ func (e *Engine) RestartRound(proposing bool) error {
 // path preserves the synchronous switched-ledger callback and its error
 // ordering for generic adaptors.
 func (e *Engine) startRoundLocked(round consensus.RoundID, proposing, recovering bool) error {
-	return e.startRoundLockedWithPreferredNotification(round, proposing, recovering, false, nil)
-}
-
-// startRoundPreparedLocked is used only after a detached preferred-ledger
-// publication has committed. Its switched-ledger notification is queued for
-// after e.mu, because the service fence must be released before callbacks or
-// relay work run.
-func (e *Engine) startRoundPreparedLocked(
-	round consensus.RoundID,
-	proposing, recovering bool,
-	preparation consensus.PreferredLedgerPreparation,
-) {
-	// The prepared branch only queues the notify-only callback, so the shared
-	// body has no fallible operation after publication. Keep the error-bearing
-	// return for the synchronous compatibility path above.
-	_ = e.startRoundLockedWithPreferredNotification(round, proposing, recovering, true, preparation)
+	return e.startRoundLockedWithPreferredNotification(round, proposing, recovering, false, nil, e.adaptor.Now())
 }
 
 // A synchronous switch can still fail. Keep the old position until it succeeds.
@@ -985,8 +969,8 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	round consensus.RoundID,
 	proposing, recovering, prepared bool,
 	preparation consensus.PreferredLedgerPreparation,
+	networkNow time.Time,
 ) error {
-	networkNow := e.adaptor.Now()
 	if recovering && e.prevLedger != nil {
 		if !prepared {
 			if err := e.adaptor.OnLedgerSwitched(e.prevLedger); err != nil {
@@ -1435,15 +1419,6 @@ func (e *Engine) recentTrustedProposerCount() int {
 	defer e.mu.RUnlock()
 	fresh := e.proposalTracker.latestFresh(e.trustedPredicate(), e.adaptor.Now(), e.timing.ProposeFreshness)
 	return len(fresh)
-}
-
-// storeLastCloseLocked publishes round-completion stats to the atomic
-// mirror. Caller must hold e.mu.
-func (e *Engine) storeLastCloseLocked() {
-	e.lastCloseAtomic.Store(&lastCloseInfo{
-		Proposers: e.state.Proposers,
-		RoundTime: e.prevRoundTime,
-	})
 }
 
 func (e *Engine) Subscribe(sub consensus.EventSubscriber) {

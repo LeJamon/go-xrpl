@@ -22,6 +22,7 @@ type ledgerAcceptWork struct {
 	closeTimeCorrect bool
 	resolution       time.Duration
 	disputedNoTxs    [][]byte
+	proposers        int
 	roundTime        time.Duration
 	roundDuration    time.Duration
 }
@@ -136,6 +137,7 @@ func (e *Engine) acceptLedger(result consensus.Result) {
 		closeTimeCorrect: closeTimeCorrect,
 		resolution:       resolution,
 		disputedNoTxs:    disputedNoTxs,
+		proposers:        e.state.Proposers,
 		roundTime:        e.currentRoundTime,
 		roundDuration:    roundDuration,
 	}
@@ -177,6 +179,7 @@ func (e *Engine) buildAcceptedLedger(work ledgerAcceptWork) (consensus.Ledger, e
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	e.lastCloseAtomic.Store(&lastCloseInfo{Proposers: work.proposers, RoundTime: work.roundTime})
 	newLedger, err := e.adaptor.BuildLedger(
 		ctx,
 		work.prevLedger,
@@ -417,8 +420,6 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 
 	// Track trusted proposer count for peer pressure in next round
 	e.prevProposers = trustedProposers
-	// Publish to the lock-free mirror for GetLastCloseInfo.
-	e.storeLastCloseLocked()
 
 	// Update state for next round
 	e.prevLedger = newLedger

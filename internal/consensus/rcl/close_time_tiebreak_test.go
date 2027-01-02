@@ -336,6 +336,67 @@ func TestReplayCloseUsesRoundStartTime(t *testing.T) {
 	require.Equal(t, early, a.lastLCL.CloseTime())
 }
 
+func TestReplayOnLedgerSwitchUsesHeartbeatTime(t *testing.T) {
+	a := &delayedHeartbeatAdaptor{
+		proposalRecordingAdaptor: &proposalRecordingAdaptor{mockAdaptor: newMockAdaptor()},
+	}
+	early := protocol.FromRippleTime(800_000_000)
+	start := early.Add(4900 * time.Millisecond)
+	a.now = start
+	peer := consensus.NodeID{2}
+	a.setTrusted([]consensus.NodeID{a.nodeID, peer})
+	e := startClosedRound(t, a, a.mockAdaptor, a.Now)
+	target := &resolutionLedger{
+		mockLedger: &mockLedger{id: consensus.LedgerID{105}, seq: 105, closeTime: early.Add(-10 * time.Second)},
+		resolution: 10 * time.Second, closeAgree: true,
+	}
+	require.NoError(t, a.StoreLedger(target))
+	round := consensus.RoundID{Seq: 106, ParentHash: target.ID()}
+	e.proposalTracker.bufferRecent(&consensus.Proposal{
+		NodeID: peer, Round: round, PreviousLedger: target.ID(),
+		CloseTime: early.Add(10 * time.Second), Timestamp: start,
+	})
+	a.delay = 200 * time.Millisecond
+	e.TimerEntry()
+	require.Equal(t, consensus.ModeSwitchedLedger, e.Mode())
+	require.Equal(t, consensus.PhaseEstablish, e.Phase())
+	require.Equal(t, start, e.state.CloseTimes.Self)
+	bows := a.bowOuts()
+	require.Len(t, bows, 1)
+	require.Equal(t, start, bows[0].Timestamp)
+	a.now = start.Add(20 * time.Second)
+	e.TimerEntry()
+	require.Equal(t, round.Seq, a.lastLCL.Seq())
+	require.Equal(t, early, a.lastLCL.CloseTime())
+}
+
+func TestLastClosePublishedBeforeFailedBuild(t *testing.T) {
+	base := newMockAdaptor()
+	base.now = protocol.FromRippleTime(800_000_000)
+	peer := consensus.NodeID{2}
+	base.setTrusted([]consensus.NodeID{base.nodeID, peer})
+	e := startClosedRound(t, base, base, base.Now)
+	round := e.state.Round
+	require.NoError(t, e.OnProposal(&consensus.Proposal{
+		NodeID: peer, Round: round, PreviousLedger: round.ParentHash, TxSet: e.ourTxSet.ID(),
+		CloseTime: base.now, Timestamp: base.now,
+	}, 1))
+	var count int
+	var elapsed time.Duration
+	base.buildLedgerErr = context.Canceled
+	base.buildLedgerHook = func() {
+		count, elapsed = e.GetLastCloseInfo()
+	}
+	base.now = base.now.Add(20 * time.Second)
+	e.TimerEntry()
+	require.Equal(t, 1, count)
+	require.Equal(t, 20*time.Second, elapsed)
+	require.Equal(t, consensus.PhaseEstablish, e.Phase())
+	after, duration := e.GetLastCloseInfo()
+	require.Equal(t, count, after)
+	require.Equal(t, elapsed, duration)
+}
+
 func TestCloseAndBowOutUseHeartbeatTime(t *testing.T) {
 	a := &delayedHeartbeatAdaptor{
 		proposalRecordingAdaptor: &proposalRecordingAdaptor{mockAdaptor: newMockAdaptor()},

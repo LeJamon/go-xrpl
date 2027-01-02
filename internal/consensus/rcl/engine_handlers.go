@@ -3,6 +3,7 @@ package rcl
 import (
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 )
@@ -481,12 +482,12 @@ func (e *Engine) switchToLedgerLocked(id consensus.LedgerID, l consensus.Ledger)
 		}
 		return false
 	}
-	return e.switchToLedgerStateLocked(id, l)
+	return e.switchToLedgerStateLocked(id, l, e.adaptor.Now())
 }
 
 // The caller has already checked the target's eligibility under e.mu.
-func (e *Engine) switchToLedgerStateLocked(id consensus.LedgerID, l consensus.Ledger) bool {
-	return e.switchToLedgerStateLockedWithNotification(id, l, false, nil)
+func (e *Engine) switchToLedgerStateLocked(id consensus.LedgerID, l consensus.Ledger, networkNow time.Time) bool {
+	return e.switchToLedgerStateLockedWithNotification(id, l, false, nil, networkNow)
 }
 
 // switchToLedgerStatePreparedLocked applies a prepared preferred-ledger
@@ -500,7 +501,7 @@ func (e *Engine) switchToLedgerStatePreparedLocked(
 	// Once TryPublish succeeds, this path has no fallible callback or service
 	// operation left. The shared helper retains a bool for the synchronous
 	// compatibility path, but a prepared publication cannot be rolled back.
-	_ = e.switchToLedgerStateLockedWithNotification(id, l, true, preparation)
+	_ = e.switchToLedgerStateLockedWithNotification(id, l, true, preparation, e.adaptor.Now())
 }
 
 func (e *Engine) switchToLedgerStateLockedWithNotification(
@@ -508,6 +509,7 @@ func (e *Engine) switchToLedgerStateLockedWithNotification(
 	l consensus.Ledger,
 	prepared bool,
 	preparation consensus.PreferredLedgerPreparation,
+	networkNow time.Time,
 ) bool {
 	// A validated-ledger completion can race with the normal consensus commit:
 	// by the time the router hands the locally-held ledger back to us, it may
@@ -529,9 +531,8 @@ func (e *Engine) switchToLedgerStateLockedWithNotification(
 	nextRound := consensus.RoundID{Seq: l.Seq() + 1, ParentHash: l.ID()}
 	proposing := e.adaptor.IsValidator() &&
 		e.adaptor.GetOperatingMode() == consensus.OpModeFull
-	if prepared {
-		e.startRoundPreparedLocked(nextRound, proposing, true, preparation)
-	} else if err := e.startRoundLocked(nextRound, proposing, true); err != nil {
+	err := e.startRoundLockedWithPreferredNotification(nextRound, proposing, true, prepared, preparation, networkNow)
+	if err != nil {
 		e.prevLedger = previousLedger
 		e.wrongLedgerID = previousWrongLedgerID
 		slog.Error("Failed to switch to acquired ledger",
