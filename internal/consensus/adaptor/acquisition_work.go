@@ -1076,8 +1076,7 @@ func (c *catchupReplayCoordinator) handleAcquisitionWorkResult(result acquisitio
 		}
 		return
 	}
-	if result.retryBase && len(result.requests) == 0 && len(result.stateIDs) == 0 && len(result.txIDs) == 0 &&
-		ledger.State() == inbound.StateWantBase {
+	if result.retryBase && ledger.NeedsHeader() {
 		c.requestAcquisitionBase(ledger)
 	}
 	for _, reply := range result.replies {

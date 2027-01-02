@@ -6,7 +6,6 @@ import (
 	"math/rand/v2"
 
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
-	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -219,7 +218,7 @@ func (c *catchupReplayCoordinator) addPeerToActiveAcquisitions(peerID uint64) {
 		if !ledger.AddPeerBounded(peerID, acquisitionPeerStart) {
 			continue
 		}
-		if ledger.State() == inbound.StateWantBase {
+		if ledger.NeedsHeader() {
 			c.admission.requestLedgerBaseFromPeer(ledger, peerID, "failed to request ledger base from added peer", c.onPeerDisconnect)
 			continue
 		}

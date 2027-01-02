@@ -2,11 +2,31 @@ package adaptor
 
 import (
 	"testing"
+	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/stretchr/testify/require"
 )
+
+func TestAcquisitionTimeoutRetriesMissingRoot(t *testing.T) {
+	f := newRouterFixture(t, withEngine(&mockEngine{}))
+	closed := f.svc.GetClosedLedger()
+	ledger := inbound.New(closed.Hash(), closed.Sequence(), 7, serveTestLogger())
+	require.True(t, ledger.NeedsHeader())
+	require.NoError(t, ledger.GotBase(f.router.buildLedgerBaseNodes(t.Context(), closed)[:1]))
+	require.False(t, ledger.NeedsHeader())
+	now := ledger.Now()
+	require.Equal(t, inbound.TimerRefresh, ledger.OnTimer(now.Add(time.Hour)))
+	require.Equal(t, inbound.TimerEscalate, ledger.OnTimer(now.Add(2*time.Hour)))
+	f.router.catchupReplay.escalateAcquisition(ledger)
+	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
+	calls := f.net.calls("RequestStateNodes")
+	require.Len(t, calls, 1)
+	require.Equal(t, [][]byte{shamap.NodeID{}.Bytes()}, calls[0].nodes)
+	require.True(t, calls[0].indirect)
+}
 
 func TestAcquisitionWorkHeaderOnlyRequestsStateRoot(t *testing.T) {
 	source := shamap.New(shamap.TypeState)

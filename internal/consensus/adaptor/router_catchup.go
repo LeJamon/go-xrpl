@@ -678,7 +678,7 @@ func (c *catchupReplayCoordinator) ensureCatchupAcquisitionWithPriority(
 }
 
 func (c *catchupReplayCoordinator) refreshCatchupAcquisitionPeer(il *inbound.Ledger, peerID uint64) {
-	if peerID == 0 || il.State() != inbound.StateWantBase || slices.Contains(il.Peers(), peerID) {
+	if peerID == 0 || !il.NeedsHeader() || slices.Contains(il.Peers(), peerID) {
 		return
 	}
 	c.admission.requestLedgerBase(il, peerID, "failed to request ledger base from replacement peer")
@@ -1851,10 +1851,7 @@ func (c *catchupReplayCoordinator) handleInboundLedgerDataOwned(
 			return true, false
 		}
 
-		if il.State() == inbound.StateWantBase {
-			if useful > 0 {
-				c.requestAcquisitionBase(il)
-			}
+		if useful == 0 {
 			return true, false
 		}
 
@@ -2046,7 +2043,7 @@ func (c *catchupReplayCoordinator) retryMissingAcquisitionNodes(
 // stall it), arm a one-shot fetch-pack, and once aggressive ask the peer set
 // for the missing nodes by content hash.
 func (c *catchupReplayCoordinator) escalateAcquisition(il *inbound.Ledger) bool {
-	if il.State() == inbound.StateWantBase {
+	if il.NeedsHeader() {
 		c.broadenAcquisitionPeers(il)
 		c.requestAcquisitionBase(il)
 		return false

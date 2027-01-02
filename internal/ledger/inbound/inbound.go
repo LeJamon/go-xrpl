@@ -171,6 +171,7 @@ type Ledger struct {
 	lastTimer           time.Time
 	lastProgressReport  time.Time
 	progress            bool
+	checkingLocal       bool
 	timeouts            int
 	consecutiveTimeouts int
 	byHash              bool
@@ -448,6 +449,12 @@ func (l *Ledger) State() State {
 	return l.state
 }
 
+func (l *Ledger) NeedsHeader() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.state == StateWantBase && l.header == nil
+}
+
 // PeerID returns the primary source peer (the one the acquisition started on).
 func (l *Ledger) PeerID() uint64 {
 	l.mu.Lock()
@@ -476,7 +483,7 @@ func (l *Ledger) AddPeer(peerID uint64) bool {
 func (l *Ledger) AddPeerBounded(peerID uint64, max int) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if slices.Contains(l.peers, peerID) {
+	if l.checkingLocal || slices.Contains(l.peers, peerID) {
 		return false
 	}
 	if max > 0 && len(l.peers) >= max {
@@ -614,7 +621,7 @@ func (l *Ledger) Now() time.Time {
 func (l *Ledger) TimerDue(now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.state != StateComplete && l.state != StateFailed && now.Sub(l.lastTimer) >= acquireTimerInterval
+	return !l.checkingLocal && l.state != StateComplete && l.state != StateFailed && now.Sub(l.lastTimer) >= acquireTimerInterval
 }
 
 // OnTimer escalates due no-progress intervals and fails after the consecutive
@@ -623,7 +630,7 @@ func (l *Ledger) OnTimer(now time.Time) TimerAction {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if l.state == StateComplete || l.state == StateFailed {
+	if l.checkingLocal || l.state == StateComplete || l.state == StateFailed {
 		return TimerNone
 	}
 	if now.Sub(l.lastTimer) < acquireTimerInterval {
