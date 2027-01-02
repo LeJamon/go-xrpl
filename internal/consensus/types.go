@@ -276,23 +276,22 @@ type Validation struct {
 	// ServerVersion is sfServerVersion — the validator's build
 	// version, encoded as rippled's 64-bit packed version number.
 	// Rippled attaches this to the first validation per peer session.
-	// Zero means "not included".
-	ServerVersion uint64
+	ServerVersion        uint64
+	serverVersionPresent bool
 
 	// ValidatedHash is sfValidatedHash — the hash of the most
 	// recent ledger THIS validator considers fully validated at the
 	// time of signing (rippled RCLConsensus.cpp:858-859). Emitted when
 	// the featureHardenedValidations amendment is enabled on the
 	// parent. Peers use this as an additional fork-detection signal.
-	// Zero-hash means "not included".
-	ValidatedHash [32]byte
+	ValidatedHash        [32]byte
+	validatedHashPresent bool
 
 	// Amendments is sfAmendments — the list of amendment IDs this
 	// validator wishes to vote FOR on the current flag ledger. Only
 	// populated on flag ledgers (seq % 256 == 0) when the validator
 	// has amendments to propose (rippled RCLConsensus.cpp:886-894).
-	// Empty means either not a flag ledger or no amendments to vote
-	// on.
+	// Nil means the field is absent.
 	Amendments [][32]byte
 
 	// Fee-voting fields. Pre-XRPFees validations use the unsigned legacy
@@ -365,6 +364,28 @@ func (v *Validation) SetConsensusHash(hash [32]byte) {
 // populated by a legacy non-zero struct literal.
 func (v *Validation) HasConsensusHash() bool {
 	return v != nil && (v.consensusHashPresent || v.ConsensusHash != ([32]byte{}))
+}
+
+// SetServerVersion records sfServerVersion as present, including when it is zero.
+func (v *Validation) SetServerVersion(version uint64) {
+	v.ServerVersion = version
+	v.serverVersionPresent = true
+}
+
+// HasServerVersion reports whether sfServerVersion is present.
+func (v *Validation) HasServerVersion() bool {
+	return v != nil && (v.serverVersionPresent || v.ServerVersion != 0)
+}
+
+// SetValidatedHash records sfValidatedHash as present, including when it is zero.
+func (v *Validation) SetValidatedHash(hash [32]byte) {
+	v.ValidatedHash = hash
+	v.validatedHashPresent = true
+}
+
+// HasValidatedHash reports whether sfValidatedHash is present.
+func (v *Validation) HasValidatedHash() bool {
+	return v != nil && (v.validatedHashPresent || v.ValidatedHash != ([32]byte{}))
 }
 
 const (

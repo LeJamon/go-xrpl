@@ -49,6 +49,7 @@ func TestWebSocketSubscribeDeliversRequestAPIVersion(t *testing.T) {
 		closeTime := uint32(0)
 		p.PublishValidation(&ValidationEvent{
 			Type:                "validationReceived",
+			Amendments:          []string{},
 			Data:                "ABCD",
 			Flags:               1,
 			Full:                true,
@@ -67,6 +68,7 @@ func TestWebSocketSubscribeDeliversRequestAPIVersion(t *testing.T) {
 		var payload map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(data, &payload))
 		require.Equal(t, `"validationReceived"`, string(payload["type"]))
+		require.Equal(t, `[]`, string(payload["amendments"]))
 		if apiVersion == types.ApiVersion1 {
 			require.Equal(t, `"42"`, string(payload["ledger_index"]))
 			return

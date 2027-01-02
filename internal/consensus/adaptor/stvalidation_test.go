@@ -642,6 +642,38 @@ func TestSignValidation_ExplicitZeroConsensusHashRoundTrip(t *testing.T) {
 	require.NoError(t, verifyValidation(parsed))
 }
 
+func TestSignValidation_ZeroOptionalFieldsRoundTrip(t *testing.T) {
+	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
+	require.NoError(t, err)
+	validation := buildTestValidation()
+	validation.SetServerVersion(0)
+	validation.SetValidatedHash([32]byte{})
+	validation.Amendments = [][32]byte{}
+	require.NoError(t, identity.SignValidation(validation))
+
+	parsed, err := parseSTValidation(validationToMessage(validation).Validation)
+	require.NoError(t, err)
+	require.NoError(t, verifyValidation(parsed))
+	assert.True(t, parsed.HasServerVersion())
+	assert.True(t, parsed.HasValidatedHash())
+	assert.NotNil(t, parsed.Amendments)
+
+	wire := parsed.Raw
+	canonical, err := CanonicalSTValidation(parsed)
+	require.NoError(t, err)
+	assert.Equal(t, wire, canonical)
+	parsed.Raw = nil
+	reencoded, err := CanonicalSTValidation(parsed)
+	require.NoError(t, err)
+	assert.Equal(t, wire, reencoded)
+
+	absent, err := parseSTValidation(serializeSTValidation(buildTestValidation()))
+	require.NoError(t, err)
+	assert.False(t, absent.HasServerVersion())
+	assert.False(t, absent.HasValidatedHash())
+	assert.Nil(t, absent.Amendments)
+}
+
 // TestSFieldTypeCodes_MatchRippled pins R6b.4: every type constant in
 // stvalidation.go must match rippled's SField.h values. Off-by-N is
 // latent only until a validation field of that type is added; a future

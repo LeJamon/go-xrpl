@@ -608,6 +608,21 @@ func TestGetAmendmentVote_FiltersUnknownAndObsoleteEntries(t *testing.T) {
 	assert.NotContains(t, votes, all[vetoedIndex].ID)
 }
 
+func TestGetAmendmentVote_NoVoteOmitsAmendmentsField(t *testing.T) {
+	table := amendment.NewTable()
+	for _, feature := range amendment.AllFeatures() {
+		table.Veto(feature.ID)
+	}
+	a := New(Config{Table: table})
+	require.NotEmpty(t, a.currentAmendmentStances())
+
+	validation := buildTestValidation()
+	validation.Amendments = a.GetAmendmentVote(nil)
+	parsed, err := parseSTValidation(serializeSTValidation(validation))
+	require.NoError(t, err)
+	assert.Nil(t, parsed.Amendments)
+}
+
 // TestAmendmentStances_ConfigCannotOverrideObsolete pins rippled's
 // Table.cpp:728-733 contract: persistVote refuses to flip
 // an obsolete amendment's vote. Listing such an amendment in

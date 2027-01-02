@@ -101,7 +101,7 @@ func (s *Service) PrepareStateRetention(
 
 // A canonical hash proves ancestry but not that both trees survived rotation.
 // Pin the generation through verification and publication of the boundary.
-func (s *Service) tryRestoreRetainedLedger(ctx context.Context, tip *ledger.Ledger, seq uint32) (*ledger.Ledger, error) {
+func (s *Service) tryRestoreRetainedLedger(ctx context.Context, seq uint32, hash [32]byte) (*ledger.Ledger, error) {
 	store := s.nodeStore.capabilities()
 	if store.durableSnapshot == nil || store.generations == nil || s.shamapFamily == nil {
 		return nil, nil
@@ -112,6 +112,10 @@ func (s *Service) tryRestoreRetainedLedger(ctx context.Context, tip *ledger.Ledg
 	if floor <= 1 || seq != floor-1 {
 		return nil, nil
 	}
+	if !s.restoringRetained.CompareAndSwap(false, true) {
+		return nil, nil
+	}
+	defer s.restoringRetained.Store(false)
 	_, release, err := store.durableSnapshot.AcquireDurableSnapshot(ctx)
 	if err != nil {
 		return nil, err
@@ -121,13 +125,6 @@ func (s *Service) tryRestoreRetainedLedger(ctx context.Context, tip *ledger.Ledg
 		return nil, nil
 	}
 
-	hash, known, err := s.canonicalLedgerHashFromTip(ctx, tip, seq)
-	if err != nil {
-		return nil, err
-	}
-	if !known {
-		return nil, svcerr.ErrLedgerNotFound
-	}
 	retained, err := s.loadVerifiedStoredLedgerByHash(ctx, hash)
 	if errors.Is(err, errStoredLedgerUnavailable) || isUnavailableSHAMapNode(err) {
 		return nil, svcerr.ErrLedgerNotFound
@@ -138,6 +135,12 @@ func (s *Service) tryRestoreRetainedLedger(ctx context.Context, tip *ledger.Ledg
 	if retained.Sequence() != seq {
 		return nil, svcerr.ErrLedgerNotFound
 	}
+	// The tip can advance during the walk, so prove the hash against the current one.
+	tip := s.GetValidatedLedger()
+	canonical, known, err := s.canonicalLedgerHashFromTip(ctx, tip, seq)
+	if err != nil || !known || canonical != hash {
+		return nil, nil
+	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -147,13 +150,13 @@ func (s *Service) tryRestoreRetainedLedger(ctx context.Context, tip *ledger.Ledg
 		return nil, err
 	}
 	if s.validatedLedger != tip || s.completeLedgerFloor != floor {
-		return nil, svcerr.ErrLedgerNotFound
+		return nil, nil
 	}
 	if existing, ok := s.completeLedgerHashes[seq]; ok && existing != hash {
-		return nil, svcerr.ErrLedgerNotFound
+		return nil, nil
 	}
 	if _, pending := s.completeLedgerTokens[seq]; pending {
-		return nil, svcerr.ErrLedgerNotFound
+		return nil, nil
 	}
 	s.completeLedgerHashes[seq] = hash
 	s.completedLedgers.add(seq)

@@ -1774,6 +1774,12 @@ func (s *Service) lookupLedgerBySequenceContext(ctx context.Context, seq uint32)
 	s.mu.RLock()
 	s.historyComponent.mu.RLock()
 	history = s.ledgerHistory[seq]
+	if (history == nil || !history.IsValidated()) && (s.validatedLedger == nil || seq > s.validatedLedger.Sequence()) {
+		history = nil
+		if s.closedLedger != nil && s.closedLedger.Sequence() == seq {
+			history = s.closedLedger
+		}
+	}
 	if current := s.currentOpenLedgerLocked(); current != nil && current.Sequence() == seq {
 		open = current
 	}
@@ -1842,22 +1848,26 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 	if err != nil {
 		return nil, err
 	}
+	missErr := svcerr.ErrLedgerNotFound
 	if tip := s.GetValidatedLedger(); tip != nil && tip.IsValidated() && seq <= tip.Sequence() {
 		if seq == tip.Sequence() {
 			return tip, nil
 		}
-		if !complete {
-			retained, err := s.tryRestoreRetainedLedger(ctx, tip, seq)
+		canonical, known, err := s.canonicalLedgerHashFromTip(ctx, tip, seq)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err != nil {
+			missErr = err
+		}
+		if known && !complete {
+			retained, err := s.tryRestoreRetainedLedger(ctx, seq, canonical)
 			if err != nil || retained != nil {
 				return retained, err
 			}
-			if history == nil && open == nil && hash != ([32]byte{}) && s.nodeStore != nil && s.shamapFamily != nil {
-				return s.lookupEvictedHistory(ctx, tip, seq, hash)
-			}
 		}
-		canonical, known, err := s.canonicalLedgerHashFromTip(ctx, tip, seq)
-		if err != nil {
-			return nil, err
+		if !complete && history == nil && open == nil && hash != ([32]byte{}) && s.nodeStore != nil && s.shamapFamily != nil {
+			return s.lookupEvictedHistory(ctx, tip, seq, hash)
 		}
 		switch {
 		case known && history != nil && history.Hash() == canonical:
@@ -1886,7 +1896,7 @@ func (s *Service) getLedgerBySequence(ctx context.Context, seq uint32) (*ledger.
 		return open, nil
 	}
 	if !complete || s.nodeStore == nil || s.shamapFamily == nil {
-		return nil, svcerr.ErrLedgerNotFound
+		return nil, missErr
 	}
 
 	if err := ctx.Err(); err != nil {

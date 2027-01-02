@@ -238,7 +238,7 @@ func assertSuccessorReadersAndGate(t *testing.T, svc *Service, oldClosed *ledger
 	t.Helper()
 	reads := make(chan error, 1)
 	go func() {
-		if _, err := svc.GetLedgerBySequence(oldClosed.Sequence()); err != nil {
+		if _, err := svc.GetLedgerByHash(oldClosed.Hash()); err != nil {
 			reads <- err
 			return
 		}

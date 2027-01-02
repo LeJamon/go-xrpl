@@ -94,14 +94,12 @@ func buildValidationEvent(e *consensus.ValidationReceivedEvent, manifests *manif
 			}
 		}
 	}
-	if v.Cookie != 0 {
-		ev.Cookie = strconv.FormatUint(v.Cookie, 10)
-	}
+	ev.Cookie = strconv.FormatUint(v.Cookie, 10)
 	if v.HasLoadFee() {
 		loadFee := v.LoadFee
 		ev.LoadFee = &loadFee
 	}
-	if v.ServerVersion != 0 {
+	if v.HasServerVersion() {
 		ev.ServerVersion = strconv.FormatUint(v.ServerVersion, 10)
 	}
 	if v.HasBaseFee() {
@@ -122,13 +120,13 @@ func buildValidationEvent(e *consensus.ValidationReceivedEvent, manifests *manif
 	if amount, ok := v.ReserveIncrementDropsVote(); ok {
 		ev.ReserveInc = jsonClippedXRPAmount(amount.Drops())
 	}
-	if len(v.Amendments) > 0 {
+	if v.Amendments != nil {
 		ev.Amendments = make([]string, len(v.Amendments))
 		for i, a := range v.Amendments {
 			ev.Amendments[i] = protocol.UpperHex(a[:])
 		}
 	}
-	if v.ValidatedHash != [32]byte{} {
+	if v.HasValidatedHash() {
 		ev.ValidatedHash = protocol.UpperHex(v.ValidatedHash[:])
 	}
 	return ev, nil

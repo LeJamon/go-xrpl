@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
@@ -97,6 +98,7 @@ type historyComponent struct {
 	stateBaseMutationEpoch      uint64
 
 	nextCompleteLedgerToken uint64
+	restoringRetained       atomic.Bool
 	sweepMu                 sync.Mutex
 	sweepCancel             context.CancelFunc
 	sweepDone               chan struct{}
