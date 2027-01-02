@@ -557,6 +557,14 @@ func buildServerInfo(ctx *types.RpcContext, human bool) map[string]any {
 		haveLedger = true
 	}
 
+	var offset time.Duration
+	if human && haveLedger && services.CloseTimeOffset() != nil {
+		offset = services.CloseTimeOffset()().Truncate(time.Second)
+		if !serverInfo.HaveValidated {
+			now = now.Add(offset)
+		}
+	}
+
 	if haveLedger {
 		age, ageOK := ledgerAge(ledgerCloseTime, now)
 		var ledger map[string]any
@@ -574,15 +582,8 @@ func buildServerInfo(ctx *types.RpcContext, human bool) map[string]any {
 			// preserving the two's-complement bit pattern — so a negative
 			// offset surfaces as a large positive number. Match that wire
 			// shape rather than emit a signed value.
-			if services != nil && services.CloseTimeOffset() != nil {
-				offset := services.CloseTimeOffset()()
-				abs := offset
-				if abs < 0 {
-					abs = -abs
-				}
-				if abs >= closeTimeOffsetThreshold {
-					ledger["close_time_offset"] = uint32(int32(offset / time.Second))
-				}
+			if offset.Abs() >= closeTimeOffsetThreshold {
+				ledger["close_time_offset"] = uint32(int32(offset / time.Second))
 			}
 			// Age handling differs by branch (NetworkOPs.cpp:2952-2969):
 			// validated → always emit (0 when unknown / too old);
