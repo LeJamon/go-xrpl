@@ -163,6 +163,7 @@ type Adaptor struct {
 	// is distinct from it when multiple publishers are configured.
 	unlBlocked        func() bool
 	quorumUnavailable func() bool
+	unlExpired        func() bool
 	refreshUNL        func() func()
 	// listedFn resolves validator-list membership (Aggregator.IsListed).
 	listedFn func(consensus.NodeID) bool
@@ -397,6 +398,8 @@ type Config struct {
 	// Validator-list hooks, all nil when no publisher lists are configured.
 	// UNLBlocked reports the publisher-list lock-down (nil: never blocked).
 	UNLBlocked func() bool
+	// UNLExpired reports a missing or expired publisher list (nil: never).
+	UNLExpired func() bool
 	// QuorumUnavailable reports that publisher availability makes a safe
 	// validation quorum unachievable (nil: never).
 	QuorumUnavailable func() bool
@@ -534,6 +537,7 @@ func New(cfg Config) *Adaptor {
 		relayValidations:   cfg.RelayValidations,
 		relayProposals:     cfg.RelayProposals,
 		unlBlocked:         cfg.UNLBlocked,
+		unlExpired:         cfg.UNLExpired,
 		quorumUnavailable:  cfg.QuorumUnavailable,
 		refreshUNL:         cfg.RefreshUNL,
 		listedFn:           cfg.Listed,

@@ -1,10 +1,14 @@
 package adaptor
 
 import (
+	"slices"
 	"sync/atomic"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/codec/addresscodec"
+	"github.com/LeJamon/go-xrpl/config"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/stretchr/testify/require"
 )
 
 func TestComponentsValidateValidatorReload(t *testing.T) {
@@ -129,5 +133,51 @@ func TestComponentsSerializesStaticAndPublisherTrustUpdates(t *testing.T) {
 	}
 	if _, ok := trusted[oldPublisher]; ok {
 		t.Fatal("stale publisher validator remained trusted")
+	}
+}
+
+func TestOwnKeyInValidatorsAddsNoValidator(t *testing.T) {
+	token := newTokenFixture(t, 0x55, 3)
+	encode := func(key [33]byte) string {
+		t.Helper()
+		encoded, err := addresscodec.EncodeNodePublicKey(key[:])
+		require.NoError(t, err)
+		return encoded
+	}
+	peers := make([]string, 4)
+	for i := range peers {
+		peers[i] = encode(makeRawMasterKey(byte(0x10 + i)))
+	}
+	for _, tt := range []struct {
+		name string
+		own  []string
+	}{
+		{name: "not listed"},
+		{name: "master key", own: []string{encode(token.masterPub)}},
+		{name: "signing key", own: []string{encode(token.signingPub)}},
+		{name: "both keys", own: []string{encode(token.signingPub), encode(token.masterPub)}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &config.Config{DatabasePath: t.TempDir(), ValidatorToken: token.tokenBlock}
+			cfg.Validators.Validators = slices.Concat(tt.own, peers)
+			c, err := NewFromConfig(t.Context(), cfg, newTestService(t), nil, Resources{})
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, c.Stop()) })
+
+			check := func() {
+				t.Helper()
+				trusted, quorum := c.Adaptor.GetTrustedValidatorsAndQuorum()
+				require.Len(t, trusted, 5)
+				require.Contains(t, trusted, c.identity.NodeID)
+				require.Equal(t, 4, quorum)
+				require.Len(t, c.StaticTrustedMasterKeys(), 4)
+			}
+			check()
+
+			nodes, masters, err := ParseValidatorKeysWithMaster(cfg)
+			require.NoError(t, err)
+			c.ReloadStaticValidators(nodes, masters)
+			check()
+		})
 	}
 }

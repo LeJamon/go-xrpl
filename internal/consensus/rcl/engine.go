@@ -1019,7 +1019,7 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 	// not emit partials on stale trust either. Amendment-blocked nodes skip
 	// the check (rippled gates it on validating_, already false for them).
 	bowedOut := e.adaptor.IsValidator() && !e.adaptor.IsStandalone() &&
-		!e.adaptor.IsAmendmentBlocked() && e.adaptor.IsUNLBlocked()
+		!e.adaptor.IsAmendmentBlocked() && (e.adaptor.IsUNLBlocked() || e.adaptor.IsUNLExpired())
 	if bowedOut {
 		slog.Error("Voluntarily bowing out of consensus process because of an expired validator list.",
 			"t", "consensus",

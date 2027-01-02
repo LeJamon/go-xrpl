@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -304,6 +305,75 @@ func TestAggregator_ApplyList_Threshold_TwoOfThree(t *testing.T) {
 		if masters[i] != expected[i] {
 			t.Fatalf("trusted[%d] mismatch", i)
 		}
+	}
+}
+
+func TestAggregatorUNLExpiry(t *testing.T) {
+	start := fixedClock()()
+	hour := func(n int) time.Time { return start.Add(time.Duration(n) * time.Hour) }
+	type step = func(*testing.T, *list.Aggregator, *publisherFixture)
+	apply := func(sequence uint32, effective, expiration time.Time, want list.Disposition) step {
+		return func(t *testing.T, agg *list.Aggregator, pub *publisherFixture) {
+			t.Helper()
+			blob, sig := pub.signList(t, sequence, effective.Unix(), expiration.Unix(), [][33]byte{derivedValidatorKey(0x10)})
+			require.Equal(t, want, mustApply(t, agg, pub.manifestB64, blob, sig))
+		}
+	}
+	live := apply(1, hour(-1), hour(2), list.Accepted)
+	revoke := func(t *testing.T, agg *list.Aggregator, pub *publisherFixture) {
+		t.Helper()
+		raw := base64.StdEncoding.EncodeToString(buildRevocation(t, pub.masterPub, pub.masterPriv))
+		require.Equal(t, list.Untrusted, mustApply(t, agg, []byte(raw), nil, nil))
+		require.True(t, slices.ContainsFunc(agg.PublisherSnapshot(), func(p list.PublisherInfo) bool {
+			return p.MasterKey == list.PublisherKey(pub.masterPub) && p.Status == list.StatusRevoked
+		}))
+	}
+
+	for _, tc := range []struct {
+		name       string
+		publishers [][]step
+		expired    []bool
+	}{
+		{"no publisher", nil, []bool{false, false, false}},
+		{"never fetched", [][]step{{}}, []bool{true, true, true}},
+		{"live until its expiration", [][]step{{live}}, []bool{false, false, true}},
+		{"expired on arrival", [][]step{{apply(1, hour(-2), hour(-1), list.Expired)}}, []bool{true, true, true}},
+		{"expiring this second", [][]step{{apply(1, hour(-2), hour(0), list.Expired)}}, []bool{false, true, true}},
+		{"future list only", [][]step{{apply(1, hour(1), hour(3), list.Pending)}}, []bool{true, false, false}},
+		{"followed by a future list", [][]step{{apply(1, hour(-1), hour(1), list.Accepted), apply(2, hour(1), hour(9), list.Pending)}}, []bool{false, false, false}},
+		{"gap before a future list", [][]step{{apply(1, hour(-1), hour(1), list.Accepted), apply(2, hour(2), hour(9), list.Pending)}}, []bool{false, true, false}},
+		{"one of three missing", [][]step{{live}, {live}, {}}, []bool{true, true, true}},
+		{"first expiration", [][]step{{live}, {apply(1, hour(-1), hour(1), list.Accepted)}}, []bool{false, true, true}},
+		{"revoked with a list", [][]step{{live, revoke}, {apply(1, hour(-1), hour(9), list.Accepted)}}, []bool{false, false, true}},
+		{"revoked without a list", [][]step{{live}, {revoke}}, []bool{true, true, true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := start
+			keys := make([]list.PublisherKey, len(tc.publishers))
+			pubs := make([]*publisherFixture, len(tc.publishers))
+			for i := range tc.publishers {
+				pubs[i] = newPublisher(t, byte(0x20+2*i), byte(0x21+2*i))
+				keys[i] = list.PublisherKey(pubs[i].masterPub)
+			}
+			agg, err := list.New(list.Config{
+				PublisherKeys:        keys,
+				StaticValidatorCount: 1,
+				ValidatorManifests:   manifest.NewCache(),
+				PublisherManifests:   manifest.NewCache(),
+				Clock:                func() time.Time { return now },
+			})
+			require.NoError(t, err)
+			for i, steps := range tc.publishers {
+				for _, run := range steps {
+					run(t, agg, pubs[i])
+				}
+			}
+			for i, want := range tc.expired {
+				now = hour(i).Add(time.Duration(i) * time.Second)
+				agg.Tick()
+				require.Equal(t, want, agg.IsUNLExpired(), "after %s", now.Sub(start))
+			}
+		})
 	}
 }
 

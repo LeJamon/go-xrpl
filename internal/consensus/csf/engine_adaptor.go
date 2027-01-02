@@ -1297,6 +1297,10 @@ func (p *Peer) IsUNLBlocked() bool {
 	return false
 }
 
+func (p *Peer) IsUNLExpired() bool {
+	return false
+}
+
 func (p *Peer) RefreshUNLState() func() { return nil }
 
 func (p *Peer) GetCookie() uint64 {

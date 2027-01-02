@@ -564,6 +564,10 @@ func (a *mockAdaptor) IsUNLBlocked() bool {
 	return a.unlBlocked
 }
 
+func (a *mockAdaptor) IsUNLExpired() bool {
+	return false
+}
+
 func (a *mockAdaptor) RefreshUNLState() func() {
 	a.mu.RLock()
 	fn, afterUnlock := a.onRefreshUNL, a.afterRefreshUNL

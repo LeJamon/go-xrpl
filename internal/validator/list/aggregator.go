@@ -319,6 +319,7 @@ type Aggregator struct {
 	// quorumUnavailable tracks rippled's stricter calculateQuorum cutoff,
 	// which can differ from unlBlocked with multiple publishers.
 	quorumUnavailable atomic.Bool
+	unlExpired        atomic.Bool
 
 	// clock returns the wall-clock time the aggregator uses to gate
 	// effective / expiration comparisons. Overridable for tests.
@@ -585,6 +586,10 @@ func (a *Aggregator) HasConfiguredPublishers() bool {
 // publisher stays healthy — a state a stateless snapshot cannot reproduce.
 func (a *Aggregator) IsUNLBlocked() bool {
 	return a.unlBlocked.Load()
+}
+
+func (a *Aggregator) IsUNLExpired() bool {
+	return a.unlExpired.Load()
 }
 
 // IsQuorumUnavailable reports whether too many configured publisher lists are
@@ -948,7 +953,11 @@ func (a *Aggregator) recomputeAndEmitLocked() {
 	blocked := a.unlBlocked.Load()
 	good := true
 	unavailable := 0
+	expired := false
 	for _, s := range a.state {
+		if s.Expiration.IsZero() || s.Expiration.Unix() < now.Unix() {
+			expired = true
+		}
 		if s.Status == StatusAvailable && !s.Expiration.IsZero() && !s.Expiration.After(now) {
 			s.Status = StatusExpired
 			s.Validators = nil
@@ -985,6 +994,7 @@ func (a *Aggregator) recomputeAndEmitLocked() {
 		blocked = true
 	}
 	blockedChanged := a.unlBlocked.Swap(blocked) != blocked
+	a.unlExpired.Store(expired)
 
 	previousQuorumUnavailable := a.quorumUnavailable.Load()
 	errorThreshold := min(a.threshold, len(a.publishers)-a.threshold+1)
