@@ -148,6 +148,56 @@ func TestStandaloneAcquisitionExpires(t *testing.T) {
 	require.Equal(t, 2, starts)
 }
 
+func TestTrackerRetainedFailureBlocksAllCreatorsUntilSweep(t *testing.T) {
+	clock := inboundtest.NewFakeClock(time.Unix(1_700_000_000, 0))
+	tracker := NewTrackerWithClockAndSweepInterval(clock, time.Nanosecond)
+	hash := [32]byte{0x43}
+	starts := 0
+	start := func(l *Ledger) {
+		require.True(t, tracker.mu.TryLock(), "peer I/O must run outside the tracker lock")
+		tracker.mu.Unlock()
+		require.Same(t, l, tracker.Find(hash))
+		starts++
+	}
+	factory := func() *Ledger { return NewGeneric(hash, 0, 0, nil, WithClock(clock)) }
+	_, ok := tracker.Request(hash, 0, factory, start)
+	require.True(t, ok)
+	tracker.Remove(hash, false)
+	failed, ok := tracker.Request(hash, 0, factory, start)
+	require.True(t, ok)
+	require.Equal(t, true, failed["failed"])
+	checkRetained := func() {
+		t.Helper()
+		tracker.Track(NewHistory(hash, 42, 7, nil))
+		l, created := tracker.GetOrCreateWithSequence(hash, 42, func() *Ledger {
+			t.Fatal("a retained failure must block creation")
+			return nil
+		})
+		require.False(t, created)
+		require.Nil(t, l)
+		progress, ok := tracker.Request(hash, 42, factory, start)
+		require.True(t, ok)
+		require.Equal(t, failed, progress)
+		require.Equal(t, 1, starts)
+		require.Nil(t, tracker.Find(hash))
+	}
+
+	clock.Advance(terminalRetention - time.Nanosecond)
+	tracker.Sweep()
+	checkRetained()
+	clock.Advance(time.Nanosecond)
+	tracker.Sweep()
+	checkRetained()
+	clock.Advance(time.Nanosecond)
+	checkRetained()
+	tracker.Sweep()
+
+	retry, ok := tracker.Request(hash, 0, factory, start)
+	require.True(t, ok)
+	require.NotContains(t, retry, "failed")
+	require.Equal(t, 2, starts)
+}
+
 type trackerBlockingFamily struct {
 	base    shamap.Family
 	entered chan struct{}

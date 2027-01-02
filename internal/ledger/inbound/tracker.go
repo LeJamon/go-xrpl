@@ -21,7 +21,7 @@ const defaultTrackerSweepInterval = time.Minute
 // Tracker aggregates the in-flight classic ledger acquisitions and a short
 // history of recent failures, producing the JSON snapshot served by the
 // fetch_info RPC. It is the go-xrpl analogue of rippled's InboundLedgers:
-// the router registers each legacy acquisition via Track, and Tracker reads
+// the router registers each legacy acquisition by hash, and Tracker reads
 // the acquisitions' own mutex-guarded state to build the snapshot — so it is
 // safe to query from an RPC goroutine while the router drives acquisition
 // from its own goroutine.
@@ -74,18 +74,12 @@ func NewTrackerWithClockAndSweepInterval(clock Clock, interval time.Duration) *T
 	}
 }
 
-// Track registers an acquisition. The owner must finalize it with Remove.
+// Track registers an acquisition if its hash is available.
 func (t *Tracker) Track(l *Ledger) {
-	if t == nil || l == nil {
+	if l == nil {
 		return
 	}
-	t.mu.Lock()
-	if t.stopped {
-		t.mu.Unlock()
-		return
-	}
-	t.active[l.Hash()] = l
-	t.mu.Unlock()
+	t.GetOrCreate(l.Hash(), func() *Ledger { return l })
 }
 
 // Find returns the in-flight acquisition for hash, or nil. Completed/failed
@@ -104,9 +98,9 @@ func (t *Tracker) Find(hash [32]byte) *Ledger {
 // GetOrCreate returns the existing in-flight acquisition for hash, or registers
 // a new one produced by factory (which must not block — peer I/O belongs to the
 // caller, issued only when created is true). Mirrors rippled
-// InboundLedgers::acquire's findCreate step. factory returning nil yields
-// (nil,false). Call GetOrCreateWithSequence when the caller has a sequence
-// learned after a hash-only acquisition may already be active.
+// InboundLedgers::acquire's findCreate step. A retained failure, stopped
+// tracker or nil factory result yields (nil, false). Call GetOrCreateWithSequence
+// when the caller has a sequence learned after a hash-only acquisition started.
 func (t *Tracker) GetOrCreate(hash [32]byte, factory func() *Ledger) (l *Ledger, created bool) {
 	return t.GetOrCreateWithSequence(hash, 0, factory)
 }
@@ -131,6 +125,9 @@ func (t *Tracker) getOrCreateLocked(hash [32]byte, seq uint32, factory func() *L
 		existing.updateSequence(seq)
 		return existing, false
 	}
+	if t.terminal[hash].snap.Failed || factory == nil {
+		return nil, false
+	}
 	l := factory()
 	if l == nil {
 		return nil, false
@@ -142,23 +139,8 @@ func (t *Tracker) getOrCreateLocked(hash [32]byte, seq uint32, factory func() *L
 // Request joins a live acquisition or reports its retained failure. Only the
 // creator starts peer I/O, after releasing the registry lock.
 func (t *Tracker) Request(hash [32]byte, seq uint32, factory func() *Ledger, start func(*Ledger)) (map[string]any, bool) {
-	if t == nil {
-		return nil, false
-	}
-	t.mu.Lock()
-	if rec, ok := t.terminal[hash]; ok && rec.snap.Failed && t.active[hash] == nil {
-		t.mu.Unlock()
-		return LedgerRequestJSON(rec.snap), true
-	}
-	l, created := t.getOrCreateLocked(hash, seq, factory)
-	t.mu.Unlock()
-	if l == nil {
-		return nil, false
-	}
-	if created && start != nil {
-		start(l)
-	}
-	return LedgerRequestJSON(l.Snapshot()), true
+	_, progress, _ := t.RequestLocal(hash, seq, factory, start, nil)
+	return progress, progress != nil
 }
 
 // Remove finalizes an in-flight acquisition, retains its terminal snapshot for

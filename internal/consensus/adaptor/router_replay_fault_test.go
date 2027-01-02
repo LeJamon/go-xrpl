@@ -205,6 +205,7 @@ func TestReplayFaultRepairIgnoresStaleAndUnrelatedAcquisitionResults(t *testing.
 		svc := r.catchupReplay.ledgers
 		svc.RecordReplayAcquisitionFailure(repair.Hash(), errors.New("first terminal failure"))
 		require.True(t, r.catchupReplay.registry.RemoveExpectedWithSnapshot(repair, repair.Snapshot(), false))
+		r.catchupReplay.registry.Clear()
 		replacement, created := r.catchupReplay.registry.GetOrCreate(repair.Hash(), func() *inbound.Ledger {
 			return inbound.New(repair.Hash(), repair.Seq(), 8, serveTestLogger())
 		})
