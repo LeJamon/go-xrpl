@@ -82,6 +82,17 @@ func (l *Ledger) MutableSnapshot() (*Ledger, error) {
 	}), nil
 }
 
+// QueueClearSnapshot stages an aggregate queue clear at the next ledger index.
+// ConsumeState transfers the effects while keeping the open ledger's header.
+func (l *Ledger) QueueClearSnapshot() (*Ledger, error) {
+	snap, err := l.MutableSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	snap.header.LedgerIndex++
+	return snap, nil
+}
+
 // MutableSnapshotUnflushed returns a mutable copy without persisting dirty
 // SHAMap nodes, for short-lived transactional staging that is then adopted or
 // discarded.
