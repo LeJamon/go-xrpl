@@ -692,14 +692,18 @@ func (q *TxQ) tryClearAccountQueue(
 		return nil
 	}
 
-	type retryUpdate struct {
-		candidate *candidate
-		result    ter.Result
+	results := make([]ter.Result, 0, len(preceding))
+	recordAttempts := func() {
+		q.stateMu.Lock()
+		defer q.stateMu.Unlock()
+		for i, result := range results {
+			preceding[i].RetriesRemaining--
+			preceding[i].LastResult = result
+		}
 	}
-	updates := make([]retryUpdate, 0, len(preceding))
 	for _, c := range preceding {
 		result, ok := sandbox.ApplyTransactionWithFlags(candidateTransaction(c), c.Flags)
-		updates = append(updates, retryUpdate{candidate: c, result: result})
+		results = append(results, result)
 
 		if result == ter.TefNO_TICKET {
 			// A ticketed tx that is both queued and already in the ledger can
@@ -712,14 +716,7 @@ func (q *TxQ) tryClearAccountQueue(
 			// A preceding transaction failed. Discard the sandbox (the live
 			// view is untouched) and fall through to normal queuing. The queue
 			// is left intact, exactly as rippled does (TxQ.cpp:592-596).
-			q.stateMu.Lock()
-			for _, update := range updates {
-				if update.candidate.RetriesRemaining > 0 {
-					update.candidate.RetriesRemaining--
-				}
-				update.candidate.LastResult = update.result
-			}
-			q.stateMu.Unlock()
+			recordAttempts()
 			return nil
 		}
 	}
@@ -732,14 +729,7 @@ func (q *TxQ) tryClearAccountQueue(
 		// New transaction failed. Discard the sandbox (the live view is
 		// untouched) and fall through to normal queueing — rippled acts only
 		// on result.applied and otherwise queues the tx (TxQ.cpp:1216-1224).
-		q.stateMu.Lock()
-		for _, update := range updates {
-			if update.candidate.RetriesRemaining > 0 {
-				update.candidate.RetriesRemaining--
-			}
-			update.candidate.LastResult = update.result
-		}
-		q.stateMu.Unlock()
+		recordAttempts()
 		return nil
 	}
 

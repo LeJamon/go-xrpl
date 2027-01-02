@@ -55,7 +55,7 @@ type candidate struct {
 	FeeLevel         FeeLevel
 	SeqProxy         SeqProxy
 	LastValid        uint32
-	RetriesRemaining int // starts at RetriesAllowed; drops to 0 before removal
+	RetriesRemaining int // A failed queue clear can consume a retry even at zero.
 	LastResult       ter.Result
 	// PreflightResult holds the result from the preflight check.
 	PreflightResult ter.Result
