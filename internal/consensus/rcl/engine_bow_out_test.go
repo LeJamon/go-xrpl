@@ -170,11 +170,15 @@ func TestEngine_RejectedSwitchKeepsProposing(t *testing.T) {
 func TestEngine_ChangedClosedLedgerRetriesFailedSwitch(t *testing.T) {
 	base := newMockAdaptor()
 	adaptor := &switchedLedgerErrorAdaptor{mockAdaptor: base, err: errors.New("switch failed")}
-	engine := startClosedRound(t, adaptor, base, nil)
+	clock := &fakeClock{t: base.Now()}
+	engine := startClosedRound(t, adaptor, base, clock.now)
 	parent := engine.prevLedger
 	target := chainLedger(105, 105, 104)
 	require.NoError(t, base.StoreLedger(target))
+	clock.advance(engine.timing.LedgerMaxConsensus + time.Millisecond)
 	engine.TimerEntry()
+	require.Equal(t, consensus.PhaseEstablish, engine.Phase())
+	require.Same(t, target, base.lastLCL)
 	require.Equal(t, consensus.ModeWrongLedger, engine.Mode())
 	require.Same(t, parent, engine.prevLedger)
 	require.Equal(t, target.ID(), engine.wrongLedgerID)
