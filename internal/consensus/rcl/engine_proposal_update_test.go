@@ -26,6 +26,32 @@ func (a *proposalRecordingAdaptor) BroadcastProposal(p *consensus.Proposal) erro
 	return a.mockAdaptor.BroadcastProposal(cloneProposal(p))
 }
 
+func TestRenewalPreservesSignedParent(t *testing.T) {
+	a := &proposalRecordingAdaptor{mockAdaptor: newMockAdaptor()}
+	a.now = protocol.FromRippleTime(803_315_200)
+	parent := a.lastLCL.(*mockLedger)
+	parent.closeTime = a.now.Add(-20 * time.Second)
+	cfg := DefaultConfig()
+	cfg.ManualTick, cfg.Clock = true, a.Now
+	e := NewEngine(a, cfg)
+	require.NoError(t, e.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, e.Stop()) })
+
+	round := consensus.RoundID{Seq: parent.Seq() + 1, ParentHash: consensus.LedgerID{2}}
+	require.NotEqual(t, parent.ID(), round.ParentHash)
+	require.NoError(t, e.StartRound(round, true))
+	e.TimerEntry()
+	require.Len(t, a.signed, 1)
+	require.Equal(t, parent.ID(), a.signed[0].PreviousLedger)
+
+	a.now = a.now.Add(e.timing.ProposeInterval)
+	e.TimerEntry()
+	require.Len(t, a.signed, 2)
+	require.Equal(t, uint32(1), a.signed[1].Position)
+	require.Equal(t, parent.ID(), a.signed[1].PreviousLedger)
+	require.Equal(t, a.signed, a.proposalsBroadcast)
+}
+
 func TestEstablishPublishesOneProposal(t *testing.T) {
 	for _, tc := range []struct {
 		name                           string

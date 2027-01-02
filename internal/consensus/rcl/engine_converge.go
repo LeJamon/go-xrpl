@@ -577,7 +577,7 @@ func (e *Engine) publishPositionLocked() {
 		Position:       cur.Position + 1,
 		TxSet:          txSet,
 		CloseTime:      e.closeTime.consensusCloseTime,
-		PreviousLedger: e.state.Round.ParentHash,
+		PreviousLedger: cur.PreviousLedger,
 		Timestamp:      now,
 	}
 	if err := e.adaptor.SignProposal(proposal); err != nil {
