@@ -119,6 +119,8 @@ func TestCheck_MPTokensV2Disabled(t *testing.T) {
 
 		result := env.Submit(checkbuilder.CheckCashAmount(bob, checkID, token.MPTAmount(1)).Build())
 		jtx.RequireTxFail(t, result, jtx.TemDISABLED)
+		result = env.Submit(checkbuilder.CheckCashDeliverMin(bob, checkID, token.MPTAmount(1)).Build())
+		jtx.RequireTxFail(t, result, jtx.TemDISABLED)
 		requireCheckMPTExists(t, env, checkID, true)
 	})
 }
@@ -208,6 +210,13 @@ func TestCheck_MPTDeliveryBounds(t *testing.T) {
 		{name: "floor delivery", funds: 4, sendMax: 4, request: 1, delivered: 2, debit: 3, fee: 50_000},
 		{name: "ceil fee", funds: 4, sendMax: 4, request: 1, delivered: 3, debit: 4, fee: 25_000},
 		{name: "source funds limit", funds: 4, sendMax: 100, request: 1, delivered: 3, debit: 4, fee: 25_000},
+		{name: "one token without fee", funds: 1, sendMax: 2, request: 1, delivered: 1, debit: 1},
+		{name: "two tokens with fee", funds: 2, sendMax: 2, request: 1, delivered: 1, debit: 2, fee: 25_000},
+		{name: "issuer pays without fee", sendMax: 2, request: 1, delivered: 2, debit: 2, fee: 25_000, issuerSource: true},
+		{name: "issuer receives without fee", funds: 1, sendMax: 2, request: 1, delivered: 1, debit: 1, fee: 25_000, issuerDestination: true},
+		{name: "unfunded source", sendMax: 2, request: 1, fee: 25_000, fail: true},
+		{name: "one token below minimum", funds: 2, sendMax: 3, request: 2, fee: 25_000, fail: true},
+		{name: "zero exact output", funds: 1, sendMax: 2, request: 1, fee: 25_000, exact: true, fail: true},
 		{name: "insufficient delivery", funds: 4, sendMax: 4, request: 3, fee: 50_000, fail: true},
 		{name: "exact ceil fee", funds: 4, sendMax: 4, request: 2, delivered: 2, debit: 3, fee: 25_000, exact: true},
 		{name: "exact insufficient fee", funds: 2, sendMax: 2, request: 2, fee: 25_000, exact: true, fail: true},
