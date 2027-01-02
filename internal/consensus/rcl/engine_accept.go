@@ -56,19 +56,8 @@ func (e *Engine) acceptLedger(result consensus.Result) {
 	closeTimeCorrect := false
 	var ctBranch string
 	if e.closeTime.haveConsensus {
-		// updateCloseTimePosition records the winner selected from the
-		// current trusted positions. Use that snapshot through acceptance;
-		// re-tallying CloseTimes.Peers here would resurrect stale or revised
-		// initial votes (and is particularly harmful for observers).
-		if e.closeTime.consensusCloseTimeSet {
-			rawCloseTime = e.closeTime.consensusCloseTime
-		} else {
-			// Keep direct/manual acceptance callers compatible with the
-			// historical helper path. Normal close-time-gated rounds always
-			// set the snapshot before haveConsensus becomes true.
-			rawCloseTime = e.determineCloseTime()
-		}
-		if rawCloseTime.IsZero() {
+		rawCloseTime = e.determineCloseTime()
+		if protocol.ToRippleTime(rawCloseTime) == 0 {
 			closeTime = priorClose.Add(time.Second)
 			ctBranch = "consensus-disagree"
 		} else {
@@ -513,6 +502,21 @@ func closeTimeVote(t time.Time, resolution time.Duration) time.Time {
 	return rounded
 }
 
+// Observers also keep a position. Until it changes or expires, acceptance
+// uses its raw time, which can be nonzero even when its vote rounds to zero.
+func (e *Engine) recordCloseTimePosition(selected time.Time, resolution time.Duration) {
+	var txSet consensus.TxSetID
+	if e.ourTxSet != nil {
+		txSet = e.ourTxSet.ID()
+	}
+	c := e.closeTime
+	now := e.adaptor.Now()
+	if !c.consensusCloseTimeSet || selected != closeTimeVote(c.consensusCloseTime, resolution) ||
+		txSet != c.positionTxSet || c.positionTime.Unix() <= now.Add(-e.timing.ProposeInterval).Unix() {
+		c.setPosition(selected, now, txSet)
+	}
+}
+
 // updateCloseTimePosition tallies close-time votes, applies avalanche
 // thresholds, and bumps our proposal's close time to consensus.
 func (e *Engine) updateCloseTimePosition() {
@@ -533,15 +537,14 @@ func (e *Engine) updateCloseTimePosition() {
 
 	if participants == 0 {
 		e.closeTime.haveConsensus = true
-		if e.mode != consensus.ModeProposing && e.closeTime.consensusCloseTimeSet {
-			return
+		raw := e.closeTime.consensusCloseTime
+		if !e.closeTime.consensusCloseTimeSet {
+			raw = e.state.CloseTimes.Self
+			if e.state.OurPosition != nil {
+				raw = e.state.OurPosition.CloseTime
+			}
 		}
-		if e.state.OurPosition != nil {
-			e.closeTime.consensusCloseTime = closeTimeVote(e.state.OurPosition.CloseTime, resolution)
-		} else {
-			e.closeTime.consensusCloseTime = closeTimeVote(e.state.CloseTimes.Self, resolution)
-		}
-		e.closeTime.consensusCloseTimeSet = true
+		e.recordCloseTimePosition(closeTimeVote(raw, resolution), resolution)
 		return
 	}
 
@@ -557,8 +560,7 @@ func (e *Engine) updateCloseTimePosition() {
 	threshConsensus := participantsNeeded(participants, 75) // avCT_CONSENSUS_PCT
 
 	consensusCloseTime, winningVotes, haveWinner := mostVotedCloseTime(closeTimeVotes, threshVote)
-	e.closeTime.consensusCloseTime = consensusCloseTime
-	e.closeTime.consensusCloseTimeSet = haveWinner
+	e.recordCloseTimePosition(consensusCloseTime, resolution)
 	e.closeTime.haveConsensus = haveWinner && winningVotes >= threshConsensus
 
 	votesSummary := summarizeCloseTimeVotes(closeTimeVotes)

@@ -28,6 +28,8 @@ type closeTimeTracker struct {
 
 	consensusCloseTime    time.Time
 	consensusCloseTimeSet bool
+	positionTime          time.Time
+	positionTxSet         consensus.TxSetID
 
 	// threshold level, escalated by neededWeight as converge percent rises
 	avalancheState avalancheState
@@ -37,10 +39,19 @@ func newCloseTimeTracker() *closeTimeTracker {
 	return &closeTimeTracker{}
 }
 
+func (c *closeTimeTracker) setPosition(closeTime, now time.Time, txSet consensus.TxSetID) {
+	c.consensusCloseTime = closeTime
+	c.consensusCloseTimeSet = true
+	c.positionTime = now
+	c.positionTxSet = txSet
+}
+
 func (c *closeTimeTracker) reset() {
 	c.haveConsensus = false
 	c.consensusCloseTime = time.Time{}
 	c.consensusCloseTimeSet = false
+	c.positionTime = time.Time{}
+	c.positionTxSet = consensus.TxSetID{}
 	c.avalancheState = avalancheInit
 }
 

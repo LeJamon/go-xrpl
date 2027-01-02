@@ -69,6 +69,55 @@ func TestCloseTimeTieBreak(t *testing.T) {
 	}
 }
 
+func trackCloseTimeFlags(a *mockAdaptor, flags *[]bool) *cancelingBuildAdaptor {
+	adaptor := &cancelingBuildAdaptor{mockAdaptor: a}
+	adaptor.build = func(ctx context.Context, parent consensus.Ledger, txs consensus.TxSet, closeTime time.Time,
+		correct bool, disputed [][]byte, duration time.Duration) (consensus.Ledger, error) {
+		*flags = append(*flags, correct)
+		return a.BuildLedger(ctx, parent, txs, closeTime, correct, disputed, duration)
+	}
+	return adaptor
+}
+
+func TestUnchangedCloseTimePosition(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		resolution time.Duration
+		self, peer uint32
+		want       uint32
+	}{
+		{"rounds to zero", 10 * time.Second, 4294967291, 4294967290, 4294967282},
+		{"round once", 60 * time.Second, 4294967260, 4294967261, 4294967280},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, proposing := range []bool{true, false} {
+				a := newMockAdaptor()
+				self := protocol.FromRippleTime(tc.self)
+				a.lastLCL = &resolutionLedger{
+					mockLedger: &mockLedger{id: consensus.LedgerID{1}, seq: 100, closeTime: self.Add(-10 * time.Second)},
+					resolution: tc.resolution, closeAgree: true,
+				}
+				var flags []bool
+				peers := []time.Time{protocol.FromRippleTime(tc.peer)}
+				if !proposing {
+					peers = append(peers, self)
+				}
+				eng := startCloseTimeRound(t, trackCloseTimeFlags(a, &flags), a, self, peers, proposing)
+				a.now = a.now.Add(2 * time.Second)
+				eng.TimerEntry()
+				require.Equal(t, []bool{true}, flags)
+				require.Equal(t, protocol.FromRippleTime(tc.want), a.lastLCL.CloseTime())
+				if proposing {
+					require.Len(t, a.proposalsBroadcast, 1)
+					require.Equal(t, self, a.proposalsBroadcast[0].CloseTime)
+				} else {
+					require.Empty(t, a.proposalsBroadcast)
+				}
+			}
+		})
+	}
+}
+
 func TestCloseTimeTieWithDisagreement(t *testing.T) {
 	early := time.Unix(1_750_000_000, 0).UTC()
 	for _, peer := range []uint32{0, 1, ^uint32(0)} {
@@ -80,12 +129,7 @@ func TestCloseTimeTieWithDisagreement(t *testing.T) {
 			}
 			adaptor := &cancelingBuildAdaptor{mockAdaptor: a}
 			var flags []bool
-			adaptor.build = func(ctx context.Context, parent consensus.Ledger, txs consensus.TxSet, closeTime time.Time,
-				correct bool, disputed [][]byte, duration time.Duration) (consensus.Ledger, error) {
-				flags = append(flags, correct)
-				return a.BuildLedger(ctx, parent, txs, closeTime, correct, disputed, duration)
-			}
-			eng := startCloseTimeRound(t, adaptor, a, early, []time.Time{protocol.FromRippleTime(peer)}, true)
+			adaptor := trackCloseTimeFlags(a, &flags)
 			a.now = a.now.Add(2 * time.Second)
 			eng.TimerEntry()
 			require.Equal(t, []bool{false}, flags)
@@ -99,21 +143,43 @@ func TestCloseTimeTieWithDisagreement(t *testing.T) {
 func TestObserverRetainsTiedCloseTime(t *testing.T) {
 	early := time.Unix(1_750_000_000, 0).UTC()
 	late := early.Add(10 * time.Second)
-	a := newMockAdaptor()
-	a.lastLCL = &resolutionLedger{
-		mockLedger: &mockLedger{id: consensus.LedgerID{1}, seq: 100, closeTime: early.Add(-10 * time.Second)},
-		resolution: 10 * time.Second, closeAgree: true,
+	parent := early.Add(-10 * time.Second)
+	for _, tc := range []struct {
+		name    string
+		retally bool
+		want    time.Time
+		correct bool
+	}{
+		{"peers expire", false, early, true},
+		{"threshold rises before expiry", true, parent.Add(time.Second), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newMockAdaptor()
+			a.lastLCL = &resolutionLedger{
+				mockLedger: &mockLedger{id: consensus.LedgerID{1}, seq: 100, closeTime: parent},
+				resolution: 10 * time.Second, closeAgree: true,
+			}
+			var flags []bool
+			peers := []time.Time{early, early, early, late, late, late}
+			eng := startCloseTimeRound(t, trackCloseTimeFlags(a, &flags), a, late, peers, false)
+			a.now = late.Add(2 * time.Second)
+			eng.TimerEntry()
+			require.Equal(t, consensus.PhaseEstablish, eng.Phase())
+			require.Equal(t, early, eng.determineCloseTime())
+			if tc.retally {
+				a.now = late.Add(3 * time.Second)
+				eng.TimerEntry()
+				require.Equal(t, consensus.PhaseEstablish, eng.Phase())
+				require.True(t, eng.determineCloseTime().IsZero())
+			}
+			a.now = late.Add(23 * time.Second)
+			eng.TimerEntry()
+			require.Empty(t, a.proposalsBroadcast)
+			require.EqualValues(t, 101, a.lastLCL.Seq())
+			require.Equal(t, tc.want, a.lastLCL.CloseTime())
+			require.Equal(t, []bool{tc.correct}, flags)
+		})
 	}
-	eng := startCloseTimeRound(t, a, a, late, []time.Time{early, early, early, late, late, late}, false)
-	a.now = a.now.Add(2 * time.Second)
-	eng.TimerEntry()
-	require.Equal(t, consensus.PhaseEstablish, eng.Phase())
-	require.Equal(t, early, eng.determineCloseTime())
-	a.now = a.now.Add(21 * time.Second)
-	eng.TimerEntry()
-	require.Empty(t, a.proposalsBroadcast)
-	require.EqualValues(t, 101, a.lastLCL.Seq())
-	require.Equal(t, early, a.lastLCL.CloseTime())
 }
 
 func TestDetermineCloseTimeObserver(t *testing.T) {

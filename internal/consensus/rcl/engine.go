@@ -1808,6 +1808,7 @@ func (e *Engine) closeLedger() {
 	// Raw now; rounding happens later via effCloseTime at acceptance.
 	closeTime := e.adaptor.Now()
 	e.state.CloseTimes.Self = closeTime
+	e.closeTime.setPosition(closeTime, closeTime, txSet.ID())
 
 	// Reset the round-time clock at open→establish so phaseEstablish's
 	// roundTime consumers measure only the establish phase. (e.now() per the
