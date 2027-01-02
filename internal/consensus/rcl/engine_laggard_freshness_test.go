@@ -458,3 +458,51 @@ func TestLaggardPeerFreshness(t *testing.T) {
 		})
 	}
 }
+
+func TestLaggardLocalFreshness(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		localAge         time.Duration
+		lagging, offline int
+		pause            bool
+	}{
+		{"fresh", 19 * time.Second, 1, 0, false},
+		{"at cutoff", 20 * time.Second, 1, 1, true},
+		{"stale", 21 * time.Second, 1, 1, true},
+		{"missing after emission", 4 * time.Minute, 1, 1, true},
+		{"offline without laggards", 21 * time.Second, 0, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decision := time.Unix(1_800_000_000, 0).UTC()
+			a := newMockAdaptor()
+			a.setTrusted([]consensus.NodeID{a.nodeID, {2}, {3}, {4}, {5}})
+			a.quorum = 4
+			a.now = decision.Add(-tc.localAge)
+			e := startLaggardRound(t, a, decision)
+			require.Len(t, a.GetTrustedValidators(), 5)
+			require.Equal(t, uint32(100), e.ourLastValidatedSeq)
+			e.validationTracker.flushStale()
+			local := e.validationTracker.latestValidation(a.nodeID)
+			if tc.localAge == 4*time.Minute {
+				require.Nil(t, local)
+			} else {
+				require.NotNil(t, local)
+				require.Equal(t, tc.localAge, decision.Sub(local.SeenTime))
+			}
+
+			seen := decision.Add(-time.Second)
+			require.True(t, e.validationTracker.Add(makeTrustedValidation(consensus.NodeID{3}, a.lastLCL.ID(), 100, seen)))
+			require.True(t, e.validationTracker.Add(&consensus.Validation{
+				NodeID: consensus.NodeID{4}, LedgerID: a.lastLCL.ID(), LedgerSeq: 100,
+				SignTime: seen, SeenTime: seen,
+			}))
+			if tc.lagging > 0 {
+				require.True(t, e.validationTracker.Add(&consensus.Validation{
+					NodeID: consensus.NodeID{5}, LedgerID: a.lastLCL.ParentID(), LedgerSeq: 99,
+					SignTime: seen, SeenTime: seen,
+				}))
+			}
+			checkLaggardDecision(t, e, a, tc.lagging, tc.offline, tc.pause)
+		})
+	}
+}
