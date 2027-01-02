@@ -29,18 +29,37 @@ var arrayElements = map[string]string{
 	"BatchSigners":                    "BatchSigner",
 }
 
-// Historical ledgers may contain arrays whose wrapper names differ from the
-// transaction's Go type. Keep their signed field values while the projection
-// used by the transactor is unchanged.
+// Preserve signed wrappers and Memo members that the typed projection
+// cannot represent, but only until that projection changes.
 type legacyArrayField struct {
 	wire      any
 	projected any
 }
 
+func (f legacyArrayField) matches(current any) bool {
+	return reflect.DeepEqual(f.projected, current)
+}
+
+func isMemoField(name string) bool {
+	return name == "MemoType" || name == "MemoData" || name == "MemoFormat"
+}
+
+func hasExtraMemoFields(memos []MemoWrapper) bool {
+	for _, entry := range memos {
+		for name := range entry.Memo.presentFields {
+			if !isMemoField(name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func saveLegacyArrayFields(transaction Transaction, fields map[string]any) error {
 	var projected map[string]any
 	for name, value := range fields {
-		if arrayFieldFailure(name, value) == "" {
+		extraMemo := name == "Memos" && hasExtraMemoFields(transaction.GetCommon().Memos)
+		if !extraMemo && arrayFieldFailure(name, value) == "" {
 			continue
 		}
 		if projected == nil {
@@ -102,7 +121,7 @@ func projectLegacyArrayFields(fields map[string]any) map[string]any {
 
 func (c *Common) restoreArrayFields(fields map[string]any) {
 	for name, saved := range c.legacyArrayFields {
-		if reflect.DeepEqual(saved.projected, fields[name]) {
+		if saved.matches(fields[name]) {
 			fields[name] = cloneTransactionFieldValue(saved.wire)
 		}
 	}

@@ -302,6 +302,53 @@ func TestSubmitMethodRawBlobSignatureAdmissionAcrossLedgerModes(t *testing.T) {
 	}
 }
 
+func TestSubmitMethodMemoMembers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		wrapper string
+		extra   bool
+		reason  string
+	}{
+		{"ordinary", "Memo", false, ""},
+		{"extra member", "Memo", true, "A memo may contain only MemoType, MemoData or MemoFormat fields."},
+		{"wrong wrapper", "CreatedNode", false, "A memo array may contain only Memo objects."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			memo := map[string]any{"MemoData": "746963", "MemoFormat": "746163", "MemoType": "746F65"}
+			if tc.extra {
+				memo["Flags"] = uint32(13)
+			}
+			blob := rawSubmitBlob(t, map[string]any{
+				"TransactionType": "AccountSet",
+				"Account":         validAccountAddress, "Fee": "10", "Sequence": 3,
+				"Memos": []any{map[string]any{tc.wrapper: memo}},
+			})
+			params, err := json.Marshal(map[string]any{"tx_blob": blob})
+			require.NoError(t, err)
+			for _, version := range []int{1, 2, 3} {
+				mock := newMockLedgerServiceSubmit()
+				ctx := &types.RpcContext{
+					Context: t.Context(), Role: types.RoleUser, ApiVersion: version,
+					Services: types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock, BetaRPCAPI: true}),
+				}
+				result, rpcErr := (&handlers.SubmitMethod{}).Handle(ctx, params)
+				if tc.reason == "" {
+					require.Nil(t, rpcErr)
+					require.NotNil(t, result)
+					require.Equal(t, 1, mock.submitCalls)
+					require.Equal(t, blob, mock.lastTxBlob)
+					continue
+				}
+				require.Nil(t, result)
+				require.NotNil(t, rpcErr)
+				assert.Equal(t, "invalidTransaction", rpcErr.ErrorString)
+				assert.Equal(t, "fails local checks: "+tc.reason, rpcErr.ErrorException)
+				assert.Zero(t, mock.submitCalls)
+			}
+		})
+	}
+}
+
 func TestSubmitMethodRawBlobCanonicalizesFieldOrder(t *testing.T) {
 	mock := newMockLedgerServiceSubmit()
 	ctx := &types.RpcContext{
