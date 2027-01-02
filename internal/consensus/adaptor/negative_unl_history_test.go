@@ -12,6 +12,8 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,10 +31,15 @@ func (a *voteHistoryAdaptor) GetLastClosedLedger() (consensus.Ledger, error) {
 	return a.prev, nil
 }
 
-func (a *voteHistoryAdaptor) OnLedgerFullyValidated(id consensus.LedgerID, seq uint32) {
+func (a *voteHistoryAdaptor) OnLedgerFullyValidated(_ consensus.LedgerID, seq uint32) {
 	a.finalized = seq
-	a.validationHistorian.GetTrustedFullValidations(id, seq)
-	a.validationHistorian.GetTrustedFullValidations(a.prev.ParentID(), seq-1)
+}
+
+func (a *voteHistoryAdaptor) GetLedgerForAcceptance(id consensus.LedgerID) consensus.Ledger {
+	if a.prev.ID() == id {
+		return a.prev
+	}
+	return a.Adaptor.GetLedgerForAcceptance(id)
 }
 
 func TestCompletedLedgerVoteExpiry(t *testing.T) {
@@ -241,6 +248,70 @@ func TestValidationVoteHeldLedger(t *testing.T) {
 	}
 }
 
+func TestValidationVoteRoundNegativeUNL(t *testing.T) {
+	key := makeRawMasterKey(1)
+	nodes := []consensus.NodeID{consensus.CalcNodeID(key), {2}, {3}, {4}, {5}}
+	raw, err := pseudo.SerializeNegativeUNLSLE(&pseudo.NegativeUNLSLE{
+		DisabledValidators: []pseudo.DisabledValidator{{PublicKey: key[:], FirstLedgerSequence: 256}},
+	})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name        string
+		archiveLead bool
+		voters      []consensus.NodeID
+		wantQuorum  bool
+	}{
+		{"newly disabled still counts during build", true, nodes[:4], true},
+		{"disabled at round start despite archive lag", false, nodes[:4], false},
+		{"other voters reach quorum", false, nodes[1:], true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newTestService(t, nonStandaloneServiceConfig)
+			parent := svc.GetClosedLedger()
+			svc.SetValidatedLedgerAt(parent.Sequence(), parent.Hash(), parent.CloseTime())
+			require.NoError(t, svc.SwitchToPreferredLedger(parent))
+			when := parent.CloseTime().Add(5 * time.Second)
+			flag, err := ledger.NewOpen(parent, when)
+			require.NoError(t, err)
+			require.NoError(t, flag.Insert(keylet.NegativeUNL(), raw))
+			require.NoError(t, flag.Close(when, 0))
+			prev, candidate := parent, flag
+			if !tc.archiveLead {
+				prev = flag
+				when = when.Add(5 * time.Second)
+				candidate, err = ledger.NewOpen(prev, when)
+				require.NoError(t, err)
+				require.NoError(t, candidate.Close(when, 0))
+			}
+			a := &voteHistoryAdaptor{
+				Adaptor: New(Config{LedgerService: svc, Validators: nodes}),
+				now:     when,
+				prev:    WrapLedger(prev),
+			}
+			cfg := rcl.DefaultConfig()
+			cfg.ManualTick, cfg.Clock = true, a.Now
+			e := rcl.NewEngine(a, cfg)
+			require.NoError(t, e.Start(t.Context()))
+			t.Cleanup(func() { require.NoError(t, e.Stop()) })
+			tracker := a.validationHistorian.(*rcl.ValidationTracker)
+			for _, node := range tc.voters {
+				require.True(t, tracker.Add(&consensus.Validation{
+					NodeID: node, LedgerID: candidate.Hash(), LedgerSeq: candidate.Sequence(),
+					SignTime: when, Full: true,
+				}))
+			}
+			if tc.archiveLead {
+				require.NoError(t, svc.SwitchToPreferredLedger(flag))
+				svc.SetValidatedLedgerAt(flag.Sequence(), flag.Hash(), when)
+				require.Equal(t, nodes[:1], a.GetNegativeUNL())
+			} else {
+				require.Empty(t, a.GetNegativeUNL())
+			}
+			require.Equal(t, tc.wantQuorum, tracker.ReadLedgerVotes(WrapLedger(candidate), when))
+		})
+	}
+}
+
 func TestValidationVoteAcceptanceOrder(t *testing.T) {
 	for _, scenario := range []string{"local build", "trust then arrival", "held by hash"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -379,6 +450,54 @@ type failedGenericLedgerStore struct {
 func (s *failedGenericLedgerStore) StorePreparedLedger(context.Context, *service.PreparedLedger) error {
 	s.attempted = true
 	return context.Canceled
+}
+
+type historyVoteStore struct {
+	catchupLedgers
+	lookups int
+}
+
+func (s *historyVoteStore) GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error) {
+	s.lookups++
+	return s.catchupLedgers.GetLedgerByHash(hash)
+}
+
+func TestValidationVoteHistoryAcquisition(t *testing.T) {
+	node := consensus.NodeID{2}
+	f := newRouterFixture(t, withReplaySupport(), withoutIdentity(), withUNL(node, consensus.NodeID{3}),
+		withServiceConfig(nonStandaloneServiceConfig), withHistory(true, 256, false))
+	parent := f.svc.GetClosedLedger()
+	f.svc.SetValidatedLedgerAt(parent.Sequence(), parent.Hash(), parent.CloseTime())
+	require.NoError(t, f.svc.SwitchToPreferredLedger(parent))
+	f.adaptor.closeOffsetNs.Store(int64(time.Until(parent.CloseTime())))
+	links := buildStandardReplayTestChain(t, f.router, parent, 2)
+	missing, tip := links[0], links[1]
+	now := time.Unix(1_750_000_000, 0)
+	cfg := rcl.DefaultConfig()
+	cfg.ManualTick, cfg.Clock = true, func() time.Time { return now }
+	engine := rcl.NewEngine(f.adaptor, cfg)
+	require.NoError(t, engine.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, engine.Stop()) })
+	tracker := f.adaptor.validationHistorian.(*rcl.ValidationTracker)
+	require.True(t, tracker.Add(&consensus.Validation{
+		NodeID: node, LedgerID: missing.hash, LedgerSeq: missing.seq,
+		SignTime: f.adaptor.Now(), Full: true,
+	}))
+	require.NoError(t, f.svc.SwitchToPreferredLedger(tip.ledger))
+	f.svc.SetValidatedLedger(tip.seq, tip.hash)
+	require.Equal(t, tip.seq, f.svc.GetValidatedLedgerIndex())
+	c := f.router.catchupReplay
+	store := &historyVoteStore{catchupLedgers: f.svc}
+	c.ledgers = store
+	require.NotNil(t, c.prepareHistoryAcquisition(missing.seq, missing.hash, 7))
+	now = now.Add(time.Minute)
+	completeIssue1863FullStatePivot(t, f.router, missing)
+	require.Zero(t, store.lookups)
+	require.Equal(t, tip.seq, f.svc.GetValidatedLedgerIndex())
+	f.adaptor.SetOperatingMode(consensus.OpModeDisconnected)
+	now = now.Add(9 * time.Minute)
+	engine.TimerEntry()
+	require.Len(t, tracker.GetTrustedFullValidations(missing.hash, missing.seq), 1)
 }
 
 func TestValidationVoteAcquisition(t *testing.T) {
@@ -575,11 +694,13 @@ func TestNegativeUNLVoteHistory(t *testing.T) {
 					if i == 9 && seq > 1023 {
 						continue
 					}
-					require.True(t, tracker.Add(&consensus.Validation{
+					result, err := engine.ProcessVerifiedValidation(&consensus.Validation{
 						NodeID: node, LedgerID: a.prev.ID(), LedgerSeq: seq,
 						SignTime: a.now, SeenTime: a.now,
 						Full: i != 0 || seq < 1024 || seq >= 1024+tc.partial,
-					}))
+					}, consensus.ValidationOrigin{PeerID: uint64(i + 1)})
+					require.NoError(t, err)
+					require.Equal(t, consensus.ValidationCurrent, result.Status)
 				}
 				require.Equal(t, seq, a.finalized)
 				if seq == 767 || (seq == 1023 && !tc.observe1024) {

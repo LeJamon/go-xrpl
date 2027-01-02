@@ -59,8 +59,7 @@ type stubHistorian struct {
 	preferredSeq uint32
 	preferredOK  bool
 
-	// keepLow/keepHigh record the last SetSeqToKeep call so tests can
-	// assert the negative-UNL vote pins its scan window before reading.
+	// The range protects the upcoming voting window.
 	keepLow  uint32
 	keepHigh uint32
 }

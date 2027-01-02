@@ -20,14 +20,13 @@ func (s *Service) GetCachedLedgerByHash(hash [32]byte) (*ledger.Ledger, bool) {
 	return s.cachedLedgerByHashLocked(hash)
 }
 
-// HeldLedgerByHash waits for any history writer and searches both adopted
-// and downloaded ledgers without consulting storage.
+// HeldLedgerByHash includes downloaded ledgers awaiting adoption.
 func (s *Service) HeldLedgerByHash(hash [32]byte) (*ledger.Ledger, bool) {
 	if s == nil {
 		return nil, false
 	}
-	s.historyComponent.mu.RLock()
-	defer s.historyComponent.mu.RUnlock()
+	s.heldMu.RLock()
+	defer s.heldMu.RUnlock()
 	return s.cachedLedgerByHashLocked(hash)
 }
 
@@ -545,33 +544,45 @@ func (s *historyComponent) unindexLedgerTxsLocked(seq uint32) {
 // putHistoryLocked installs l into ledgerHistory, keeping the by-hash index in
 // sync. Caller holds historyComponent.mu.
 func (s *historyComponent) putHistoryLocked(l *ledger.Ledger) {
-	seq := l.Sequence()
-	if old, ok := s.ledgerHistory[seq]; ok {
-		delete(s.ledgerByHash, old.Hash())
+	seq, hash := l.Sequence(), l.Hash()
+	old := s.ledgerHistory[seq]
+	var previous [32]byte
+	if old != nil {
+		previous = old.Hash()
+	}
+	s.heldMu.Lock()
+	defer s.heldMu.Unlock()
+	if old != nil {
+		delete(s.ledgerByHash, previous)
 	}
 	s.ledgerHistory[seq] = l
-	s.ledgerByHash[l.Hash()] = seq
+	s.ledgerByHash[hash] = seq
 }
 
 // deleteHistoryLocked removes seq from ledgerHistory and the by-hash index.
 // Caller holds historyComponent.mu.
 func (s *historyComponent) deleteHistoryLocked(seq uint32) {
 	if old, ok := s.ledgerHistory[seq]; ok {
-		delete(s.ledgerByHash, old.Hash())
+		hash := old.Hash()
+		s.heldMu.Lock()
+		defer s.heldMu.Unlock()
+		delete(s.ledgerByHash, hash)
 		delete(s.ledgerHistory, seq)
 	}
 }
 
 func (s *Service) cachePersistedLedgerLocked(l *ledger.Ledger) {
 	hash := l.Hash()
-	if existing, ok := s.persistedLedgers[hash]; ok {
-		if existing.IsValidated() && !l.IsValidated() {
-			return
-		}
-		s.persistedLedgers[hash] = l
+	existing := s.persistedLedgers[hash]
+	if existing != nil && existing.IsValidated() && !l.IsValidated() {
 		return
 	}
+	s.heldMu.Lock()
+	defer s.heldMu.Unlock()
 	s.persistedLedgers[hash] = l
+	if existing != nil {
+		return
+	}
 	s.persistedLedgerFIFO = append(s.persistedLedgerFIFO, hash)
 	if len(s.persistedLedgerFIFO) <= int(s.ledgerCacheSize()) {
 		return

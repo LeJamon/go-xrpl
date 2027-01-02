@@ -386,6 +386,11 @@ func (e *Engine) commitAcceptedLedgerLocked(work ledgerAcceptWork, newLedger con
 	e.voteBuildingSeq = 0
 	e.readBuiltVotesLocked(newLedger)
 	e.notifyConsensusReachedUnlocked(newLedger, validations, roundTime)
+	// A validation recorded during the unlocked handoff can complete quorum
+	// without advancing its signer's current position.
+	if e.validationTracker != nil && !e.adaptor.IsStandalone() {
+		e.validationTracker.ReadLedgerVotes(newLedger, e.adaptor.Now())
+	}
 	e.buildInProgress = false
 
 	e.eventBus.Publish(&consensus.LedgerAcceptedEvent{

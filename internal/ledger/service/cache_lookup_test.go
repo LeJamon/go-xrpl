@@ -30,7 +30,13 @@ func TestGetCachedLedgerByHashIsMemoryOnlyAndNonblocking(t *testing.T) {
 	s.historyComponent.mu.Lock()
 	// A concurrent retention writer must not stall a consensus scheduling probe.
 	l, ok = s.GetCachedLedgerByHash([32]byte{1})
+	adopted, haveAdopted := s.HeldLedgerByHash([32]byte{1})
+	downloaded, haveDownloaded := s.HeldLedgerByHash([32]byte{2})
 	s.historyComponent.mu.Unlock()
+	require.True(t, haveAdopted)
+	require.Same(t, held, adopted)
+	require.True(t, haveDownloaded)
+	require.Same(t, queried, downloaded)
 	require.False(t, ok)
 	require.Nil(t, l)
 	l, ok = s.GetCachedLedgerByHash([32]byte{1})

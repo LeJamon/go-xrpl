@@ -320,6 +320,7 @@ func canBeCurrent(candidate consensus.Ledger, validated ledgerTiming, now time.T
 	if candidate == nil {
 		return false
 	}
+	now = now.Truncate(time.Second)
 	if reporter, ok := candidate.(closeResolutionReporter); ok {
 		resolution := reporter.CloseTimeResolution()
 		seconds := uint32(resolution / time.Second)

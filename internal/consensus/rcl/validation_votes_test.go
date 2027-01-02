@@ -119,10 +119,73 @@ func TestValidationVoteBeforeArchiveFloor(t *testing.T) {
 	vt.SetTrustedAndQuorum([]consensus.NodeID{node}, 1)
 	vt.SetSeqToKeep(1023, 1280)
 	vt.setMinSeq(1024)
-	require.False(t, vt.Add(makeTrustedValidation(node, id, 1023, now)))
+	require.True(t, vt.Add(makeTrustedValidation(node, id, 1023, now)))
 	require.Empty(t, vt.ArchivedTrustedFullValidations(id, 1023))
-	require.True(t, vt.Add(makeTrustedValidation(node, consensus.LedgerID{3}, 1152, now)))
+	later := makeTrustedValidation(node, consensus.LedgerID{3}, 1152, now)
+	later.SignTime = vt.latestValidation(node).SignTime
+	require.Equal(t, valStatusStale, vt.addStatus(later))
+	require.Equal(t, id, vt.latestValidation(node).LedgerID)
 	now = now.Add(10 * time.Minute)
+	vt.expireVotes()
+	require.Len(t, vt.GetTrustedFullValidations(id, 1023), 1)
+}
+
+func TestValidationVoteSequenceClocks(t *testing.T) {
+	start := time.Unix(1_750_000_000, 0)
+	steady, network := start, start
+	vt := NewValidationTracker(2)
+	vt.steadyNow = func() time.Time { return steady }
+	vt.SetNow(func() time.Time { return network })
+	nodes := []consensus.NodeID{{1}, {2}, {3}}
+	vt.SetTrustedAndQuorum(nodes, 2)
+	id := consensus.LedgerID{1}
+	vt.SetSeqToKeep(100, 101)
+	require.True(t, vt.Add(makeTrustedValidation(nodes[0], id, 100, network)))
+	require.True(t, vt.Add(makeTrustedValidation(nodes[1], consensus.LedgerID{2}, 101, network)))
+	steady, network = start.Add(599*time.Second), start.Add(601*time.Second)
+	vt.flushStale()
+	vt.expireVotes()
+	partial := makeTrustedValidation(nodes[0], id, 100, network)
+	partial.Full = false
+	require.Equal(t, valStatusBadSeq, vt.addStatus(partial))
+	require.True(t, vt.Add(makeTrustedValidation(nodes[2], consensus.LedgerID{2}, 101, network)))
+	steady = start.Add(600 * time.Second)
+	vt.expireVotes()
+	require.Len(t, vt.GetTrustedFullValidations(id, 100), 1)
+	require.Contains(t, vt.bySequence, uint32(100))
+	require.NotContains(t, vt.bySequence, uint32(101))
+	require.Equal(t, valStatusBadSeq, vt.addStatus(partial))
+	steady = steady.Add(time.Nanosecond)
+	require.True(t, vt.Add(partial))
+	require.Empty(t, vt.GetTrustedFullValidations(id, 100))
+}
+
+func TestValidationVoteBelowArchiveFloorAtTip(t *testing.T) {
+	a := newMockAdaptor()
+	a.now = time.Unix(1_750_000_000, 0)
+	a.lastLCL.(*mockLedger).seq = 1023
+	id := a.lastLCL.ID()
+	a.ledgers[id] = a.lastLCL
+	a.validatedLedgerHashOverride = id
+	nodes := []consensus.NodeID{{2}, {3}, {4}}
+	a.setTrusted(nodes)
+	a.quorum = 3
+	cfg := DefaultConfig()
+	cfg.ManualTick, cfg.Clock = true, a.Now
+	e := NewEngine(a, cfg)
+	require.NoError(t, e.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, e.Stop()) })
+	vt := e.validationTracker
+	require.True(t, vt.Add(makeTrustedValidation(nodes[0], id, 1023, a.now)))
+	vt.setMinSeq(1024)
+	a.now = a.now.Add(599 * time.Second)
+	partial := makeTrustedValidation(nodes[1], id, 1023, a.now)
+	partial.Full = false
+	result, err := e.ProcessVerifiedValidation(partial, consensus.ValidationOrigin{PeerID: 1})
+	require.NoError(t, err)
+	require.Equal(t, consensus.ValidationCurrent, result.Status)
+	require.Equal(t, 1, vt.getValidationCount(id))
+	a.now = a.now.Add(time.Second)
 	vt.expireVotes()
 	require.Len(t, vt.GetTrustedFullValidations(id, 1023), 1)
 }
@@ -314,6 +377,76 @@ func TestValidationVoteQuorumDuringEstablish(t *testing.T) {
 	require.True(t, a.validationsBroadcast[0].Full)
 	require.Len(t, samples, 1)
 	require.ElementsMatch(t, []uint32{256, 256, 256, 512, 512}, samples[0])
+}
+
+type voteHandoffAdaptor struct {
+	*mockAdaptor
+	handoff func(consensus.Ledger)
+}
+
+func (a *voteHandoffAdaptor) OnConsensusReached(l consensus.Ledger, _ []*consensus.Validation, _ time.Duration) {
+	a.handoff(l)
+}
+
+func TestValidationVoteDuringHandoff(t *testing.T) {
+	a := &voteHandoffAdaptor{mockAdaptor: newMockAdaptor()}
+	a.now = time.Unix(1_750_000_000, 0)
+	a.lastLCL.(*mockLedger).closeTime = a.now
+	parent := a.lastLCL
+	a.validatedLedgerHashOverride = parent.ID()
+	nodes := []consensus.NodeID{a.nodeID, {2}, {3}}
+	a.setTrusted(nodes)
+	a.quorum = 3
+	cfg := DefaultConfig()
+	cfg.ManualTick, cfg.Clock = true, a.Now
+	e := NewEngine(a, cfg)
+	require.NoError(t, e.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, e.Stop()) })
+	require.NoError(t, e.StartRound(consensus.RoundID{Seq: 101, ParentHash: parent.ID()}, true))
+	e.mu.Lock()
+	e.closeLedgerAt(a.now)
+	e.mu.Unlock()
+	vt := e.validationTracker
+	require.True(t, vt.Add(makeTrustedValidation(nodes[1], consensus.LedgerID{101}, 101, a.now)))
+	prior := makeTrustedValidation(nodes[2], parent.ID(), 100, a.now)
+	require.True(t, vt.Add(prior))
+	var samples [][]uint32
+	vt.SetFeeSampleCallback(func(_ uint32, fees []uint32) { samples = append(samples, fees) })
+	a.handoff = func(built consensus.Ledger) {
+		require.Empty(t, samples)
+		late := makeTrustedValidation(nodes[2], built.ID(), built.Seq(), a.now)
+		late.SignTime = prior.SignTime
+		result, err := e.ProcessVerifiedValidation(late, consensus.ValidationOrigin{PeerID: 1})
+		require.NoError(t, err)
+		require.Equal(t, consensus.ValidationStale, result.Status)
+		require.Empty(t, samples)
+	}
+	e.mu.Lock()
+	e.acceptLedger(consensus.ResultSuccess)
+	e.mu.Unlock()
+	require.Equal(t, [][]uint32{{256, 256, 256, 256}}, samples)
+}
+
+func TestValidationVoteAcceptanceBoundary(t *testing.T) {
+	a := newMockAdaptor()
+	start := time.Unix(1_750_000_000, 0)
+	l := &mockLedger{id: consensus.LedgerID{9}, seq: 101, closeTime: start}
+	a.ledgers[l.ID()] = l
+	e := NewEngine(a, DefaultConfig())
+	vt := NewValidationTracker(0)
+	vt.setQuorumUnavailableFunc(func() bool { return true })
+	require.False(t, vt.ReadLedgerVotes(l, start))
+	vt.setQuorumUnavailableFunc(nil)
+	a.now = start.Add(301 * time.Second)
+	ok, err := e.CanAcceptLedger(l.ID())
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.False(t, vt.ReadLedgerVotes(l, a.now))
+	a.now = a.now.Add(-time.Nanosecond)
+	ok, err = e.CanAcceptLedger(l.ID())
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.True(t, vt.ReadLedgerVotes(l, a.now))
 }
 
 type voteTipAdaptor struct{ *mockAdaptor }

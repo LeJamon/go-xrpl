@@ -11,6 +11,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -1113,13 +1114,11 @@ func getCandidateLedger(seq uint32) uint32 {
 
 // A successful acquisition checks votes even when consensus has moved on.
 // Retrying a handoff for an already stored ledger isn't a new acquisition.
-func (c *acquisitionRuntime) readAcquiredVotes(seq uint32, hash [32]byte) {
-	if c.ledgers == nil || c.adaptor == nil || c.stoppedForShutdown() || seq == 0 {
+func (c *acquisitionRuntime) readAcquiredVotes(h header.LedgerHeader) {
+	if c.adaptor == nil || c.stoppedForShutdown() || h.LedgerIndex == 0 {
 		return
 	}
-	if candidate, err := c.ledgers.GetLedgerByHash(hash); err == nil && candidate != nil && candidate.Sequence() == seq {
-		c.adaptor.readCompletedVotes(WrapLedger(candidate), c.adaptor.Now())
-	}
+	c.adaptor.readCompletedVotes(voteLedger{h}, c.adaptor.Now())
 }
 
 func (c *catchupReplayCoordinator) completeStoredConsensusRecovery(seq uint32, hash, parentHash [32]byte, initialCandidate bool) bool {
@@ -2461,6 +2460,7 @@ func (c *catchupReplayCoordinator) publishInboundLedger(result *acquisitionCompl
 				"error", err, "seq", h.LedgerIndex)
 			return
 		}
+		c.readAcquiredVotes(*h)
 		if recoveryTarget {
 			c.completeStoredConsensusRecovery(h.LedgerIndex, h.Hash, h.ParentHash, false)
 		} else {
@@ -2481,7 +2481,7 @@ func (c *catchupReplayCoordinator) publishInboundLedger(result *acquisitionCompl
 			c.logger.Warn("inbound ledger: generic store failed", "error", err, "seq", h.LedgerIndex)
 			return
 		}
-		c.readAcquiredVotes(h.LedgerIndex, h.Hash)
+		c.readAcquiredVotes(*h)
 		c.logger.Info("acquired ledger (generic) with full state from peer",
 			"seq", h.LedgerIndex,
 			"hash", fmt.Sprintf("%x", h.Hash[:8]),
@@ -2506,7 +2506,7 @@ func (c *catchupReplayCoordinator) publishInboundLedger(result *acquisitionCompl
 		return
 	}
 
-	c.readAcquiredVotes(h.LedgerIndex, h.Hash)
+	c.readAcquiredVotes(*h)
 	c.logger.Info("acquired ledger with full state from peer",
 		"seq", h.LedgerIndex,
 		"hash", fmt.Sprintf("%x", h.Hash[:8]),

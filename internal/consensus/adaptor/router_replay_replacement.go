@@ -294,7 +294,7 @@ func (r *acquisitionRecovery) completeReplacement(il *inbound.Ledger, h *header.
 	if !installed {
 		return true
 	}
-	r.readAcquiredVotes(h.LedgerIndex, h.Hash)
+	r.readAcquiredVotes(*h)
 	return r.finishReplacement(replacement, h, initial, retirement)
 }
 

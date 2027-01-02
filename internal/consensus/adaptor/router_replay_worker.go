@@ -395,7 +395,7 @@ func (p *replayPipeline) prepareDrainResult(
 		result.err = err
 		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
-	p.readAcquiredVotes(result.header.LedgerIndex, result.header.Hash)
+	p.readAcquiredVotes(result.header)
 	return result
 }
 

@@ -112,9 +112,9 @@ func TestComputeQuorum(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := computeQuorum(tc.trusted, tc.disabled)
+			got := consensus.ValidationQuorum(tc.trusted, tc.disabled)
 			assert.Equal(t, tc.want, got,
-				"computeQuorum(trusted=%d, disabled=%d)", tc.trusted, tc.disabled)
+				"ValidationQuorum(trusted=%d, disabled=%d)", tc.trusted, tc.disabled)
 		})
 	}
 }

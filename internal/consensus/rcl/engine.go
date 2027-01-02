@@ -347,6 +347,23 @@ func (e *Engine) refreshValidationConfigDeferredLocked() int {
 	return quorum
 }
 
+func (e *Engine) setRoundNegativeUNLLocked() {
+	source, ok := e.adaptor.(interface {
+		RoundNegativeUNL(consensus.Ledger) []consensus.NodeID
+	})
+	if !ok || e.validationTracker == nil {
+		return
+	}
+	disabled := source.RoundNegativeUNL(e.prevLedger)
+	vt := e.validationTracker
+	vt.mu.Lock()
+	vt.roundNegUNL = make(map[consensus.NodeID]bool, len(disabled))
+	for _, id := range disabled {
+		vt.roundNegUNL[id] = true
+	}
+	vt.mu.Unlock()
+}
+
 // refreshUNLStateDeferredLocked requires e.mu and an active post-unlock scope.
 func (e *Engine) refreshUNLStateDeferredLocked() {
 	if tracker := e.validationTracker; tracker != nil {
@@ -763,6 +780,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	e.validationTracker = NewValidationTracker(quorum)
 	e.validationTracker.steadyNow = e.now
 	e.validationTracker.acceptedVoteTip = timingOf(e.validatedVoteTipLocked())
+	e.setRoundNegativeUNLLocked()
 	e.nextSweep = e.now().Add(e.sweepInterval)
 	e.setValidationConfig(trusted, quorum, negativeUNL)
 	e.validationTracker.setQuorumUnavailableFunc(e.adaptor.IsQuorumUnavailable)
@@ -1006,7 +1024,10 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		e.firstRound = false
 	}
 
-	// NegativeUNL deltas and proposal replay must use this round's trusted set.
+	// A wrong-ledger restart is still part of the current consensus round.
+	if !recovering {
+		e.setRoundNegativeUNLLocked()
+	}
 	e.refreshUNLStateDeferredLocked()
 
 	// Before the mode switch so it runs in every mode (preStartRound parity).

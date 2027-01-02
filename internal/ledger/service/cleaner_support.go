@@ -256,12 +256,16 @@ func (s *Service) RepairCleanerLedgerIndex(
 		s.putHistoryLocked(indexed)
 	}
 	if indexedSeq, ok := s.ledgerByHash[hash]; !ok || indexedSeq != seq {
+		s.heldMu.Lock()
 		s.ledgerByHash[hash] = seq
+		s.heldMu.Unlock()
 		repairTransactions = true
 	}
 	for indexedHash, indexedSeq := range s.ledgerByHash {
 		if indexedSeq == seq && indexedHash != hash {
+			s.heldMu.Lock()
 			delete(s.ledgerByHash, indexedHash)
+			s.heldMu.Unlock()
 			repairTransactions = true
 		}
 	}

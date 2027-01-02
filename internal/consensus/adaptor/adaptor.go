@@ -639,7 +639,7 @@ func (a *Adaptor) readCompletedVotes(candidate consensus.Ledger, now time.Time) 
 	if validated != nil && candidate.Seq() <= validated.Seq() {
 		return
 	}
-	if rcl.CanBeCurrent(candidate, validated, now.Truncate(time.Second)) {
+	if rcl.CanBeCurrent(candidate, validated, now) {
 		historian.GetTrustedFullValidations(candidate.ID(), candidate.Seq())
 	}
 }
@@ -882,7 +882,10 @@ func (a *Adaptor) GetLedgerForAcceptance(id consensus.LedgerID) consensus.Ledger
 		return nil
 	}
 	if l, ok := a.ledgerService.HeldLedgerByHash(id); ok {
-		return WrapLedger(l)
+		h := l.Header()
+		if h.Hash == id {
+			return voteLedger{h}
+		}
 	}
 	return nil
 }
@@ -909,7 +912,7 @@ func (a *Adaptor) GetLastClosedLedger() (consensus.Ledger, error) {
 // GetValidatedLedger returns the installed tip independently of the history cache.
 func (a *Adaptor) GetValidatedLedger() consensus.Ledger {
 	if tip := a.validatedLedger(); tip != nil {
-		return WrapLedger(tip)
+		return voteLedger{tip.Header()}
 	}
 	return nil
 }

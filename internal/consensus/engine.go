@@ -197,6 +197,13 @@ type ValidationHistorian interface {
 	GetJSONTrie() map[string]any
 }
 
+// ValidationQuorum requires 80% of active validators with a floor of 60%
+// of the full trusted set.
+func ValidationQuorum(trusted, disabled int) int {
+	effective := trusted - disabled
+	return max((effective*4+4)/5, (trusted*3+4)/5)
+}
+
 // ValidationQuorumRechecker is an optional historian capability used when a
 // ledger arrives after its validation quorum notification. It snapshots the
 // filtered validations and quorum together and atomically rearms a rejected
