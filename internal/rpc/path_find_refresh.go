@@ -75,6 +75,17 @@ func newPathFindRefreshManager(ws *WebSocketServer) *pathFindRefreshManager {
 	}
 }
 
+func (m *pathFindRefreshManager) refreshingLedger(seq uint32) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, job := range m.running {
+		if job.view.LedgerSeq() == seq {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *pathFindRefreshManager) start() {
 	m.mu.Lock()
 	if m.started || m.closed {
