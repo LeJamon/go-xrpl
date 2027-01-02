@@ -627,6 +627,7 @@ func processAcquisitionWorkWithBudget(ctx context.Context, ledger *inbound.Ledge
 				if event.data != nil && event.data.InfoType == message.LedgerInfoBase {
 					if ledger.State() == inbound.StateWantBase {
 						result.retryBase = true
+						usefulByPeer[event.peerID] = event.useful
 					} else {
 						for _, peerID := range ledger.Peers() {
 							if !slices.Contains(addedPeers, peerID) {
@@ -1075,7 +1076,8 @@ func (c *catchupReplayCoordinator) handleAcquisitionWorkResult(result acquisitio
 		}
 		return
 	}
-	if result.retryBase {
+	if result.retryBase && len(result.requests) == 0 && len(result.stateIDs) == 0 && len(result.txIDs) == 0 &&
+		ledger.State() == inbound.StateWantBase {
 		c.requestAcquisitionBase(ledger)
 	}
 	for _, reply := range result.replies {
