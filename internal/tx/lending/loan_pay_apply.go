@@ -196,7 +196,7 @@ func (l *LoanPay) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) t
 	if r := mptutil.RequireAssetAuthAt(view, asset, accountID, mptutil.LegacyAuth, config.ParentCloseTime); r != ter.TesSUCCESS {
 		return r
 	}
-	holds, herr := vault.AccountHoldsFull(view, config, accountID, asset)
+	holds, herr := vault.AccountHoldsUnlessDeepFrozen(view, config, accountID, asset)
 	if herr != nil {
 		return ter.TefINTERNAL
 	}

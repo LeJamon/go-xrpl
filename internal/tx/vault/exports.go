@@ -139,6 +139,12 @@ func AccountHoldsFull(view tx.ReadOnlyLedgerView, config tx.EngineConfig, accoun
 	return spendableAsset(view, config, accountID, asset)
 }
 
+// AccountHoldsUnlessDeepFrozen is AccountHoldsFull, zero when the holding is
+// deep frozen.
+func AccountHoldsUnlessDeepFrozen(view tx.ReadOnlyLedgerView, config tx.EngineConfig, accountID [20]byte, asset tx.Asset) (state.XRPLNumber, error) {
+	return spendableUnlessDeepFrozen(view, config, accountID, asset)
+}
+
 // SendAsset moves amountN of asset from → to (XRP/IOU/MPT), writing ctx.Account
 // through for the submitter. amountN is interpreted as drops/units for the
 // integral types and as the decimal value for an IOU.
