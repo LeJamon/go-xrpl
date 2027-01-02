@@ -126,7 +126,7 @@ func TestRouter_RequestLedgerExplicitRequestsBelowOnlineFloor(t *testing.T) {
 			_, ok, _ := f.router.RequestLedger(hash, 0)
 			require.True(t, ok)
 		} else {
-			_, progress, err := f.router.AcquireLedger(hash, tc.seq, func() (*ledger.Ledger, error) { return nil, nil })
+			_, progress, err := f.router.AcquireLedger(hash, tc.seq, func(*inbound.Ledger) (*ledger.Ledger, error) { return nil, nil })
 			require.NoError(t, err)
 			require.NotNil(t, progress)
 		}
