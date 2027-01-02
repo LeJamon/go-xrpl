@@ -437,62 +437,20 @@ func (vt *ValidationTracker) SetOnStale(fn func(*consensus.Validation)) {
 	vt.onStale = fn
 }
 
-// Validation freshness windows mirror rippled's Validations.h:626
-// isCurrent gate:
-//   - validationCurrentWall: SignTime must be within this window of
-//     wall-clock NOW (both past and future). A validation signed too
-//     long ago is stale; one signed too far ahead is either clock-
-//     skewed or forged. Rippled default: 5 minutes.
-//   - validationCurrentLocal: SeenTime must be within this window of
-//     wall-clock NOW (local-clock sanity). Rippled default: 3 minutes.
-//   - validationCurrentEarly: negative — how far into the FUTURE a
-//     SignTime may drift before we reject. Separately bounded because
-//     the forward bound is normally tighter than the backward one.
-//     Rippled default: 3 minutes.
 const (
 	validationCurrentWall  = 5 * time.Minute
 	validationCurrentLocal = 3 * time.Minute
 	validationCurrentEarly = 3 * time.Minute
 )
 
-// IsCurrent reports whether a validation's sign-time and seen-time are
-// close enough to now to be considered "current" in rippled's sense.
-// Exact mirror of Validations.h:148-166 isCurrent:
-//
-//	signTime > (now - validationCURRENT_EARLY) &&
-//	signTime < (now + validationCURRENT_WALL) &&
-//	(seenTime == 0 || seenTime < (now + validationCURRENT_LOCAL))
-//
-// Note on constant names: rippled's EARLY bounds the PAST on signTime
-// (not "early" in the usual sense of future-side); WALL bounds the
-// FUTURE on signTime. The prior go-xrpl implementation had the two
-// swapped and used a past-bound on seenTime — three wire-parity bugs
-// that would desync freshness decisions between Go and rippled peers
-// under clock skew.
-//
-// `now` is the network-adjusted time from the adaptor so the freshness
-// window honors the close-offset consensus has converged on.
+// IsCurrent compares validation timestamps at the network clock's one-second resolution.
+// Locally built validations have no receipt time.
 func IsCurrent(now, signTime, seenTime time.Time) bool {
-	// Past bound on signTime (rippled uses EARLY=3m here, NOT WALL=5m):
-	// a validation signed more than EARLY in the past is stale —
-	// interoperating peers already moved on.
-	if !signTime.After(now.Add(-validationCurrentEarly)) {
-		return false
-	}
-	// Future bound on signTime (rippled uses WALL=5m, NOT EARLY=3m):
-	// a validation signed beyond WALL in the future indicates clock
-	// skew or forgery.
-	if !signTime.Before(now.Add(validationCurrentWall)) {
-		return false
-	}
-	// Future bound on seenTime (rippled uses LOCAL=3m): detects a peer
-	// with a fast local clock queuing validations "from the future"
-	// and dumping them on us. SeenTime == 0 for self-built validations
-	// — skip the check since there's no delivery moment to bound.
-	if !seenTime.IsZero() && !seenTime.Before(now.Add(validationCurrentLocal)) {
-		return false
-	}
-	return true
+	now = now.Truncate(time.Second)
+	signTime = signTime.Truncate(time.Second)
+	return signTime.After(now.Add(-validationCurrentEarly)) &&
+		signTime.Before(now.Add(validationCurrentWall)) &&
+		(seenTime.IsZero() || seenTime.Before(now.Add(validationCurrentLocal)))
 }
 
 // Add adds a validation to the tracker.
