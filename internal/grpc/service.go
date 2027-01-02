@@ -236,7 +236,9 @@ func (s *Server) GetLedger(ctx context.Context, req *rpcv1.GetLedgerRequest) (*r
 			if err != nil {
 				return nil, err
 			}
-			resp.Transactions = &rpcv1.GetLedgerResponse_TransactionsList{TransactionsList: list}
+			if list != nil {
+				resp.Transactions = &rpcv1.GetLedgerResponse_TransactionsList{TransactionsList: list}
+			}
 		} else {
 			hashes := &rpcv1.TransactionHashList{}
 			if err := l.ForEachTransactionContext(ctx, func(h [32]byte, _ []byte) bool {
@@ -245,7 +247,9 @@ func (s *Server) GetLedger(ctx context.Context, req *rpcv1.GetLedgerRequest) (*r
 			}); err != nil {
 				return nil, grpcStorageError("iterating transactions", err)
 			}
-			resp.Transactions = &rpcv1.GetLedgerResponse_HashesList{HashesList: hashes}
+			if len(hashes.Hashes) != 0 {
+				resp.Transactions = &rpcv1.GetLedgerResponse_HashesList{HashesList: hashes}
+			}
 		}
 	}
 
@@ -261,8 +265,11 @@ func (s *Server) GetLedger(ctx context.Context, req *rpcv1.GetLedgerRequest) (*r
 // expandTransactions splits each stored tx+metadata blob into its separate
 // transaction and metadata serializations, the shape Clio expects.
 func expandTransactions(ctx context.Context, l *ledger.Ledger) (*rpcv1.TransactionAndMetadataList, error) {
-	list := &rpcv1.TransactionAndMetadataList{}
+	var list *rpcv1.TransactionAndMetadataList
 	if err := l.ForEachTransactionContext(ctx, func(_ [32]byte, data []byte) bool {
+		if list == nil {
+			list = &rpcv1.TransactionAndMetadataList{}
+		}
 		txBlob, metaBlob, e := tx.SplitTxWithMetaBlob(data)
 		if e != nil {
 			return false
@@ -535,6 +542,9 @@ func (s *Server) GetLedgerData(ctx context.Context, req *rpcv1.GetLedgerDataRequ
 		}
 		return nil, status.Errorf(codes.Internal, "iterating state: %v", err)
 	}
+	if count == 0 {
+		resp.LedgerObjects = nil
+	}
 	return resp, nil
 }
 
@@ -569,6 +579,9 @@ func (s *Server) GetLedgerDiff(ctx context.Context, req *rpcv1.GetLedgerDiffRequ
 		return nil, status.Error(codes.ResourceExhausted, "too many differences between specified ledgers")
 	}
 
+	if len(diff.Differences) == 0 {
+		return &rpcv1.GetLedgerDiffResponse{}, nil
+	}
 	includeBlobs := req.GetIncludeBlobs()
 	out := &rpcv1.GetLedgerDiffResponse{LedgerObjects: &rpcv1.RawLedgerObjects{}}
 	for _, d := range diff.Differences {
