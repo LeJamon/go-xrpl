@@ -91,12 +91,15 @@ func TestAmendmentActivationRoundEligibility(t *testing.T) {
 			require.NoError(t, err)
 			clock.Advance(10 * time.Second)
 			if tc.target == amendment.FeatureSmartEscrow && !tc.immediate {
+				var candidateHash string
 				_, err := svc.AcceptConsensusResultWithPublicationGuard(t.Context(), parent, blobs, nil, clock.Now(), true, 0,
 					func(candidate *ledger.Ledger) (func(), error) {
-						require.Equal(t, tc.hash, protocol.Hash256Hex(candidate.Hash()))
+						candidateHash = protocol.Hash256Hex(candidate.Hash())
 						return nil, service.ErrConsensusPublicationStale
 					})
 				require.ErrorIs(t, err, service.ErrConsensusPublicationStale)
+				require.Equal(t, tc.hash, candidateHash)
+				require.False(t, table.FeatureSnapshot().IsEnabled(tc.target))
 				require.Equal(t, parent.Hash(), svc.GetClosedLedger().Hash())
 				require.False(t, table.IsEnabled(tc.target))
 				require.False(t, a.IsAmendmentBlocked())
@@ -124,9 +127,9 @@ func TestAmendmentActivationRoundEligibility(t *testing.T) {
 			require.Equal(t, wantHash, closed.Hash())
 			require.Equal(t, !tc.loss, closed.Rules().Enabled(tc.target))
 			require.Equal(t, tc.immediate, closed.IsValidated())
-			require.Equal(t, !tc.loss, table.IsEnabled(tc.target))
+			require.Equal(t, !tc.loss, table.FeatureSnapshot().IsEnabled(tc.target))
+			require.Equal(t, tc.immediate && !tc.loss, table.IsEnabled(tc.target))
 			require.Equal(t, !tc.immediate, table.NeedValidatedLedger(513))
-			require.False(t, svc.TransactionRules().Enabled(tc.target))
 			validation := broadcastValidations(net)[0]
 			require.NoError(t, a.VerifyValidation(validation))
 			require.Equal(t, consensus.LedgerID(wantHash), validation.LedgerID)
@@ -157,14 +160,19 @@ func TestAmendmentActivationRoundEligibility(t *testing.T) {
 				require.Equal(t, 1, net.count("BroadcastValidation"))
 			}
 			if !tc.immediate {
+				require.False(t, svc.TransactionRules().Enabled(tc.target))
 				require.Equal(t, uint32(512), svc.GetValidatedLedgerIndex())
 				checkRound()
 				require.NoError(t, engine.OnValidation(quorum, 1))
+				require.False(t, svc.TransactionRules().Enabled(tc.target))
 				require.NoError(t, engine.StartRound(consensus.RoundID{Seq: 514, ParentHash: wantHash}, true))
 			}
 			require.Equal(t, uint32(513), svc.GetValidatedLedgerIndex())
 			require.False(t, table.NeedValidatedLedger(513))
-			require.False(t, svc.TransactionRules().Enabled(tc.target))
+			require.Equal(t, wantHash, svc.GetValidatedLedger().Hash())
+			require.Equal(t, !tc.loss, svc.GetValidatedLedger().Rules().Enabled(tc.target))
+			require.Equal(t, !tc.loss, table.IsEnabled(tc.target))
+			require.Equal(t, !tc.loss, table.FeatureSnapshot().IsEnabled(tc.target))
 			checkRound()
 		})
 	}
