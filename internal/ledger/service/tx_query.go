@@ -710,7 +710,12 @@ func (s *Service) getHistoricalTransaction(ctx context.Context, txHash [32]byte)
 		}
 	}
 
-	// Get the transaction data
+	// A speculative close has no published transaction row. With history
+	// enabled, let the pending pools or the database establish visibility.
+	if !validated && s.UseTxTables() {
+		return nil, svcerr.ErrTxnNotFound
+	}
+
 	txData, found, err := l.GetTransactionContext(ctx, txHash)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get transaction: %w", err)

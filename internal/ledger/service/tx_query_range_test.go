@@ -139,7 +139,7 @@ func TestGetTransactionPreservesRelationalErrors(t *testing.T) {
 	}
 }
 
-func TestTransactionSearchReturnsUnvalidatedHistoryBeforeDatabase(t *testing.T) {
+func TestTransactionSearchWaitsForValidatedHistory(t *testing.T) {
 	ctx := context.Background()
 	repositories, err := sqlitedb.NewRepositoryManager(ctx, t.TempDir(), sqlitedb.Settings{})
 	if err != nil {
@@ -170,18 +170,12 @@ func TestTransactionSearchReturnsUnvalidatedHistoryBeforeDatabase(t *testing.T) 
 	svc.historyComponent.mu.Unlock()
 
 	ranged, searched, err := svc.GetTransactionWithRange(ctx, hash, 999, 1000)
-	if err != nil {
-		t.Fatalf("GetTransactionWithRange: %v", err)
-	}
-	if ranged == nil || ranged.LedgerIndex != historyLedger.Sequence() || ranged.Validated {
-		t.Fatalf("range lookup = %+v, want unvalidated history result", ranged)
-	}
-	if searched != relationaldb.TxSearchAll {
-		t.Fatalf("range search = %d, want TxSearchAll", searched)
+	if ranged != nil || !errors.Is(err, svcerr.ErrTxnNotFound) || searched != relationaldb.TxSearchSome {
+		t.Fatalf("unpublished range lookup = (%+v, %d, %v), want txnNotFound with partial search", ranged, searched, err)
 	}
 	plain, err := svc.GetTransaction(hash)
-	if err != nil || plain == nil || plain.Validated || plain.LedgerIndex != historyLedger.Sequence() {
-		t.Fatalf("plain lookup = (%+v, %v), want unvalidated history result", plain, err)
+	if plain != nil || !errors.Is(err, svcerr.ErrTxnNotFound) {
+		t.Fatalf("unpublished plain lookup = (%+v, %v), want txnNotFound", plain, err)
 	}
 
 	if err := historyLedger.SetValidated(); err != nil {
