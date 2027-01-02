@@ -1,8 +1,10 @@
 package inbound
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -10,6 +12,9 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/shamap/backend"
+	"github.com/LeJamon/go-xrpl/storage/kvstore"
+	"github.com/LeJamon/go-xrpl/storage/kvstore/memorydb"
+	"github.com/LeJamon/go-xrpl/storage/nodestore"
 	"github.com/stretchr/testify/require"
 )
 
@@ -612,4 +617,83 @@ func TestGotBase_PersistenceDoesNotHoldAcquisitionLock(t *testing.T) {
 	close(release)
 	require.NoError(t, <-done)
 	require.Equal(t, StateWantState, acquisition.State())
+}
+
+type failingReadKV struct {
+	kvstore.KeyValueStore
+	failKey []byte
+}
+
+func (kv *failingReadKV) Get(key []byte) ([]byte, error) {
+	if kv.failKey != nil && bytes.Equal(key, kv.failKey) {
+		return nil, errors.New("input/output error")
+	}
+	return kv.KeyValueStore.Get(key)
+}
+
+func TestUnreadableStoredNodeIsAcquiredFromPeers(t *testing.T) {
+	for name, damage := range map[string]func(*testing.T, *failingReadKV, []byte){
+		"read error": func(_ *testing.T, kv *failingReadKV, key []byte) { kv.failKey = key },
+		"cut record": func(t *testing.T, kv *failingReadKV, key []byte) {
+			require.NoError(t, kv.Put(key, []byte{1, 2, 3}))
+		},
+		"altered record": func(t *testing.T, kv *failingReadKV, key []byte) {
+			record, err := kv.Get(key)
+			require.NoError(t, err)
+			record = bytes.Clone(record)
+			record[len(record)-1] ^= 1
+			require.NoError(t, kv.Put(key, record))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source, rootHash, rootData := buildBackedTestState(t, 0)
+			kv := &failingReadKV{KeyValueStore: memorydb.New()}
+			db, err := nodestore.NewKVDatabase(kv, nodestore.DatabaseConfig{})
+			require.NoError(t, err)
+			family := backend.New(db)
+			nodes, err := source.WalkFetchPackNodes(1 << 20)
+			require.NoError(t, err)
+			entries := make([]shamap.FlushEntry, 0, len(nodes))
+			for _, node := range nodes {
+				entries = append(entries, shamap.FlushEntry{Hash: node.Hash, Data: node.Data})
+			}
+			require.NoError(t, family.StoreBatch(t.Context(), entries))
+			wire, err := source.WalkWireNodes()
+			require.NoError(t, err)
+			damage(t, kv, storedKey(t, kv, nodes[len(nodes)-1].Hash))
+
+			hdrBytes, ledgerHash := encodeHeader(header.LedgerHeader{LedgerIndex: 100, AccountHash: rootHash})
+			var log bytes.Buffer
+			il := New(ledgerHash, 100, 7, slog.New(slog.NewTextHandler(&log, nil)), WithFamily(family))
+			require.NoError(t, il.GotBase([]message.LedgerNode{{NodeData: hdrBytes}, {NodeData: rootData}}))
+			requested, _, complete, err := il.CollectMissingRequestContext(t.Context(), false)
+			require.NoError(t, err)
+			require.False(t, complete)
+			require.Len(t, requested, 1)
+			require.Contains(t, log.String(), "stored node is unreadable")
+
+			kv.failKey = nil
+			for _, node := range wire {
+				if bytes.Equal(node.NodeID, requested[0]) {
+					require.NoError(t, il.GotStateNodes(toLedgerNodes([]shamap.WireNode{node})))
+				}
+			}
+			il.CollectMissingRequest(false)
+			require.True(t, il.IsComplete())
+		})
+	}
+}
+
+func storedKey(t *testing.T, kv kvstore.KeyValueStore, hash [32]byte) []byte {
+	t.Helper()
+	it, err := kv.NewIterator(nil, nil)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, it.Close()) }()
+	for it.Next() {
+		if bytes.HasSuffix(it.Key(), hash[:]) {
+			return bytes.Clone(it.Key())
+		}
+	}
+	t.Fatalf("node %x is not stored", hash)
+	return nil
 }

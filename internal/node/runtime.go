@@ -79,6 +79,8 @@ type nodeRuntime struct {
 	stopSampler                   func()
 	stopWatchdog                  func()
 	stopLoadManager               func()
+	diskFree                      func(path string) (uint64, error)
+	stopDiskMonitor               func()
 	stopMemoryMetrics             func()
 	stopSHAMapMetrics             func()
 	stopNodeStoreMetrics          func()
@@ -109,6 +111,7 @@ func newNodeRuntime(
 		options:    options,
 		shutdownCh: shutdownCh,
 		shutdowner: &shutdownController{log: serverLog, ch: shutdownCh},
+		diskFree:   freeDiskSpace,
 	}
 }
 
@@ -931,6 +934,7 @@ func (r *nodeRuntime) start() error {
 		}
 	}
 	r.startLoadManager()
+	r.startDiskMonitor()
 	return nil
 }
 
@@ -959,6 +963,9 @@ func (r *nodeRuntime) wait() error {
 func (r *nodeRuntime) stopRuntime() {
 	if r.stopLoadManager != nil {
 		r.stopLoadManager()
+	}
+	if r.stopDiskMonitor != nil {
+		r.stopDiskMonitor()
 	}
 	if r.stopWatchdog != nil {
 		r.stopWatchdog()

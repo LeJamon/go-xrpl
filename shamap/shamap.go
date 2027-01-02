@@ -51,6 +51,7 @@ type acquisitionState struct {
 	attachmentMu sync.Mutex
 	scan         *backedScanCursor
 	base         *verifiedWalkBase
+	unreadable   func(hash [32]byte, err error)
 	budget       *AcquisitionBudget
 	stats        backedWalkStats
 	retained     acquisitionRetention
@@ -136,6 +137,14 @@ func (sm *SHAMap) SetAcquisitionBudget(budget *AcquisitionBudget) {
 	sm.acquisition.budget = budget
 }
 
+// SetUnreadableNodeHandler makes missing-node walks hand a stored node they
+// cannot read to handle and report it as missing instead of failing.
+func (sm *SHAMap) SetUnreadableNodeHandler(handle func(hash [32]byte, err error)) {
+	sm.acquisition.walkMu.Lock()
+	defer sm.acquisition.walkMu.Unlock()
+	sm.acquisition.unreadable = handle
+}
+
 // ReleaseAcquisitionBudget retires the resumable walk and returns all cursor
 // reservations to its shared budget. The attached tree is left intact and can
 // still be adopted or read by its owner. Calling this method repeatedly is
@@ -148,6 +157,7 @@ func (sm *SHAMap) ReleaseAcquisitionBudget() {
 	sm.releaseBackedWalkCursorLocked()
 	sm.releaseAcquisitionNodesLocked()
 	sm.acquisition.budget = nil
+	sm.acquisition.unreadable = nil
 }
 
 // SetFamily sets the Family on an existing SHAMap, enabling backed mode.

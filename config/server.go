@@ -190,6 +190,9 @@ func (p *PortConfig) validateProtocols() error {
 	if grpcCount > 0 && (hasWebSocket || hasNonWebSocket || peerCount > 0) {
 		return errors.New("grpc protocol cannot be combined with other protocols on the same port")
 	}
+	if grpcCount > 0 && (p.SSLCert != "" || p.SSLKey != "") {
+		return errors.New("ssl_cert and ssl_key are unsupported on a grpc port because RPC listeners do not terminate TLS")
+	}
 
 	return nil
 }

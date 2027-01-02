@@ -2,9 +2,11 @@ package pebble
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -544,4 +546,140 @@ func TestPromoteBatchWritableHitsNeverOpenArchive(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("writable hits attempted to open archive")
 	}
+}
+
+func TestInterruptedInitializationIsNotALostManifest(t *testing.T) {
+	options := Options{BlockCacheBytes: 16 << 20, MaxOpenFiles: 200}
+	for _, tc := range []struct {
+		name      string
+		interrupt func(*testing.T, string)
+	}{
+		{"base marked", func(t *testing.T, path string) {
+			store, _, err := prepareRotatingStore(path, options)
+			require.NoError(t, err)
+			require.NoError(t, os.RemoveAll(store.archivePath))
+		}},
+		{"archive created", func(t *testing.T, path string) {
+			_, _, err := prepareRotatingStore(path, options)
+			require.NoError(t, err)
+		}},
+		{"manifest published", func(t *testing.T, path string) {
+			store, err := NewRotating(path, options)
+			require.NoError(t, err)
+			require.NoError(t, store.Close())
+			require.NoError(t, os.Remove(filepath.Join(path, generationMarkerName)))
+			require.NoError(t, store.writeGenerationMarker(path, true))
+		}},
+		{"not started", func(*testing.T, string) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "nodes")
+			plain, err := New(path, options)
+			require.NoError(t, err)
+			require.NoError(t, plain.Put([]byte("key"), []byte("value")))
+			require.NoError(t, plain.Close())
+			tc.interrupt(t, path)
+
+			_, err = HasRotationState(path)
+			require.NoError(t, err)
+			store, err := NewRotating(path, options)
+			require.NoError(t, err)
+			value, err := store.Get([]byte("key"))
+			require.NoError(t, err)
+			require.Equal(t, []byte("value"), value)
+			require.NoError(t, store.Close())
+			generations, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".nodes-generation-*"))
+			require.NoError(t, err)
+			require.Equal(t, []string{store.archivePath}, generations)
+
+			require.NoError(t, os.Remove(path+generationStateSuffix))
+			_, err = HasRotationState(path)
+			require.ErrorContains(t, err, "generation state is missing")
+			_, err = NewRotating(path, options)
+			require.ErrorContains(t, err, "generation state is missing")
+		})
+	}
+}
+
+func TestFailedRestartKeepsInterruptedInitialization(t *testing.T) {
+	options := Options{BlockCacheBytes: 16 << 20, MaxOpenFiles: 200}
+	path := filepath.Join(t.TempDir(), "nodes")
+	_, _, err := prepareRotatingStore(path, options)
+	require.NoError(t, err)
+
+	holder, err := New(path, options)
+	require.NoError(t, err)
+	_, err = NewRotating(path, options)
+	require.Error(t, err)
+	_, found, err := readGenerationMarker(path)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NoError(t, holder.Close())
+
+	store, err := NewRotating(path, options)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+}
+
+func TestOpenRemovesRetiredBaseGeneration(t *testing.T) {
+	for _, owned := range []bool{true, false} {
+		t.Run(fmt.Sprintf("owned %t", owned), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "nodes")
+			log := &messageLogger{}
+			options := Options{BlockCacheBytes: 16 << 20, MaxOpenFiles: 200, Logger: log}
+			store, err := NewRotating(path, options)
+			require.NoError(t, err)
+			for _, last := range []uint32{10, 20} {
+				_, err := store.Rotate(last, last-9)
+				require.NoError(t, err)
+			}
+			require.NoError(t, store.Close())
+			require.NoDirExists(t, path)
+
+			require.NoError(t, os.Mkdir(path, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(path, "000001.sst"), []byte("table"), 0o600))
+			if !owned {
+				store.ownerID, err = newOwnerID()
+				require.NoError(t, err)
+			}
+			require.NoError(t, store.writeGenerationMarker(path, false))
+
+			store, err = NewRotating(path, options)
+			require.NoError(t, err)
+			require.NoError(t, store.Close())
+			if owned {
+				require.NoDirExists(t, path)
+				return
+			}
+			require.FileExists(t, filepath.Join(path, "000001.sst"))
+			require.Contains(t, strings.Join(log.messages, "\n"), "leaving unused storage directory "+path)
+		})
+	}
+}
+
+func TestInterruptedGenerationRemovalIsResumed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	path := filepath.Join(t.TempDir(), "nodes")
+	options := Options{BlockCacheBytes: 16 << 20, MaxOpenFiles: 200}
+	store, err := NewRotating(path, options)
+	require.NoError(t, err)
+	retired := store.archivePath
+	locked := filepath.Join(retired, "locked")
+	require.NoError(t, os.Mkdir(locked, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(locked, "table"), nil, 0o600))
+	require.NoError(t, os.Chmod(locked, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+
+	committed, err := store.Rotate(10, 1)
+	require.True(t, committed)
+	require.ErrorIs(t, err, os.ErrPermission)
+	require.NoError(t, store.Close())
+	require.NoError(t, os.Chmod(locked, 0o700))
+
+	store, err = NewRotating(path, options)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+	require.NoDirExists(t, retired)
 }

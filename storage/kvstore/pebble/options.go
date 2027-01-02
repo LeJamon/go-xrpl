@@ -38,7 +38,7 @@ const (
 	maxTargetFileSize           = 256 << 20
 )
 
-// Options configures a Pebble store's resource limits.
+// Options configures a Pebble store's resource limits and logger.
 // Zero values select the package defaults.
 type Options struct {
 	// BlockCacheBytes is the block-cache capacity. A rotating store shares this
@@ -47,6 +47,12 @@ type Options struct {
 	// MaxOpenFiles is the open-file soft limit. A rotating store divides this
 	// steady-state total evenly across both generations.
 	MaxOpenFiles int
+	// Logger receives Pebble's messages, with background errors through Errorf.
+	// Fatalf must end the process.
+	Logger interface {
+		cockroachpebble.Logger
+		Errorf(format string, args ...any)
+	}
 }
 
 // OptionsFromMiB validates MiB-based input and resolves package defaults.
@@ -132,6 +138,7 @@ func resolveRotatingOptions(options Options) (Options, Options, error) {
 func makePebbleOptions(options Options, cache *cockroachpebble.Cache) *cockroachpebble.Options {
 	result := &cockroachpebble.Options{
 		Cache:                       cache,
+		Logger:                      options.Logger,
 		MaxOpenFiles:                options.MaxOpenFiles,
 		MemTableSize:                memTableSize,
 		MemTableStopWritesThreshold: memTableStopWritesThreshold,
@@ -142,6 +149,12 @@ func makePebbleOptions(options Options, cache *cockroachpebble.Cache) *cockroach
 		L0StopWritesThreshold: l0StopWritesThreshold,
 		LBaseMaxBytes:         lBaseMaxBytes,
 		Levels:                make([]cockroachpebble.LevelOptions, levelCount),
+	}
+
+	if options.Logger != nil {
+		result.EventListener = &cockroachpebble.EventListener{BackgroundError: func(err error) {
+			options.Logger.Errorf("background error: %s", err)
+		}}
 	}
 
 	for i := range result.Levels {

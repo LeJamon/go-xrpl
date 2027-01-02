@@ -526,6 +526,9 @@ synced and the swap is durable. An interrupted refresh restarts its state-tree
 walk from the root; any records that remain in the writable generation are
 reused, but every live node is read again.
 
+A networked node checks the volumes of `database_path` and `[node_db].path` at
+every `sweep_interval` and shuts down cleanly when less than 512 MB is free.
+
 The node store records its record-format version (currently `1`) in a reserved
 marker record. A database created before the marker existed is stamped on its
 first writable open, with no manual step. Startup fails with

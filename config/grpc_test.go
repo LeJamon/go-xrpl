@@ -89,6 +89,28 @@ func TestValidateProtocols_RejectsUnsupportedTLS(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsTLSOnGRPCPort(t *testing.T) {
+	for name, tls := range map[string]string{
+		"certificate and key": "ssl_cert = \"/c.pem\"\nssl_key = \"/k.pem\"",
+		"certificate only":    `ssl_cert = "/c.pem"`,
+		"key only":            `ssl_key = "/k.pem"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := strings.Replace(completeTestConfig(),
+				`ports = ["port_test"]`,
+				`ports = ["port_test", "port_grpc"]
+
+[port_grpc]
+port = 50051
+ip = "127.0.0.1"
+protocol = "grpc"
+`+tls, 1)
+			_, err := writeAndLoad(t, cfg)
+			require.ErrorContains(t, err, "ssl_cert and ssl_key are unsupported on a grpc port")
+		})
+	}
+}
+
 // TestGRPCPort_SecureGatewayExpandsWildcard confirms the rippled-faithful
 // expansion of 0.0.0.0 into the IPv4+IPv6 wildcard nets. The grpc server
 // wiring (internal/cli) rejects this unspecified entry at startup,
