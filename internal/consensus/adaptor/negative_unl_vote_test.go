@@ -59,8 +59,7 @@ type stubHistorian struct {
 	preferredSeq uint32
 	preferredOK  bool
 
-	// keepLow/keepHigh record the last SetSeqToKeep call so tests can
-	// assert the negative-UNL vote pins its scan window before reading.
+	// The range protects the upcoming voting window.
 	keepLow  uint32
 	keepHigh uint32
 }
@@ -236,11 +235,6 @@ func TestNegativeUNLState(t *testing.T) {
 	}
 }
 
-// Scoring pins the historian's keep-range before reading so a concurrent
-// ExpireOld cannot prune the window [prevSeq-interval, prevSeq+1+interval).
-// The pin is set before the skip-list length check, as rippled calls
-// setSeqToKeep before its ancestor-count gate, and its low end saturates at 0
-// near the first flag ledger instead of wrapping.
 func TestBuildScoreTable_IncompleteSkipList(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -261,7 +255,7 @@ func TestBuildScoreTable_IncompleteSkipList(t *testing.T) {
 			)
 			require.False(t, ok, "an incomplete skip-list cannot build a table")
 			assert.Nil(t, scoreTable)
-			assert.Zero(t, hist.keepLow, "pin low saturates to 0, not a uint32 underflow")
+			assert.Equal(t, tc.prevSeq, hist.keepLow)
 			assert.Equal(t, tc.wantHigh, hist.keepHigh)
 		})
 	}
@@ -306,7 +300,7 @@ func TestBuildScoreTable_TalliesAcrossAncestors(t *testing.T) {
 			for node, count := range tc.validated {
 				assert.Equal(t, count, scoreTable[node])
 			}
-			assert.Equal(t, prevSeq-protocol.FlagLedgerInterval, hist.keepLow, "keep-range low pins the oldest scanned ledger")
+			assert.Equal(t, prevSeq, hist.keepLow, "keep-range low pins the next vote's oldest ancestor")
 			assert.Equal(t, prevSeq+1+protocol.FlagLedgerInterval, hist.keepHigh, "keep-range high mirrors rippled's forward window")
 		})
 	}

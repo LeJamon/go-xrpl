@@ -23,6 +23,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
 	"github.com/LeJamon/go-xrpl/internal/consensus/negativeunlvote"
+	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
@@ -316,6 +317,7 @@ func parseRelayProposalsPolicy(s string) RelayProposalsPolicy {
 type adaptorLedgers interface {
 	FeeTrack() *feetrack.LoadFeeTrack
 	GetCachedLedgerByHash(hash [32]byte) (*ledger.Ledger, bool)
+	HeldLedgerByHash(hash [32]byte) (*ledger.Ledger, bool)
 	GetClosedLedger() *ledger.Ledger
 	GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error)
 	GetLedgerBySequence(seq uint32) (*ledger.Ledger, error)
@@ -583,12 +585,15 @@ func (a *Adaptor) StopLedgerAccept() error {
 
 func (a *Adaptor) onValidatedLedger(seq uint32, hash, parentHash [32]byte) {
 	a.mu.Lock()
+	_, samplesOnAcceptance := a.validationHistorian.(*rcl.ValidationTracker)
 	onValidationConfigChanged := a.onValidationConfigChanged
 	a.mu.Unlock()
 	if onValidationConfigChanged != nil {
 		onValidationConfigChanged()
 	}
-	a.refreshRemoteFee(seq, consensus.LedgerID(hash), consensus.LedgerID(parentHash))
+	if !samplesOnAcceptance {
+		a.refreshRemoteFee(seq, consensus.LedgerID(hash), consensus.LedgerID(parentHash))
+	}
 	a.logger.Info("Ledger fully validated",
 		"seq", seq,
 		"hash", fmt.Sprintf("%x", hash[:8]),
@@ -600,6 +605,9 @@ func (a *Adaptor) onValidatedLedger(seq uint32, hash, parentHash [32]byte) {
 // building its ValidationTracker. Until set, GenerateNegativeUNLPseudoTx emits
 // no votes.
 func (a *Adaptor) SetValidationHistorian(h consensus.ValidationHistorian) {
+	if tracker, ok := h.(*rcl.ValidationTracker); ok {
+		tracker.SetFeeSampleCallback(a.setRemoteFee)
+	}
 	a.mu.Lock()
 	a.validationHistorian = h
 	a.mu.Unlock()
@@ -613,6 +621,28 @@ const (
 	validationRecheckBelowQuorum
 	validationRecheckUnavailable
 )
+
+// Completed ledgers trigger a vote read before the quorum check. Historical
+// rechecks alone must not extend the lifetime of those votes.
+func (a *Adaptor) readCompletedVotes(candidate consensus.Ledger, now time.Time) {
+	a.mu.Lock()
+	historian := a.validationHistorian
+	a.mu.Unlock()
+	if historian == nil || candidate == nil {
+		return
+	}
+	if tracker, ok := historian.(*rcl.ValidationTracker); ok {
+		tracker.ReadLedgerVotes(candidate, now)
+		return
+	}
+	validated := a.GetValidatedLedger()
+	if validated != nil && candidate.Seq() <= validated.Seq() {
+		return
+	}
+	if rcl.CanBeCurrent(candidate, validated, now) {
+		historian.GetTrustedFullValidations(candidate.ID(), candidate.Seq())
+	}
+}
 
 func (a *Adaptor) recheckFullyValidated(seq uint32, hash [32]byte) (time.Time, validationRecheckResult) {
 	a.mu.Lock()
@@ -832,6 +862,9 @@ func (a *Adaptor) NetworkValidatedLedgerSeq() uint32 {
 }
 
 func (a *Adaptor) GetLedger(id consensus.LedgerID) (consensus.Ledger, error) {
+	if a.ledgerService == nil {
+		return nil, errLedgerNotFound
+	}
 	// Engine calls this while holding its consensus mutex (including the
 	// preferred-child and wrong-ledger checks). Missing ledgers must go through
 	// asynchronous acquisition/ancestry lookup, never block here on SQLite.
@@ -840,6 +873,21 @@ func (a *Adaptor) GetLedger(id consensus.LedgerID) (consensus.Ledger, error) {
 		return nil, errLedgerNotFound
 	}
 	return WrapLedger(l), nil
+}
+
+// GetLedgerForAcceptance includes vote candidates stored by hash before
+// adoption. A concurrent history update must not hide a quorum ledger.
+func (a *Adaptor) GetLedgerForAcceptance(id consensus.LedgerID) consensus.Ledger {
+	if a.ledgerService == nil {
+		return nil
+	}
+	if l, ok := a.ledgerService.HeldLedgerByHash(id); ok {
+		h := l.Header()
+		if h.Hash == id {
+			return voteLedger{h}
+		}
+	}
+	return nil
 }
 
 // GetLedgerBySeq returns the locally-held CLOSED ledger at seq from adopted
@@ -859,6 +907,14 @@ func (a *Adaptor) GetLastClosedLedger() (consensus.Ledger, error) {
 		return nil, errLedgerNotFound
 	}
 	return WrapLedger(l), nil
+}
+
+// GetValidatedLedger returns the installed tip independently of the history cache.
+func (a *Adaptor) GetValidatedLedger() consensus.Ledger {
+	if tip := a.validatedLedger(); tip != nil {
+		return voteLedger{tip.Header()}
+	}
+	return nil
 }
 
 // GetValidatedLedgerHash returns the hash of the most recent fully-validated

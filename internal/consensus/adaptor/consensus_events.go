@@ -316,8 +316,7 @@ func (a *Adaptor) ancestorOf(ledger consensus.Ledger, targetSeq uint32) consensu
 
 // OnLedgerFullyValidated fires at trusted-validation quorum. It advances the
 // service's validated_ledger only if our stored ledger at that seq has the
-// matching hash (fork safety, keyed on the ledger not seq alone), then refreshes
-// LoadFeeTrack's remoteFee from the median sfLoadFee across trusted validations.
+// matching hash. Only live acceptance checks sample remote fees.
 func (a *Adaptor) OnLedgerFullyValidated(ledgerID consensus.LedgerID, seq uint32) {
 	for {
 		current := a.networkValidatedSeq.Load()
@@ -374,10 +373,19 @@ func (a *Adaptor) OnLedgerFullyValidated(ledgerID consensus.LedgerID, seq uint32
 }
 
 func (a *Adaptor) validatedSignTime(ledgerID consensus.LedgerID, seq uint32) time.Time {
-	if a.validationHistorian == nil {
+	a.mu.Lock()
+	historian := a.validationHistorian
+	a.mu.Unlock()
+	if historian == nil {
 		return time.Time{}
 	}
-	validations := a.filterNegativeUNL(a.validationHistorian.GetTrustedFullValidations(ledgerID, seq))
+	read := historian.GetTrustedFullValidations
+	if snapshot, ok := historian.(interface {
+		ArchivedTrustedFullValidations(consensus.LedgerID, uint32) []*consensus.Validation
+	}); ok {
+		read = snapshot.ArchivedTrustedFullValidations
+	}
+	validations := a.filterNegativeUNL(read(ledgerID, seq))
 	signTime, count := sampleValidatedSignTime(validations, seq)
 	if count == 0 || count < a.GetQuorum() {
 		return time.Time{}
@@ -410,26 +418,32 @@ func (a *Adaptor) refreshRemoteFee(seq uint32, ledgerID, parentID consensus.Ledg
 	historian := a.validationHistorian
 	a.mu.Unlock()
 
+	if historian == nil {
+		return
+	}
+
+	base := feetrack.LoadBase
+	fees := collectValidationFees(historian, ledgerID, seq, base)
+	if seq > 0 {
+		fees = append(fees, collectValidationFees(historian, parentID, seq-1, base)...)
+	}
+	a.setRemoteFee(seq, fees)
+}
+
+func (a *Adaptor) setRemoteFee(seq uint32, fees []uint32) {
+	if a.ledgerService == nil {
+		return
+	}
 	a.remoteFeeMu.Lock()
 	defer a.remoteFeeMu.Unlock()
 	if seq <= a.remoteFeeSeq {
 		return
 	}
-	if historian == nil {
-		return
-	}
-
 	ft := a.ledgerService.FeeTrack()
 	if ft == nil {
 		return
 	}
-	base := feetrack.LoadBase
-
-	fees := collectValidationFees(historian, ledgerID, seq, base)
-	if seq > 0 {
-		fees = append(fees, collectValidationFees(historian, parentID, seq-1, base)...)
-	}
-	fee := base
+	fee := feetrack.LoadBase
 	if len(fees) > 0 {
 		slices.Sort(fees)
 		fee = fees[len(fees)/2]
@@ -553,6 +567,10 @@ func (a *Adaptor) emitLedgerSwitchedWithHistoryFloor(
 			if err := a.ledgerService.SwitchToPreferredLedger(selected); err != nil {
 				return fmt.Errorf("switch canonical closed ledger at sequence %d: %w", ledger.Seq(), err)
 			}
+		}
+		// LedgerMaster::switchLCL checks acceptance after publication.
+		if !a.IsStandalone() {
+			a.readCompletedVotes(ledger, a.Now())
 		}
 		switched = true
 	}

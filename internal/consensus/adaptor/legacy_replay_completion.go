@@ -151,6 +151,7 @@ func (p *replayPipeline) publishLegacyReplay(prepared *service.PreparedLedger, h
 		return err
 	}
 	p.logger.Info("acquired ledger via detached legacy replay", "seq", h.LedgerIndex, "hash", fmt.Sprintf("%x", h.Hash[:8]))
+	p.readAcquiredVotes(h)
 	p.host.completeStoredConsensusRecovery(h.LedgerIndex, h.Hash, h.ParentHash, initial)
 	return nil
 }

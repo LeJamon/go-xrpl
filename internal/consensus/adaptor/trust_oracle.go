@@ -400,21 +400,14 @@ func quorumForTrustedSet(trustedSet map[consensus.NodeID]struct{}, trusted int, 
 			disabled++
 		}
 	}
-	return computeQuorum(trusted, disabled)
+	return consensus.ValidationQuorum(trusted, disabled)
 }
 
-// The 60% floor applies even when every trusted validator is disabled.
-func computeQuorum(trusted, disabled int) int {
-	effective := trusted - disabled
-	return max((effective*4+4)/5, (trusted*3+4)/5)
-}
-
-// disabledValidatorMasters reads the ltNEGATIVE_UNL SLE from the validated
+// disabledValidatorMasters reads the ltNEGATIVE_UNL SLE from the supplied
 // ledger and returns the 33-byte master pubkeys of disabled validators.
 // Returns nil when there's no ledger service, no validated ledger, no SLE, or
 // a malformed SLE (logged at warn, treated as empty). Bad entries are skipped.
-func (a *Adaptor) disabledValidatorMasters() [][33]byte {
-	l := a.validatedLedger()
+func (a *Adaptor) disabledValidatorMasters(l *ledger.Ledger) [][33]byte {
 	if l == nil {
 		return nil
 	}
@@ -449,14 +442,25 @@ func (a *Adaptor) disabledValidatorMasters() [][33]byte {
 // validators (raw, not the NodeIDs GetNegativeUNL returns). Used by the
 // `validators` RPC.
 func (a *Adaptor) GetNegativeUNLMasters() [][33]byte {
-	return a.disabledValidatorMasters()
+	return a.disabledValidatorMasters(a.validatedLedger())
 }
 
 // GetNegativeUNL returns the NodeIDs of validators disabled on the validated
 // ledger's ltNEGATIVE_UNL SLE. Returns nil when there's no ledger service, no
 // validated ledger, no SLE, or a parse failure (logged at warn).
 func (a *Adaptor) GetNegativeUNL() []consensus.NodeID {
-	masters := a.disabledValidatorMasters()
+	return disabledNodeIDs(a.GetNegativeUNLMasters())
+}
+
+// RoundNegativeUNL uses the previous closed ledger even when finality lags.
+func (a *Adaptor) RoundNegativeUNL(prev consensus.Ledger) []consensus.NodeID {
+	if wrapped, ok := prev.(*LedgerWrapper); ok && wrapped != nil {
+		return disabledNodeIDs(a.disabledValidatorMasters(wrapped.Unwrap()))
+	}
+	return a.GetNegativeUNL()
+}
+
+func disabledNodeIDs(masters [][33]byte) []consensus.NodeID {
 	if masters == nil {
 		return nil
 	}

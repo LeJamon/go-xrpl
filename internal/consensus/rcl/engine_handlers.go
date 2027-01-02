@@ -213,7 +213,7 @@ func (e *Engine) ProcessVerifiedValidation(
 	deferFinality := tracked && tracker != nil
 	if deferFinality {
 		tracker.beginFinalityDeferral()
-		disposition.Status = validationDispositionStatus(tracker.addStatusWithFinality(validation, false))
+		disposition.Status = validationDispositionStatus(e.trackValidationLocked(validation, trusted))
 	}
 	if !disposition.Relay && e.relayPolicy != nil && e.relayPolicy.RelayUntrustedValidations() {
 		switch disposition.Status {
@@ -238,6 +238,36 @@ func (e *Engine) ProcessVerifiedValidation(
 	}
 	e.eventBus.Publish(event)
 	return disposition, nil
+}
+
+func (e *Engine) trackValidationLocked(v *consensus.Validation, trusted bool) valStatus {
+	tracker := e.validationTracker
+	status := tracker.addStatusWithFinality(v, false)
+	if status == valStatusCurrent && trusted {
+		e.readValidationVotesLocked(v.LedgerID, v.LedgerSeq)
+	}
+	return status
+}
+
+func (e *Engine) readValidationVotesLocked(id consensus.LedgerID, seq uint32) {
+	if seq == 0 {
+		return
+	}
+	tracker := e.validationTracker
+	if !tracker.readHashVotes(id, seq) || seq == e.voteBuildingSeq {
+		return
+	}
+	var held consensus.Ledger
+	if source, ok := e.adaptor.(interface {
+		GetLedgerForAcceptance(consensus.LedgerID) consensus.Ledger
+	}); ok {
+		held = source.GetLedgerForAcceptance(id)
+	} else if l, err := e.adaptor.GetLedger(id); err == nil {
+		held = l
+	}
+	if held != nil && held.ID() == id {
+		tracker.ReadLedgerVotes(held, e.adaptor.Now())
+	}
 }
 
 func validationDispositionStatus(status valStatus) consensus.ValidationStatus {

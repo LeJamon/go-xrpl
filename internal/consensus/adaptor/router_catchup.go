@@ -11,6 +11,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -1109,6 +1110,15 @@ func (c *catchupReplayCoordinator) RequestLedger(hash [32]byte, seq uint32) (acq
 // rolling list.
 func getCandidateLedger(seq uint32) uint32 {
 	return (seq + 255) &^ 255
+}
+
+// A successful acquisition checks votes even when consensus has moved on.
+// Retrying a handoff for an already stored ledger isn't a new acquisition.
+func (c *acquisitionRuntime) readAcquiredVotes(h header.LedgerHeader) {
+	if c.adaptor == nil || c.stoppedForShutdown() || h.LedgerIndex == 0 {
+		return
+	}
+	c.adaptor.readCompletedVotes(voteLedger{h}, c.adaptor.Now())
 }
 
 func (c *catchupReplayCoordinator) completeStoredConsensusRecovery(seq uint32, hash, parentHash [32]byte, initialCandidate bool) bool {
@@ -2450,6 +2460,7 @@ func (c *catchupReplayCoordinator) publishInboundLedger(result *acquisitionCompl
 				"error", err, "seq", h.LedgerIndex)
 			return
 		}
+		c.readAcquiredVotes(*h)
 		if recoveryTarget {
 			c.completeStoredConsensusRecovery(h.LedgerIndex, h.Hash, h.ParentHash, false)
 		} else {
@@ -2462,14 +2473,15 @@ func (c *catchupReplayCoordinator) publishInboundLedger(result *acquisitionCompl
 	// is nil only when the ledger has no transactions (empty tx tree), in which
 	// case the service installs the genesis-shaped empty tx map.
 	//
-	// Generic acquisitions are queryable by hash but never mutate the service's
-	// canonical frontier or feed consensus.
+	// Generic acquisitions refresh eligible votes but only a joined recovery
+	// target needs a consensus handoff.
 	if il.Reason() == inbound.ReasonGeneric {
 		c.replayCommitMu.Unlock()
 		if err = svc.StorePreparedLedger(c.lifecycleContext(), result.prepared); err != nil {
 			c.logger.Warn("inbound ledger: generic store failed", "error", err, "seq", h.LedgerIndex)
 			return
 		}
+		c.readAcquiredVotes(*h)
 		c.logger.Info("acquired ledger (generic) with full state from peer",
 			"seq", h.LedgerIndex,
 			"hash", fmt.Sprintf("%x", h.Hash[:8]),
@@ -2494,6 +2506,7 @@ func (c *catchupReplayCoordinator) publishInboundLedger(result *acquisitionCompl
 		return
 	}
 
+	c.readAcquiredVotes(*h)
 	c.logger.Info("acquired ledger with full state from peer",
 		"seq", h.LedgerIndex,
 		"hash", fmt.Sprintf("%x", h.Hash[:8]),

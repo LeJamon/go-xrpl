@@ -89,6 +89,9 @@ type Engine struct {
 	// Lock-free acquisition guard for the actual accept job, not the whole
 	// establish phase. A parked/abandoned round must not reserve its successor.
 	buildingLedgerSeq atomic.Uint32
+	// Hash-based acceptance waits from close through our own validation.
+	// This marker is under e.mu and does not reserve acquisition work.
+	voteBuildingSeq uint32
 	// Rate-limit diagnostics for a replay result retained while its live
 	// proposing round finishes. Unlike buildingLedgerSeq, this owns no work.
 	lastDeferredRecovery consensus.LedgerID
@@ -115,6 +118,8 @@ type Engine struct {
 	// server_info.validated_ledger forward.
 	validationTracker  *ValidationTracker
 	validationConfigMu sync.Mutex
+	sweepInterval      time.Duration
+	nextSweep          time.Time
 
 	// disputeTracker owns the per-tx DisputedTx entries and per-peer vote
 	// map. Written by createDisputesAgainst / OnProposal / OnTxSet /
@@ -342,6 +347,23 @@ func (e *Engine) refreshValidationConfigDeferredLocked() int {
 	return quorum
 }
 
+func (e *Engine) setRoundNegativeUNLLocked() {
+	source, ok := e.adaptor.(interface {
+		RoundNegativeUNL(consensus.Ledger) []consensus.NodeID
+	})
+	if !ok || e.validationTracker == nil {
+		return
+	}
+	disabled := source.RoundNegativeUNL(e.prevLedger)
+	vt := e.validationTracker
+	vt.mu.Lock()
+	vt.roundNegUNL = make(map[consensus.NodeID]bool, len(disabled))
+	for _, id := range disabled {
+		vt.roundNegUNL[id] = true
+	}
+	vt.mu.Unlock()
+}
+
 // refreshUNLStateDeferredLocked requires e.mu and an active post-unlock scope.
 func (e *Engine) refreshUNLStateDeferredLocked() {
 	if tracker := e.validationTracker; tracker != nil {
@@ -525,6 +547,9 @@ type Config struct {
 	// time.Now; csf injects a virtual clock for deterministic runs.
 	Clock func() time.Time
 
+	// ValidationSweepInterval sets the cadence for expiring validation sets.
+	ValidationSweepInterval time.Duration
+
 	// ManualTick disables the heartbeat goroutine; the caller drives ticks
 	// via TimerEntry. Used by csf.
 	ManualTick bool
@@ -538,6 +563,9 @@ func DefaultConfig() Config {
 }
 
 func NewEngine(adaptor consensus.Adaptor, config Config) *Engine {
+	if config.ValidationSweepInterval <= 0 {
+		config.ValidationSweepInterval = time.Minute
+	}
 	e := &Engine{
 		timing:            config.Timing,
 		thresholds:        config.Thresholds,
@@ -554,6 +582,7 @@ func NewEngine(adaptor consensus.Adaptor, config Config) *Engine {
 		now:               config.Clock,
 		heartbeatNow:      time.Now,
 		manualTick:        config.ManualTick,
+		sweepInterval:     config.ValidationSweepInterval,
 		firstRound:        true,
 		trustedSnapshot:   make(map[consensus.NodeID]struct{}),
 		pendingTrustPurge: make(map[consensus.NodeID]struct{}),
@@ -749,6 +778,10 @@ func (e *Engine) Start(ctx context.Context) error {
 
 	trusted, quorum, negativeUNL := validationConfig(e.adaptor)
 	e.validationTracker = NewValidationTracker(quorum)
+	e.validationTracker.steadyNow = e.now
+	e.validationTracker.acceptedVoteTip = timingOf(e.validatedVoteTipLocked())
+	e.setRoundNegativeUNLLocked()
+	e.nextSweep = e.now().Add(e.sweepInterval)
 	e.setValidationConfig(trusted, quorum, negativeUNL)
 	e.validationTracker.setQuorumUnavailableFunc(e.adaptor.IsQuorumUnavailable)
 	e.trustMu.Lock()
@@ -991,7 +1024,10 @@ func (e *Engine) startRoundLockedWithPreferredNotification(
 		e.firstRound = false
 	}
 
-	// NegativeUNL deltas and proposal replay must use this round's trusted set.
+	// A wrong-ledger restart is still part of the current consensus round.
+	if !recovering {
+		e.setRoundNegativeUNLLocked()
+	}
 	e.refreshUNLStateDeferredLocked()
 
 	// Before the mode switch so it runs in every mode (preStartRound parity).
@@ -1501,6 +1537,8 @@ func (e *Engine) shouldCloseLedger(networkNow time.Time) bool {
 	if e.prevLedger == nil {
 		return false
 	}
+	// phaseOpen reads the previous ledger's votes even on a forced close.
+	proposersClosed, proposersValidated := e.closedProposerCounts()
 	openTime := e.now().Sub(e.state.StartTime)
 	now := protocol.RippleSeconds(networkNow)
 	previous := protocol.RippleSeconds(e.lastCloseBaseline())
@@ -1510,7 +1548,6 @@ func (e *Engine) shouldCloseLedger(networkNow time.Time) bool {
 		return true
 	}
 
-	proposersClosed, proposersValidated := e.closedProposerCounts()
 	if e.underPeerPressureToClose(proposersClosed, proposersValidated) {
 		slog.Info("shouldClose peer-pressure",
 			"t", "consensus",
@@ -1628,7 +1665,11 @@ func (e *Engine) closedProposerCounts() (proposersClosed, proposersValidated int
 	e.purgePendingTrustLocked()
 	proposersClosed = e.proposalTracker.countTrusted(e.trustedPredicate())
 	if e.prevLedger != nil && e.validationTracker != nil {
-		proposersValidated = e.validationTracker.proposersValidated(e.prevLedger.ID())
+		id := e.prevLedger.ID()
+		if e.mode == consensus.ModeWrongLedger && e.wrongLedgerID != (consensus.LedgerID{}) {
+			id = e.wrongLedgerID
+		}
+		proposersValidated = e.validationTracker.proposersValidated(id)
 	}
 	return proposersClosed, proposersValidated
 }
@@ -1779,6 +1820,7 @@ func (e *Engine) closeLedgerAt(closeTime time.Time) {
 	// Our own tx set is immediately "acquired" so dispute wiring recognizes
 	// proposals referencing our position.
 	e.acquiredTxSets[txSet.ID()] = txSet
+	e.voteBuildingSeq = e.prevLedger.Seq() + 1
 
 	// Record the set we're proposing this round for censorship detection,
 	// unless we're acquiring the correct ledger.

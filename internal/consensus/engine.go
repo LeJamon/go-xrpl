@@ -187,15 +187,21 @@ type ValidationHistorian interface {
 	GetPreferred(largestIssued uint32) (PreferredLedger, bool)
 	PreferredFromValidations(minSeq uint32) (LedgerID, uint32, bool)
 
-	// SetSeqToKeep pins the validation range [low, high) against expiry so
-	// the negative-UNL vote's flag-ledger scan window survives a
-	// fast-advancing retention floor.
+	// SetSeqToKeep protects validations in [low, high) on future sweeps
+	// for the next Negative UNL vote.
 	SetSeqToKeep(low, high uint32)
 
 	// GetJSONTrie returns a JSON-serializable snapshot of the ancestry trie's
 	// support state for debugging preferred-ledger divergence, or nil when the
 	// trie is disabled.
 	GetJSONTrie() map[string]any
+}
+
+// ValidationQuorum requires 80% of active validators with a floor of 60%
+// of the full trusted set.
+func ValidationQuorum(trusted, disabled int) int {
+	effective := trusted - disabled
+	return max((effective*4+4)/5, (trusted*3+4)/5)
 }
 
 // ValidationQuorumRechecker is an optional historian capability used when a

@@ -63,7 +63,10 @@ type historyComponent struct {
 	// mu owns ledger history, hash/cache indexes, and transaction indexes.
 	// Operations that also change the open/closed/validated frontier take
 	// Service.mu first, then mu. History-only queries take only mu.
-	mu                  sync.RWMutex
+	mu sync.RWMutex
+	// Writers take heldMu inside mu only while changing the three ledger
+	// indexes. Consensus can read them under heldMu alone during storage I/O.
+	heldMu              sync.RWMutex
 	ledgerHistory       map[uint32]*ledger.Ledger
 	ledgerByHash        map[[32]byte]uint32
 	persistedLedgers    map[[32]byte]*ledger.Ledger

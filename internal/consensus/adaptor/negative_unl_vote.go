@@ -190,18 +190,9 @@ func (a *Adaptor) buildNegativeUNLScoreTable(
 	},
 	historian consensus.ValidationHistorian,
 ) (map[consensus.NodeID]uint32, bool) {
-	// Pin the window this vote scans so a concurrent ExpireOld can't drop its
-	// low end. rippled keeps [seq-1, seq+interval) for the forward window
-	// against its time-based expiry; go-xrpl expires by sequence, so we also
-	// widen the pin down over the ancestors we read, and pin before the
-	// skip-list check so it holds on a round we can't vote. seq = prevSeq + 1;
-	// the low end saturates to avoid underflow at the first flag ledger.
+	// Protect the next vote's history even if this vote has too few ancestors.
 	upcoming := prev.Sequence() + 1
-	var keepLow uint32
-	if upcoming >= 1+protocol.FlagLedgerInterval {
-		keepLow = upcoming - 1 - protocol.FlagLedgerInterval
-	}
-	historian.SetSeqToKeep(keepLow, upcoming+protocol.FlagLedgerInterval)
+	historian.SetSeqToKeep(prev.Sequence(), upcoming+protocol.FlagLedgerInterval)
 
 	ancestors, err := prev.SkipListHashes()
 	if err != nil || uint32(len(ancestors)) < protocol.FlagLedgerInterval {
