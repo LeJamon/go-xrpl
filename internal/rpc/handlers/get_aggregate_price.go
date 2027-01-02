@@ -402,7 +402,7 @@ func aggregatePriceFromNode(node *ledgerfields.Oracle, baseAsset, quoteAsset str
 			continue
 		}
 		return aggregatePricePoint{
-			price:          newAggregatePriceAmountUnsigned(assetPrice, -int(scale)),
+			price:          aggregatePriceFromLedger(assetPrice, -int(scale)),
 			lastUpdateTime: node.LastUpdateTime,
 		}, true
 	}
@@ -434,8 +434,9 @@ func newAggregatePriceAmount(mantissa int64, exponent int) aggregatePriceAmount 
 	return aggregatePriceAmountFromNumber(state.NewXRPLNumber(mantissa, exponent))
 }
 
-func newAggregatePriceAmountUnsigned(mantissa uint64, exponent int) aggregatePriceAmount {
-	return aggregatePriceAmountFromNumber(state.NewXRPLNumberFromUint(mantissa, exponent))
+func aggregatePriceFromLedger(price uint64, exponent int) aggregatePriceAmount {
+	// Interpret the stored uint64 as a signed IOU mantissa before normalization.
+	return newAggregatePriceAmount(int64(price), exponent)
 }
 
 func aggregatePriceAmountFromNumber(number state.XRPLNumber) aggregatePriceAmount {
