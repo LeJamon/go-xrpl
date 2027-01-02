@@ -91,12 +91,14 @@ type PeerSource interface {
 
 // RPC Context contains request-specific information
 type RpcContext struct {
-	Context    context.Context
-	Role       Role
-	ApiVersion int
-	ClientIP   string
-	ResourceIP string
-	PeerSource PeerSource
+	Context      context.Context
+	Role         Role
+	ApiVersion   int
+	ClientIP     string
+	ResourceIP   string
+	GatewayUser  string
+	ForwardedFor string
+	PeerSource   PeerSource
 	// Services is the immutable application graph shared by all requests.
 	// Transport-owned dependencies are carried separately below.
 	Services *ServiceGraph

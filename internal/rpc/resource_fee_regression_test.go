@@ -137,13 +137,8 @@ func TestBatchMalformedDropChargesDisconnectFeeAndStops(t *testing.T) {
 
 			document, err := parseRPCDocument([]byte(raw))
 			require.NoError(t, err)
-			reply, stopped := srv.dispatchBatchElement(
-				document,
-				context.Background(),
-				types.RoleGuest,
-				resourceFeeRegressionClientIP,
-				resourceFeeRegressionClientIP,
-			)
+			ctx := newRpcContext(context.Background(), types.RoleGuest, types.DefaultApiVersion, resourceFeeRegressionClientIP, nil, srv.services, srv, nil)
+			reply, stopped := srv.dispatchBatchElement(document, ctx)
 			require.True(t, stopped)
 			require.NotNil(t, reply["error"])
 			require.Equal(t, uint64(1), manager.Stats().Drops)

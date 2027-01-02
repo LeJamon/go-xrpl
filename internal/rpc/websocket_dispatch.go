@@ -63,6 +63,10 @@ func (ws *WebSocketServer) handleMessage(wsConn *websocketConnection, message []
 	loadCtx := newRpcContext(wsConn.Context(), role, types.DefaultApiVersion, clientIP, ws.loadPeerSource(), ws.services, ws, ws.urlSubscriptions)
 	loadCtx.DisabledPublicRPCs = ws.disabledPublicRPCs
 	loadCtx.ResourceConsumer = wsConn.resourceConsumer
+	if role == types.RoleProxy || role == types.RoleIdentified {
+		loadCtx.GatewayUser = wsConn.user
+		loadCtx.ForwardedFor = wsConn.forwardedFor
+	}
 	if rpcErr := gateLoad(ws.resourceManager, loadCtx, "", wsLog()); rpcErr != nil {
 		wsConn.closeWithPolicyViolation("threshold exceeded")
 		return

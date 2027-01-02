@@ -90,6 +90,17 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	// supplies its own configured admin credentials.
 	dispatchCtx, cancel := s.withTimeout(r.Context())
 	defer cancel()
+	newContext := func(fields map[string]any) *types.RpcContext {
+		role := roleForRequest(peerIP, user, fields, portCtx)
+		ctx := newRpcContext(dispatchCtx, role, types.DefaultApiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
+		ctx.DisabledPublicRPCs = s.disabledPublicRPCs
+		ctx.ResourceIP = peerIP
+		if role == types.RoleProxy || role == types.RoleIdentified {
+			ctx.GatewayUser = user
+			ctx.ForwardedFor = forwardedForHeader(r)
+		}
+		return ctx
+	}
 
 	// rippled accepts a batch envelope — {"method":"batch","params":[ {...}, ... ]}
 	// — dispatching each element as an independent request and returning a JSON
@@ -114,8 +125,8 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		for i, el := range elements {
 			element := rpcJSONDocument{raw: el, value: values[i]}
 			fields, _ := element.value.(map[string]any)
-			role := roleForRequest(peerIP, user, firstParamsObject(fields["params"]), portCtx)
-			reply, stop := s.dispatchBatchElement(element, dispatchCtx, role, clientIP, peerIP)
+			ctx := newContext(firstParamsObject(fields["params"]))
+			reply, stop := s.dispatchBatchElement(element, ctx)
 			replies = append(replies, reply)
 			if stop {
 				break
@@ -130,20 +141,15 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fields := firstParamsObject(requestValue["params"])
-	role := roleForRequest(peerIP, user, fields, portCtx)
-	apiVersion := types.DefaultApiVersion
+	ctx := newContext(fields)
 	if version, present := apiVersionFromValueObject(fields); present {
-		apiVersion = version
+		ctx.ApiVersion = version
 	}
-	versionCtx := newRpcContext(dispatchCtx, role, apiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
-	versionCtx.DisabledPublicRPCs = s.disabledPublicRPCs
-	versionCtx.ResourceIP = peerIP
-	if rpcErr := validateApiVersion(versionCtx); rpcErr != nil {
-		chargeMalformedLoad(s.resourceManager, versionCtx, false, rpcLog())
+	if rpcErr := validateApiVersion(ctx); rpcErr != nil {
+		chargeMalformedLoad(s.resourceManager, ctx, false, rpcLog())
 		writeInvalidApiVersionHTTP(w)
 		return
 	}
-	ctx := versionCtx
 	resolution := resolveMethod(s.registry, method, ctx.ApiVersion)
 	if rpcErr := admitMethod(s.resourceManager, ctx, method, resolution, rpcerrors.RpcErrorForbidden, true, rpcLog()); rpcErr != nil {
 		if rpcErr.IsOverloaded() {

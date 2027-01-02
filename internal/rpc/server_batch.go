@@ -1,8 +1,6 @@
 package rpc
 
 import (
-	"context"
-
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -13,21 +11,15 @@ import (
 // request params ("params = jsonRPC", ServerHandler.cpp:681-683), with
 // api_version taken from params[0] when present and otherwise from the
 // element's top level (ServerHandler.cpp:668-683).
-func (s *Server) dispatchBatchElement(element rpcJSONDocument, baseCtx context.Context, role types.Role, clientIP, resourceIP string) (map[string]any, bool) {
+func (s *Server) dispatchBatchElement(element rpcJSONDocument, ctx *types.RpcContext) (map[string]any, bool) {
 	elem, isObject := element.value.(map[string]any)
 	if !isObject {
-		ctx := newRpcContext(baseCtx, role, types.DefaultApiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
-		ctx.DisabledPublicRPCs = s.disabledPublicRPCs
-		ctx.ResourceIP = resourceIP
 		dropped := chargeMalformedLoad(s.resourceManager, ctx, true, rpcLog())
 		return map[string]any{
 			"request": redactJSONValue(element.value),
 			"error":   makeBatchJSONError(rpcMethodNotFoundCode, "Method not found"),
 		}, dropped
 	}
-	ctx := newRpcContext(baseCtx, role, types.DefaultApiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
-	ctx.DisabledPublicRPCs = s.disabledPublicRPCs
-	ctx.ResourceIP = resourceIP
 	if ver, ok := apiVersionFromBatchElement(elem); ok {
 		ctx.ApiVersion = ver
 	}
