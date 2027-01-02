@@ -283,35 +283,23 @@ func (a *Adaptor) resolvePreferredVsCurrent(pref consensus.PreferredLedger, ledg
 	if prefSeq > ourSeq {
 		return prefID, prefSeq
 	}
-	if a.ancestorOf(ledger, prefSeq) != prefID {
+	if ancestorOf(ledger, prefSeq) != prefID {
 		return prefID, prefSeq
 	}
 	return ourLCL, ourSeq
 }
 
-// ancestorOf resolves our chain's ledger ID at targetSeq, starting from
-// ledger's own parent link and walking locally-held parents. Returns the
-// zero ID when the ancestry is not locally resolvable — treated as a
-// different chain, like rippled's out-of-skip-list ID{0}
-// (RCLValidations.cpp:78-95).
-func (a *Adaptor) ancestorOf(ledger consensus.Ledger, targetSeq uint32) consensus.LedgerID {
-	const maxWalk = 256 // rippled's skip-list reach
-	seq := ledger.Seq()
-	if targetSeq > seq || seq-targetSeq > maxWalk {
+// ancestorOf reads the chain ID at seq from ledger's skip list, or zero when it is unknown.
+func ancestorOf(ledger consensus.Ledger, seq uint32) consensus.LedgerID {
+	resolver, ok := ledger.(consensus.LedgerHashOfSeq)
+	if !ok {
 		return consensus.LedgerID{}
 	}
-	if targetSeq == seq {
-		return ledger.ID()
+	id, ok, err := resolver.HashOfSeq(seq)
+	if err != nil || !ok {
+		return consensus.LedgerID{}
 	}
-	cur := ledger.ParentID()
-	for s := seq - 1; s > targetSeq; s-- {
-		l, err := a.GetLedger(cur)
-		if err != nil || l == nil {
-			return consensus.LedgerID{}
-		}
-		cur = l.ParentID()
-	}
-	return cur
+	return id
 }
 
 // OnLedgerFullyValidated fires at trusted-validation quorum. It advances the

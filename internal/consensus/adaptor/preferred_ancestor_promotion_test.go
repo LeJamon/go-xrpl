@@ -67,3 +67,48 @@ func TestOnConsensusReached_PreferredLedgerKnownOnlyAsAncestor(t *testing.T) {
 		})
 	}
 }
+
+type skipListLedger struct {
+	stubLedger
+	hashes map[uint32]consensus.LedgerID
+}
+
+func (l skipListLedger) HashOfSeq(seq uint32) (consensus.LedgerID, bool, error) {
+	id, ok := l.hashes[seq]
+	return id, ok, nil
+}
+
+func TestOnConsensusReached_PreferredAncestorReadFromSkipList(t *testing.T) {
+	builder := ledgertrietest.NewTestLedgerBuilder()
+	ours, preferred := builder.Build("aaaaaa"), builder.Build("aaaa")
+	for _, tt := range []struct {
+		name     string
+		ancestor consensus.LedgerID
+		want     consensus.OperatingMode
+	}{
+		{"our ancestor", preferred.ID(), consensus.OpModeFull},
+		{"another chain", builder.Build("aaab").ID(), consensus.OpModeConnected},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			node := consensus.NodeID{2}
+			a := New(Config{LedgerService: newTestService(t), Validators: []consensus.NodeID{node}})
+			a.SetOperatingMode(consensus.OpModeConnected)
+			config := rcl.DefaultConfig()
+			config.ManualTick = true
+			engine := rcl.NewEngine(a, config)
+			engine.SetLedgerAncestryProvider(heldLedgers{preferred.ID(): preferred})
+			require.NoError(t, engine.Start(t.Context()))
+			t.Cleanup(func() { require.NoError(t, engine.Stop()) })
+			require.True(t, a.validationHistorian.(*rcl.ValidationTracker).Add(&consensus.Validation{
+				NodeID: node, LedgerID: preferred.ID(), LedgerSeq: preferred.Seq(), Full: true, SignTime: a.Now(), SeenTime: a.Now(),
+			}))
+
+			a.OnConsensusReached(skipListLedger{
+				stubLedger: stubLedger{id: ours.ID(), seq: ours.Seq(), parentID: builder.Build("aaaaa").ID(), closeTime: a.Now()},
+				hashes:     map[uint32]consensus.LedgerID{preferred.Seq(): tt.ancestor},
+			}, nil, 0)
+
+			require.Equal(t, tt.want, a.GetOperatingMode())
+		})
+	}
+}
