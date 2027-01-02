@@ -527,6 +527,7 @@ type AccountHistorySubscriptionService interface {
 
 type AccountHistorySubscriptionSink interface {
 	ID() string
+	APIVersion() int
 	Context() context.Context
 	Done() <-chan struct{}
 	TrySend([]byte) bool

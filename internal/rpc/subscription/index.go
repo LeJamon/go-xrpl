@@ -453,7 +453,19 @@ func (sm *Manager) ReserveAccountHistory(registration *Registration, account str
 func (sm *Manager) removeAccountHistory(registration *Registration, account string) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-	record := sm.recordLocked(registration)
+	sm.removeAccountHistoryLocked(sm.recordLocked(registration), account)
+}
+
+// ReleaseAccountHistory drops the reservation when a replay fails asynchronously.
+func (sm *Manager) ReleaseAccountHistory(conn types.AccountHistorySubscriptionSink, account string) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if record := sm.connections[conn.ID()]; record != nil && record.conn == conn {
+		sm.removeAccountHistoryLocked(record, account)
+	}
+}
+
+func (sm *Manager) removeAccountHistoryLocked(record *connectionRecord, account string) {
 	if record == nil {
 		return
 	}

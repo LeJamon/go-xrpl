@@ -62,14 +62,15 @@ type nodeRuntime struct {
 	resourceManager      *resource.Manager
 	ownsResourceManager  bool
 
-	services      *types.ServiceGraphBuilder
-	serviceGraph  *types.ServiceGraph
-	ledgerAdapter *rpcadapter.LedgerServiceAdapter
-	httpServer    *rpc.Server
-	wsServer      *rpc.WebSocketServer
-	publisher     *rpc.Publisher
-	transports    *boundRPCTransports
-	watchdog      *watchdog.Watchdog
+	services       *types.ServiceGraphBuilder
+	serviceGraph   *types.ServiceGraph
+	ledgerAdapter  *rpcadapter.LedgerServiceAdapter
+	httpServer     *rpc.Server
+	wsServer       *rpc.WebSocketServer
+	publisher      *rpc.Publisher
+	accountHistory *accountHistorySubscriptions
+	transports     *boundRPCTransports
+	watchdog       *watchdog.Watchdog
 
 	networkID                     uint32
 	retentionFloor                func() uint32
@@ -686,6 +687,10 @@ func (r *nodeRuntime) bindRPC() error {
 	ledgerInfo := &ledgerInfoAdapter{}
 	if r.ledger != nil {
 		ledgerInfo.ledgerService = r.ledger
+		if r.ledger.UseTxTables() && r.services.AccountHistorySubscriptions == nil {
+			r.accountHistory = newAccountHistorySubscriptions(r.ledger, r.networkID, manager)
+			r.services.AccountHistorySubscriptions = r.accountHistory
+		}
 	}
 	graph, err := r.services.Build()
 	if err != nil {
@@ -827,8 +832,14 @@ func (r *nodeRuntime) bindStreams() error {
 		}
 		r.wsServer.SubscriptionManager().BroadcastToStream(types.SubBookChanges, data)
 
-		for _, publication := range publications {
+		if r.accountHistory != nil {
+			r.accountHistory.startPending(event.Ledger)
+		}
+		for i, publication := range publications {
 			r.publisher.PublishTransactionWithBooks(publication.event, publication.projection.affectedAccounts, acceptedOrderBookPairs(publication))
+			if r.accountHistory != nil {
+				r.accountHistory.publish(publication, i == len(publications)-1)
+			}
 		}
 
 		serverStatus.publish(nil)
