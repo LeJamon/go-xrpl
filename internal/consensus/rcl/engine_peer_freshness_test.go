@@ -97,6 +97,15 @@ func TestEnginePeerProposalFreshness(t *testing.T) {
 			require.Equal(t, own, a.proposalsBroadcast[1].TxSet)
 
 			a.now = start.Add(tc.poll)
+			live, _ := e.GetLastCloseInfo()
+			if tc.stale {
+				require.Equal(t, 2, live)
+			} else {
+				require.Equal(t, 3, live)
+			}
+			accepted, elapsed := e.LastAcceptedClose()
+			require.Zero(t, accepted)
+			require.Zero(t, elapsed)
 			a.delay = tc.delay
 			e.TimerEntry()
 			require.Equal(t, start.Add(tc.poll+tc.delay), a.now)
@@ -109,6 +118,9 @@ func TestEnginePeerProposalFreshness(t *testing.T) {
 				require.Equal(t, 2, e.prevProposers)
 				reported, _ := e.GetLastCloseInfo()
 				require.Equal(t, 3, reported)
+				accepted, elapsed = e.LastAcceptedClose()
+				require.Equal(t, reported, accepted)
+				require.Equal(t, tc.poll, elapsed)
 				require.Equal(t, round.Seq, e.prevLedger.Seq())
 				require.Equal(t, xy.ID(), e.prevLedger.TxSetID())
 				require.Equal(t, [][]byte{x[:], y[:]}, e.prevLedger.(*mockLedger).txs)

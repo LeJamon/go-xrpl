@@ -1400,10 +1400,16 @@ type lastCloseInfo struct {
 	RoundTime time.Duration
 }
 
-// GetLastCloseInfo returns the proposer count and convergence time for
-// server_info.last_close: the last accepted round's snapshot, or — before
-// any round is accepted — a freshness-bounded count of recent trusted
-// proposers so a cold start doesn't report 0 while peers propose.
+// LastAcceptedClose keeps the RPC counters at zero until acceptance starts.
+func (e *Engine) LastAcceptedClose() (int, time.Duration) {
+	if info := e.lastCloseAtomic.Load(); info != nil {
+		return info.Proposers, info.RoundTime
+	}
+	return 0, 0
+}
+
+// GetLastCloseInfo includes recent trusted peers for local tracker diagnostics
+// before the first acceptance.
 func (e *Engine) GetLastCloseInfo() (proposers int, convergeTime time.Duration) {
 	if info := e.lastCloseAtomic.Load(); info != nil {
 		return info.Proposers, info.RoundTime

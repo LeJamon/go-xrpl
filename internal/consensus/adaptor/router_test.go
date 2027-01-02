@@ -74,6 +74,7 @@ func (m *mockEngine) Phase() consensus.Phase                   { return consensu
 func (m *mockEngine) BuildingLedgerSeq() uint32                { return m.buildingSeq }
 func (m *mockEngine) IsProposing() bool                        { return false }
 func (m *mockEngine) GetLastCloseInfo() (int, time.Duration)   { return 0, 0 }
+func (m *mockEngine) LastAcceptedClose() (int, time.Duration)  { return 0, 0 }
 func (m *mockEngine) GetJSON(bool) map[string]any              { return map[string]any{} }
 func (m *mockEngine) Subscribe(consensus.EventSubscriber)      {}
 
