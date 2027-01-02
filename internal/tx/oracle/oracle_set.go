@@ -28,8 +28,7 @@ type OracleSet struct {
 	// AssetClass is the asset class for pricing (required for creation)
 	AssetClass string `json:"AssetClass,omitempty" xrpl:"AssetClass,omitempty"`
 
-	// LastUpdateTime is the timestamp of the last update (required)
-	// This is in Ripple epoch (seconds since Jan 1, 2000)
+	// LastUpdateTime is the Unix timestamp of the last update.
 	LastUpdateTime uint32 `json:"LastUpdateTime" xrpl:"LastUpdateTime"`
 
 	// PriceDataSeries is the price data (required)
@@ -111,11 +110,6 @@ func (o *OracleSet) Validate() error {
 		}
 	}
 
-	// The per-entry base==quote, scale, and duplicate-pair checks are stateful
-	// preclaim checks in rippled (SetOracle::preclaim), ordered AFTER the
-	// tecINVALID_UPDATE_TIME time-window check. Keeping them here in preflight
-	// would surface a tem* code before the tec* time check ever runs, forking
-	// ledger inclusion in a mixed network — so they live only in Apply().
 	return nil
 }
 
@@ -150,14 +144,6 @@ func (o *OracleSet) RequiredAmendments() [][32]byte {
 	return [][32]byte{amendment.FeaturePriceOracle}
 }
 
-// pairEntry holds a price data pair during preclaim/doApply processing.
-type pairEntry struct {
-	baseAsset  string
-	quoteAsset string
-	price      *uint64
-	scale      *uint8
-}
-
 func validateOracleUpdateTime(config tx.EngineConfig, lastUpdateTime uint32) ter.Result {
 	closeTime := uint64(config.CurrentCloseTime())
 	updateTime := uint64(lastUpdateTime)
@@ -175,30 +161,44 @@ func validateOracleUpdateTime(config tx.EngineConfig, lastUpdateTime uint32) ter
 	return ter.TesSUCCESS
 }
 
-// Apply applies an OracleSet transaction to the ledger state.
-// Combines rippled's SetOracle::preclaim() and SetOracle::doApply().
-// Reference: rippled SetOracle.cpp
-func (o *OracleSet) Apply(ctx *tx.ApplyContext) ter.Result {
-	ctx.Log.Trace("oracle set apply",
-		"account", o.Account,
-		"oracleDocumentID", o.OracleDocumentID,
-		"provider", o.Provider,
-		"priceDataCount", len(o.PriceDataSeries),
-	)
+func readOracle(view tx.ReadOnlyLedgerView, key keylet.Keylet) (*state.OracleData, error) {
+	data, err := view.Read(key)
+	if err != nil || data == nil {
+		return nil, err
+	}
+	return state.ParseOracle(data)
+}
 
-	if result := validateOracleUpdateTime(ctx.Config, o.LastUpdateTime); result != ter.TesSUCCESS {
+func oracleOwnerCount(pairs int) int {
+	if pairs > 5 {
+		return 2
+	}
+	return 1
+}
+
+func (o *OracleSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {
+	accountID, err := state.DecodeAccountID(o.Account)
+	if err != nil {
+		return ter.TemBAD_SRC_ACCOUNT
+	}
+	account, err := tx.ReadAccountRoot(view, accountID)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if account == nil {
+		return ter.TerNO_ACCOUNT
+	}
+	// A stale timestamp claims a fee even when the price data is malformed.
+	if result := validateOracleUpdateTime(config, o.LastUpdateTime); result != ter.TesSUCCESS {
 		return result
 	}
 
-	// --- Read oracle SLE to determine create vs update ---
-	oracleKey := keylet.Oracle(ctx.AccountID, o.OracleDocumentID)
-	existingData, readErr := ctx.View.Read(oracleKey)
-	isUpdate := readErr == nil && existingData != nil
-
-	// --- Build pair sets from tx PriceDataSeries ---
-	// Reference: rippled SetOracle.cpp preclaim lines 98-118
-	pairs := make(map[string]pairEntry)   // pairs to add/update
-	pairsDel := make(map[string]struct{}) // pairs to delete
+	existingOracle, err := readOracle(view, keylet.Oracle(accountID, o.OracleDocumentID))
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	pairs := make(map[string]struct{})
+	pairsDel := make(map[string]struct{})
 
 	for _, pd := range o.PriceDataSeries {
 		entry := pd.PriceData
@@ -220,32 +220,16 @@ func (o *OracleSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 
 		if entry.AssetPrice != nil {
-			pairs[key] = pairEntry{
-				baseAsset:  entry.BaseAsset,
-				quoteAsset: entry.QuoteAsset,
-				price:      entry.AssetPrice,
-				scale:      entry.Scale,
-			}
-		} else if isUpdate {
+			pairs[key] = struct{}{}
+		} else if existingOracle != nil {
 			pairsDel[key] = struct{}{}
 		} else {
 			return ter.TemMALFORMED
 		}
 	}
 
-	// --- Update-specific preclaim ---
-	var existingOracle *state.OracleData
-	var adjustReserve int
-
-	if isUpdate {
-		// Reference: rippled SetOracle.cpp preclaim lines 129-158
-		var err error
-		existingOracle, err = state.ParseOracle(existingData)
-		if err != nil {
-			return ter.TefINTERNAL
-		}
-
-		// LastUpdateTime must be more recent than existing
+	oldCount := 0
+	if existingOracle != nil {
 		if o.LastUpdateTime <= existingOracle.LastUpdateTime {
 			return ter.TecINVALID_UPDATE_TIME
 		}
@@ -254,27 +238,19 @@ func (o *OracleSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		// hex-encoded Blob bytes; the tx-decode and SLE-parse paths can differ in
 		// hex case for identical bytes, so compare case-insensitively to mirror
 		// rippled comparing the raw Blob.
-		if o.isFieldPresent("Provider") && !strings.EqualFold(o.Provider, existingOracle.Provider) {
+		if (o.Provider != "" || o.isFieldPresent("Provider")) && !strings.EqualFold(o.Provider, existingOracle.Provider) {
 			return ter.TemMALFORMED
 		}
-		if o.isFieldPresent("AssetClass") && !strings.EqualFold(o.AssetClass, existingOracle.AssetClass) {
+		if (o.AssetClass != "" || o.isFieldPresent("AssetClass")) && !strings.EqualFold(o.AssetClass, existingOracle.AssetClass) {
 			return ter.TemMALFORMED
 		}
 
-		// Merge existing pairs with tx pairs
 		for _, existing := range existingOracle.PriceDataSeries {
 			key := pairKey(existing.BaseAsset, existing.QuoteAsset)
-			if _, inPairs := pairs[key]; !inPairs {
-				// Not in tx add set — check if it's being deleted
-				if _, inDel := pairsDel[key]; inDel {
-					delete(pairsDel, key)
-				} else {
-					// Keep existing pair (without price/scale update)
-					pairs[key] = pairEntry{
-						baseAsset:  existing.BaseAsset,
-						quoteAsset: existing.QuoteAsset,
-					}
-				}
+			if _, deleted := pairsDel[key]; deleted {
+				delete(pairsDel, key)
+			} else {
+				pairs[key] = struct{}{}
 			}
 		}
 
@@ -282,66 +258,43 @@ func (o *OracleSet) Apply(ctx *tx.ApplyContext) ter.Result {
 			return ter.TecTOKEN_PAIR_NOT_FOUND
 		}
 
-		oldCount := 1
-		if len(existingOracle.PriceDataSeries) > 5 {
-			oldCount = 2
-		}
-		newCount := 1
-		if len(pairs) > 5 {
-			newCount = 2
-		}
-		adjustReserve = newCount - oldCount
-	} else {
-		// --- Create-specific preclaim ---
-		// Reference: rippled SetOracle.cpp preclaim lines 160-168
-		if !o.isFieldPresent("Provider") && o.Provider == "" {
-			return ter.TemMALFORMED
-		}
-		if !o.isFieldPresent("AssetClass") && o.AssetClass == "" {
-			return ter.TemMALFORMED
-		}
-
-		if len(pairs) > 5 {
-			adjustReserve = 2
-		} else {
-			adjustReserve = 1
-		}
+		oldCount = oracleOwnerCount(len(existingOracle.PriceDataSeries))
+	} else if o.Provider == "" || o.AssetClass == "" {
+		return ter.TemMALFORMED
 	}
 
-	// --- Final preclaim checks ---
-	// Reference: rippled SetOracle.cpp preclaim lines 170-181
 	if len(pairs) == 0 {
-		ctx.Log.Warn("oracle set: empty price data after merge")
 		return ter.TecARRAY_EMPTY
 	}
 	if len(pairs) > MaxOracleDataSeries {
-		ctx.Log.Warn("oracle set: too many price data entries",
-			"count", len(pairs),
-		)
 		return ter.TecARRAY_TOO_LARGE
 	}
 
-	account, result := ctx.PreclaimAccount()
-	if result != ter.TesSUCCESS {
-		return result
-	}
-	ownerCountAfter := uint32(int(account.OwnerCount) + adjustReserve)
-	reserve := ctx.AccountReserveFor(account, ownerCountAfter)
-	if account.Balance < reserve {
-		ctx.Log.Warn("oracle set: insufficient reserve",
-			"balance", account.Balance,
-			"reserve", reserve,
-		)
+	ownerCount := tx.ConfineOwnerCount(account.OwnerCount, oracleOwnerCount(len(pairs))-oldCount)
+	reserve, ok := tx.AccountReserveForView(view, config, account, ownerCount)
+	if !ok || account.Balance < reserve {
 		return ter.TecINSUFFICIENT_RESERVE
 	}
+	return ter.TesSUCCESS
+}
 
-	// ========== doApply ==========
+func (o *OracleSet) Apply(ctx *tx.ApplyContext) ter.Result {
+	ctx.Log.Trace("oracle set apply",
+		"account", o.Account,
+		"oracleDocumentID", o.OracleDocumentID,
+		"provider", o.Provider,
+		"priceDataCount", len(o.PriceDataSeries),
+	)
 
-	if isUpdate {
-		// Reference: rippled SetOracle.cpp doApply lines 223-280
+	oracleKey := keylet.Oracle(ctx.AccountID, o.OracleDocumentID)
+	existingOracle, err := readOracle(ctx.View, oracleKey)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if existingOracle != nil {
 		return o.doApplyUpdate(ctx, oracleKey, existingOracle)
 	}
-	return o.doApplyCreate(ctx, oracleKey, pairs)
+	return o.doApplyCreate(ctx, oracleKey)
 }
 
 // doApplyUpdate applies an OracleSet update to an existing oracle.
@@ -364,10 +317,7 @@ func (o *OracleSet) doApplyUpdate(ctx *tx.ApplyContext, oracleKey keylet.Keylet,
 			quoteAsset: existing.QuoteAsset,
 		}
 	}
-	oldCount := 1
-	if len(orderedPairs) > 5 {
-		oldCount = 2
-	}
+	oldCount := oracleOwnerCount(len(orderedPairs))
 
 	// Apply tx changes: delete, update, or add
 	for _, pd := range o.PriceDataSeries {
@@ -433,10 +383,7 @@ func (o *OracleSet) doApplyUpdate(ctx *tx.ApplyContext, oracleKey keylet.Keylet,
 	}
 
 	// Adjust OwnerCount
-	newCount := 1
-	if len(updatedSeries) > 5 {
-		newCount = 2
-	}
+	newCount := oracleOwnerCount(len(updatedSeries))
 	adjust := newCount - oldCount
 	if adjust > 0 {
 		ctx.Account.OwnerCount += uint32(adjust)
@@ -460,61 +407,31 @@ func (o *OracleSet) doApplyUpdate(ctx *tx.ApplyContext, oracleKey keylet.Keylet,
 
 // doApplyCreate applies an OracleSet create for a new oracle.
 // Reference: rippled SetOracle.cpp doApply lines 282-327
-func (o *OracleSet) doApplyCreate(ctx *tx.ApplyContext, oracleKey keylet.Keylet,
-	pairs map[string]pairEntry) ter.Result {
+func (o *OracleSet) doApplyCreate(ctx *tx.ApplyContext, oracleKey keylet.Keylet) ter.Result {
 	rules := ctx.Rules()
 
-	// Build PriceDataSeries
-	var series []state.OraclePriceData
-
-	if !rules.Enabled(amendment.FeatureFixPriceOracleOrder) {
-		// Without fixPriceOracleOrder: use transaction order directly
-		for _, pd := range o.PriceDataSeries {
-			entry := pd.PriceData
-			spd := state.OraclePriceData{
-				BaseAsset:  entry.BaseAsset,
-				QuoteAsset: entry.QuoteAsset,
-			}
-			if entry.AssetPrice != nil {
-				spd.AssetPrice = *entry.AssetPrice
-				spd.HasPrice = true
-			}
-			if entry.Scale != nil && *entry.Scale != 0 {
-				spd.Scale = *entry.Scale
-				spd.HasScale = true
-			}
-			series = append(series, spd)
+	series := make([]state.OraclePriceData, len(o.PriceDataSeries))
+	for i, pd := range o.PriceDataSeries {
+		entry := pd.PriceData
+		if entry.AssetPrice == nil {
+			return ter.TemMALFORMED
 		}
-	} else {
-		// With fixPriceOracleOrder: emit ordered by canonical Currency bytes
-		// (base, then quote), matching rippled's std::map<std::pair<Currency,
-		// Currency>>.
-		keys := make([]string, 0, len(pairs))
-		for k := range pairs {
-			keys = append(keys, k)
+		series[i] = state.OraclePriceData{
+			BaseAsset:  entry.BaseAsset,
+			QuoteAsset: entry.QuoteAsset,
+			AssetPrice: *entry.AssetPrice,
+			HasPrice:   true,
 		}
-		sort.Slice(keys, func(i, j int) bool {
-			a, b := pairs[keys[i]], pairs[keys[j]]
-			return currencyOrderKey(a.baseAsset, a.quoteAsset) <
-				currencyOrderKey(b.baseAsset, b.quoteAsset)
+		if entry.Scale != nil && *entry.Scale != 0 {
+			series[i].Scale = *entry.Scale
+			series[i].HasScale = true
+		}
+	}
+	if rules.Enabled(amendment.FeatureFixPriceOracleOrder) {
+		sort.Slice(series, func(i, j int) bool {
+			a, b := series[i], series[j]
+			return currencyOrderKey(a.BaseAsset, a.QuoteAsset) < currencyOrderKey(b.BaseAsset, b.QuoteAsset)
 		})
-
-		for _, k := range keys {
-			p := pairs[k]
-			spd := state.OraclePriceData{
-				BaseAsset:  p.baseAsset,
-				QuoteAsset: p.quoteAsset,
-			}
-			if p.price != nil {
-				spd.AssetPrice = *p.price
-				spd.HasPrice = true
-			}
-			if p.scale != nil && *p.scale != 0 {
-				spd.Scale = *p.scale
-				spd.HasScale = true
-			}
-			series = append(series, spd)
-		}
 	}
 
 	// Build oracle SLE
@@ -560,11 +477,7 @@ func (o *OracleSet) doApplyCreate(ctx *tx.ApplyContext, oracleKey keylet.Keylet,
 	}
 
 	// Adjust OwnerCount
-	count := uint32(1)
-	if len(series) > 5 {
-		count = 2
-	}
-	ctx.Account.OwnerCount += count
+	ctx.Account.OwnerCount += uint32(oracleOwnerCount(len(series)))
 
 	return ter.TesSUCCESS
 }
