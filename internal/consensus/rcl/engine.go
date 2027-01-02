@@ -1697,13 +1697,8 @@ func (e *Engine) closeOnTimers(openTime, timeSincePrevClose time.Duration) bool 
 		return false
 	}
 
-	// Don't close faster than half the previous round time, so slower
-	// validators can keep up.
-	if openTime < e.prevRoundTime/2 {
-		return false
-	}
-
-	return true
+	// The consensus timer measures whole milliseconds before halving.
+	return openTime.Milliseconds() >= e.prevRoundTime.Milliseconds()/2
 }
 
 // phaseOpen closes the ledger if shouldCloseLedger. Caller must hold e.mu.
