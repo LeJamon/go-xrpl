@@ -96,16 +96,13 @@ func TestCompletedLedgerVoteExpiry(t *testing.T) {
 
 func TestValidationVoteTrustChange(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		publish    bool
-		delay      time.Duration
-		wantVotes  int
-		wantParent int
-		wantFee    uint32
+		name    string
+		publish bool
+		delay   time.Duration
 	}{
-		{"missing ledger", false, 599 * time.Second, 0, 0, 777},
-		{"published ledger", true, 599 * time.Second, 3, 1, 320},
-		{"published after expiry", true, 600 * time.Second, 0, 0, 777},
+		{"missing ledger", false, 599 * time.Second},
+		{"published ledger", true, 599 * time.Second},
+		{"published after expiry", true, 600 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := newTestService(t, nonStandaloneServiceConfig)
@@ -160,18 +157,145 @@ func TestValidationVoteTrustChange(t *testing.T) {
 			} else {
 				require.Equal(t, parent.Sequence(), svc.GetValidatedLedgerIndex())
 			}
-			require.Equal(t, tc.wantFee, svc.FeeTrack().RemoteFee())
+			require.Equal(t, uint32(777), svc.FeeTrack().RemoteFee())
 			now = start.Add(10 * time.Minute)
 			engine.TimerEntry()
-			require.Len(t, tracker.GetTrustedFullValidations(id, seq), tc.wantVotes)
+			require.Empty(t, tracker.GetTrustedFullValidations(id, seq))
 			now = start.Add(11 * time.Minute)
 			engine.TimerEntry()
-			require.Len(t, tracker.GetTrustedFullValidations(parentID, seq-1), tc.wantParent)
+			require.Empty(t, tracker.GetTrustedFullValidations(parentID, seq-1))
 			signTime, result := a.recheckFullyValidated(seq, id)
 			require.Equal(t, validationRecheckAccepted, result)
 			require.Equal(t, start, signTime)
 		})
 	}
+}
+
+type voteClockAdaptor struct {
+	*Adaptor
+	now time.Time
+}
+
+func (a *voteClockAdaptor) Now() time.Time { return a.now }
+
+func TestValidationVoteHeldLedger(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		age        time.Duration
+		trustOnly  bool
+		wantParent int
+		wantFee    uint32
+	}{
+		{"current", 300*time.Second + 900*time.Millisecond, false, 1, 320},
+		{"stale parent", 301 * time.Second, false, 0, 777},
+		{"trust change only", time.Minute, true, 0, 777},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newTestService(t, nonStandaloneServiceConfig)
+			parent := svc.GetClosedLedger()
+			svc.SetValidatedLedgerAt(parent.Sequence(), parent.Hash(), parent.CloseTime())
+			require.NoError(t, svc.SwitchToPreferredLedger(parent))
+			start := parent.CloseTime()
+			seq, err := svc.AcceptConsensusResult(t.Context(), parent, nil, nil, start.Add(5*time.Second), true)
+			require.NoError(t, err)
+			id := consensus.LedgerID(svc.GetClosedLedger().Hash())
+			nodes := []consensus.NodeID{{1}, {2}, {3}, {4}}
+			a := &voteClockAdaptor{Adaptor: New(Config{LedgerService: svc, Validators: nodes}), now: start}
+			cfg := rcl.DefaultConfig()
+			cfg.ManualTick, cfg.Clock = true, a.Now
+			engine := rcl.NewEngine(a, cfg)
+			require.NoError(t, engine.Start(t.Context()))
+			t.Cleanup(func() { require.NoError(t, engine.Stop()) })
+			tracker := a.validationHistorian.(*rcl.ValidationTracker)
+			require.True(t, tracker.Add(&consensus.Validation{
+				NodeID: nodes[0], LedgerID: parent.Hash(), LedgerSeq: seq - 1, SignTime: start, Full: true,
+			}))
+			a.now = start.Add(5 * time.Second)
+			for _, node := range nodes[:3] {
+				require.True(t, tracker.Add(&consensus.Validation{
+					NodeID: node, LedgerID: id, LedgerSeq: seq, SignTime: a.now, Full: true, LoadFee: 320,
+				}))
+			}
+			svc.FeeTrack().SetRemoteFee(777)
+			a.now = start.Add(tc.age)
+			if tc.trustOnly {
+				a.SetTrustedValidators(nodes[:3], [][33]byte{{1}, {2}, {3}})
+			} else {
+				result, err := engine.ProcessVerifiedValidation(&consensus.Validation{
+					NodeID: nodes[3], LedgerID: id, LedgerSeq: seq, SignTime: a.now, Full: true, LoadFee: 320,
+				}, consensus.ValidationOrigin{PeerID: 1})
+				require.NoError(t, err)
+				require.Equal(t, consensus.ValidationCurrent, result.Status)
+			}
+			require.Equal(t, seq, svc.GetValidatedLedgerIndex())
+			require.Equal(t, tc.wantFee, svc.FeeTrack().RemoteFee())
+			a.now = start.Add(610 * time.Second)
+			engine.TimerEntry()
+			require.Len(t, tracker.GetTrustedFullValidations(parent.Hash(), seq-1), tc.wantParent)
+			if tc.trustOnly {
+				require.Empty(t, tracker.GetTrustedFullValidations(id, seq))
+			} else {
+				require.Len(t, tracker.GetTrustedFullValidations(id, seq), 4)
+			}
+		})
+	}
+}
+
+func TestValidationVoteGenericQuorum(t *testing.T) {
+	nodes := []consensus.NodeID{{2}, {3}}
+	f := newRouterFixture(t, withReplaySupport(), withoutIdentity(), withUNL(nodes...),
+		withServiceConfig(nonStandaloneServiceConfig))
+	parent := f.svc.GetClosedLedger()
+	f.svc.SetValidatedLedgerAt(parent.Sequence(), parent.Hash(), parent.CloseTime())
+	require.NoError(t, f.svc.SwitchToPreferredLedger(parent))
+	f.adaptor.closeOffsetNs.Store(int64(time.Until(parent.CloseTime())))
+	child := buildStandardReplayTestChain(t, f.router, parent, 1)[0]
+	start := time.Unix(1_750_000_000, 0)
+	now := start
+	cfg := rcl.DefaultConfig()
+	cfg.ManualTick = true
+	cfg.Clock = func() time.Time { return now }
+	engine := rcl.NewEngine(f.adaptor, cfg)
+	require.NoError(t, engine.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, engine.Stop()) })
+	tracker := f.adaptor.validationHistorian.(*rcl.ValidationTracker)
+	require.True(t, tracker.Add(&consensus.Validation{
+		NodeID: nodes[0], LedgerID: parent.Hash(), LedgerSeq: parent.Sequence(),
+		SignTime: f.adaptor.Now().Add(-time.Second), Full: true,
+	}))
+	trackCatchupPeer(f.router, 7, child.seq)
+	_, started, reference := f.router.RequestLedger(child.hash, 0)
+	require.True(t, started)
+	require.False(t, reference)
+	f.svc.FeeTrack().SetRemoteFee(777)
+	for _, node := range nodes {
+		require.True(t, tracker.Add(&consensus.Validation{
+			NodeID: node, LedgerID: child.hash, LedgerSeq: child.seq,
+			SignTime: f.adaptor.Now(), Full: true, LoadFee: 320,
+		}))
+	}
+	il := f.router.catchupReplay.registry.Find(child.hash)
+	require.NotNil(t, il)
+	require.Equal(t, inbound.ReasonGeneric, il.Reason())
+	require.Equal(t, uint32(777), f.svc.FeeTrack().RemoteFee())
+	now = start.Add(time.Minute)
+	completeIssue1863FullStatePivot(t, f.router, child)
+	require.Equal(t, parent.Sequence(), f.svc.GetValidatedLedgerIndex())
+	require.Equal(t, uint32(320), f.svc.FeeTrack().RemoteFee())
+
+	f.adaptor.SetOperatingMode(consensus.OpModeDisconnected)
+	now = start.Add(610 * time.Second)
+	engine.TimerEntry()
+	require.Len(t, tracker.GetTrustedFullValidations(child.hash, child.seq), 2)
+	require.Len(t, tracker.GetTrustedFullValidations(parent.Hash(), parent.Sequence()), 1)
+
+	// A later handoff of the same ledger must not renew either set.
+	now = start.Add(700 * time.Second)
+	f.adaptor.readCompletedVotes(WrapLedger(child.ledger), f.adaptor.Now())
+	now = start.Add(1210 * time.Second)
+	engine.TimerEntry()
+	require.Empty(t, tracker.GetTrustedFullValidations(child.hash, child.seq))
+	require.Empty(t, tracker.GetTrustedFullValidations(parent.Hash(), parent.Sequence()))
 }
 
 type failedGenericLedgerStore struct {

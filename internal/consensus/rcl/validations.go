@@ -9,6 +9,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/ledgertrie"
+	"github.com/LeJamon/go-xrpl/internal/feetrack"
 )
 
 // safeTrieCall runs fn under a deferred recover so a ledgertrie
@@ -174,6 +175,11 @@ type ValidationTracker struct {
 	votes           map[consensus.LedgerID]*voteSet
 	steadyNow       func() time.Time
 	nextVoteRefresh time.Time
+
+	// A generic download can satisfy quorum before its local handoff.
+	// Keep its timing for subsequent checks without pinning the ledger.
+	acceptedVoteTip ledgerTiming
+	onFeeSample     func(uint32, []uint32)
 
 	// byNode maps node ID to their latest validation
 	byNode map[consensus.NodeID]*consensus.Validation
@@ -930,17 +936,92 @@ func (vt *ValidationTracker) quorumUnavailableLocked() bool {
 	return vt.quorumUnavailable != nil && vt.quorumUnavailable()
 }
 
-// Read the built ledger after our own validation, which may have completed
-// quorum before its deferred publication. Otherwise check the highest ledger
-// with strictly more than quorum, even if it is not locally available.
-func (vt *ValidationTracker) readBuiltVotes(id consensus.LedgerID, seq, validatedSeq uint32, current bool) {
+// The hash lookup also happens at the tip and below quorum. Only a newer
+// ledger with quorum can advance acceptance.
+func (vt *ValidationTracker) readHashVotes(id consensus.LedgerID, seq, validatedSeq uint32) bool {
 	vt.mu.Lock()
 	defer vt.mu.Unlock()
-	if current && countTrustedAtSeqLocked(vt.votesLocked(id), vt.trusted, vt.negUNL, seq) >= vt.quorum {
-		return
+	tip := max(validatedSeq, vt.acceptedVoteTip.seq)
+	if seq < tip {
+		return false
 	}
+	vt.votesLocked(id)
+	return seq > tip && vt.hasLiveQuorumLocked(id, seq)
+}
+
+// SetFeeSampleCallback receives fees from trusted full validations of a ledger
+// and its parent after a live acceptance check, outside the tracker lock.
+func (vt *ValidationTracker) SetFeeSampleCallback(fn func(uint32, []uint32)) {
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
+	vt.onFeeSample = fn
+}
+
+// ReadLedgerVotes refreshes the candidate before testing quorum. Only a
+// successful check reads the parent. It reports whether the accepted tip
+// has reached the candidate's height.
+func (vt *ValidationTracker) ReadLedgerVotes(candidate, validated consensus.Ledger, now time.Time) bool {
+	if candidate == nil || candidate.Seq() == 0 {
+		return false
+	}
+	id, parent, seq := candidate.ID(), candidate.ParentID(), candidate.Seq()
+	tip := timingOf(validated)
+	vt.mu.Lock()
+	if vt.acceptedVoteTip.seq > tip.seq {
+		tip = vt.acceptedVoteTip
+	}
+	if seq <= tip.seq {
+		vt.mu.Unlock()
+		return true
+	}
+	if !canBeCurrent(candidate, tip, now.Truncate(time.Second)) {
+		vt.mu.Unlock()
+		return false
+	}
+	votes := vt.votesLocked(id)
+	if !vt.hasLiveQuorumLocked(id, seq) {
+		vt.mu.Unlock()
+		return false
+	}
+	vt.acceptedVoteTip = timingOf(candidate)
+	previous := vt.votesLocked(parent)
+	callback := vt.onFeeSample
+	var sample []uint32
+	if callback != nil {
+		sample = make([]uint32, 0, len(votes)+len(previous))
+		sample = vt.appendFeesLocked(sample, votes)
+		sample = vt.appendFeesLocked(sample, previous)
+	}
+	vt.mu.Unlock()
+	if callback != nil {
+		callback(seq, sample)
+	}
+	return true
+}
+
+// Fees are selected by hash alone. Quorum additionally checks the sequence
+// and filters validators on the Negative UNL.
+func (vt *ValidationTracker) appendFeesLocked(fees []uint32, votes map[consensus.NodeID]*consensus.Validation) []uint32 {
+	for node, v := range votes {
+		if !v.Full || !vt.trusted[node] {
+			continue
+		}
+		fee := feetrack.LoadBase
+		if v.HasLoadFee() {
+			fee = v.LoadFee
+		}
+		fees = append(fees, fee)
+	}
+	return fees
+}
+
+// An alternative must have strictly more than quorum, even when the
+// directly built ledger would need only quorum.
+func (vt *ValidationTracker) alternativeLedger(validatedSeq uint32) (consensus.LedgerID, uint32) {
+	vt.mu.Lock()
+	defer vt.mu.Unlock()
 	if vt.quorumUnavailableLocked() {
-		return
+		return consensus.LedgerID{}, 0
 	}
 
 	type tally struct {
@@ -948,7 +1029,8 @@ func (vt *ValidationTracker) readBuiltVotes(id consensus.LedgerID, seq, validate
 		count int
 	}
 	counts := make(map[consensus.LedgerID]tally)
-	bestSeq := validatedSeq
+	floor := max(validatedSeq, vt.acceptedVoteTip.seq)
+	bestSeq := floor
 	var best consensus.LedgerID
 	vt.visitCurrentLocked(vt.now(), func(node consensus.NodeID, v *consensus.Validation) {
 		if !v.Full || !vt.trusted[node] || vt.negUNL[node] {
@@ -964,9 +1046,10 @@ func (vt *ValidationTracker) readBuiltVotes(id consensus.LedgerID, seq, validate
 			best, bestSeq = v.LedgerID, t.seq
 		}
 	})
-	if bestSeq > validatedSeq {
-		vt.votesLocked(best)
+	if bestSeq == floor {
+		return consensus.LedgerID{}, 0
 	}
+	return best, bestSeq
 }
 
 func (vt *ValidationTracker) expireVotes() {
@@ -1033,7 +1116,10 @@ func (vt *ValidationTracker) ArchivedTrustedFullValidations(
 func (vt *ValidationTracker) HasLiveQuorum(ledgerID consensus.LedgerID, seq uint32) bool {
 	vt.mu.RLock()
 	defer vt.mu.RUnlock()
+	return vt.hasLiveQuorumLocked(ledgerID, seq)
+}
 
+func (vt *ValidationTracker) hasLiveQuorumLocked(ledgerID consensus.LedgerID, seq uint32) bool {
 	set := vt.votes[ledgerID]
 	if set == nil || vt.quorumUnavailableLocked() {
 		return false
@@ -1576,6 +1662,7 @@ func (vt *ValidationTracker) flush() {
 
 	vt.validations = make(map[consensus.LedgerID]*ledgerValidations)
 	clear(vt.votes)
+	vt.acceptedVoteTip = ledgerTiming{}
 	vt.nextVoteRefresh = time.Time{}
 	vt.keepLow, vt.keepHigh = 0, 0
 	vt.byNode = make(map[consensus.NodeID]*consensus.Validation)

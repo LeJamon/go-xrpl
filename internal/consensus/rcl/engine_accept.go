@@ -482,22 +482,28 @@ func (e *Engine) readBuiltVotesLocked(built consensus.Ledger) {
 	if e.validationTracker == nil || e.adaptor.IsStandalone() {
 		return
 	}
-	var validated consensus.Ledger
-	if source, ok := e.adaptor.(interface{ GetValidatedLedger() consensus.Ledger }); ok {
-		validated = source.GetValidatedLedger()
-	} else if hash := e.adaptor.GetValidatedLedgerHash(); hash != (consensus.LedgerID{}) {
-		if tip, err := e.adaptor.GetLedger(hash); err == nil {
-			validated = tip
-		}
-	}
+	validated := e.validatedVoteTipLocked()
 	var tipSeq uint32
 	if validated != nil {
 		tipSeq = validated.Seq()
 	}
-	if built.Seq() > tipSeq {
-		current := CanBeCurrent(built, validated, e.adaptor.Now().Truncate(time.Second))
-		e.validationTracker.readBuiltVotes(built.ID(), built.Seq(), tipSeq, current)
+	if built.Seq() <= tipSeq || e.validationTracker.ReadLedgerVotes(built, validated, e.adaptor.Now()) {
+		return
 	}
+	id, seq := e.validationTracker.alternativeLedger(tipSeq)
+	e.readValidationVotesLocked(id, seq)
+}
+
+func (e *Engine) validatedVoteTipLocked() consensus.Ledger {
+	if source, ok := e.adaptor.(interface{ GetValidatedLedger() consensus.Ledger }); ok {
+		return source.GetValidatedLedger()
+	}
+	if hash := e.adaptor.GetValidatedLedgerHash(); hash != (consensus.LedgerID{}) {
+		if tip, err := e.adaptor.GetLedger(hash); err == nil {
+			return tip
+		}
+	}
+	return nil
 }
 
 // notifyConsensusReachedUnlocked preserves the accepted-ledger callback's

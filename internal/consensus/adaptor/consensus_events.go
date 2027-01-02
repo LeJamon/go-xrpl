@@ -419,17 +419,7 @@ func (a *Adaptor) refreshRemoteFee(seq uint32, ledgerID, parentID consensus.Ledg
 	historian := a.validationHistorian
 	a.mu.Unlock()
 
-	a.remoteFeeMu.Lock()
-	defer a.remoteFeeMu.Unlock()
-	if seq <= a.remoteFeeSeq {
-		return
-	}
 	if historian == nil {
-		return
-	}
-	if live, ok := historian.(interface {
-		HasLiveQuorum(consensus.LedgerID, uint32) bool
-	}); ok && !live.HasLiveQuorum(ledgerID, seq) {
 		return
 	}
 
@@ -438,11 +428,23 @@ func (a *Adaptor) refreshRemoteFee(seq uint32, ledgerID, parentID consensus.Ledg
 	if seq > 0 {
 		fees = append(fees, collectValidationFees(historian, parentID, seq-1, base)...)
 	}
+	a.setRemoteFee(seq, fees)
+}
+
+func (a *Adaptor) setRemoteFee(seq uint32, fees []uint32) {
+	if a.ledgerService == nil {
+		return
+	}
+	a.remoteFeeMu.Lock()
+	defer a.remoteFeeMu.Unlock()
+	if seq <= a.remoteFeeSeq {
+		return
+	}
 	ft := a.ledgerService.FeeTrack()
 	if ft == nil {
 		return
 	}
-	fee := base
+	fee := feetrack.LoadBase
 	if len(fees) > 0 {
 		slices.Sort(fees)
 		fee = fees[len(fees)/2]

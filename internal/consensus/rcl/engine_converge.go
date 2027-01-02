@@ -297,6 +297,26 @@ func (e *Engine) canBeCurrentLocked(candidate consensus.Ledger) bool {
 // CanBeCurrent checks whether a ledger is close enough to the network tip
 // for a switch or an acceptance check.
 func CanBeCurrent(candidate, validated consensus.Ledger, now time.Time) bool {
+	return canBeCurrent(candidate, timingOf(validated), now)
+}
+
+type ledgerTiming struct {
+	seq         uint32
+	parentClose time.Time
+}
+
+func timingOf(l consensus.Ledger) ledgerTiming {
+	if l == nil {
+		return ledgerTiming{}
+	}
+	closeTime := l.CloseTime()
+	if reporter, ok := l.(parentCloseTimeReporter); ok && !reporter.ParentCloseTime().IsZero() {
+		closeTime = reporter.ParentCloseTime()
+	}
+	return ledgerTiming{seq: l.Seq(), parentClose: closeTime}
+}
+
+func canBeCurrent(candidate consensus.Ledger, validated ledgerTiming, now time.Time) bool {
 	if candidate == nil {
 		return false
 	}
@@ -307,16 +327,11 @@ func CanBeCurrent(candidate, validated consensus.Ledger, now time.Time) bool {
 			return false
 		}
 	}
-	if validated != nil && candidate.Seq() < validated.Seq() {
+	if candidate.Seq() < validated.seq {
 		return false
 	}
-	if validated != nil || candidate.Seq() > 10 {
-		closeTime := candidate.CloseTime()
-		if reporter, ok := candidate.(parentCloseTimeReporter); ok &&
-			!reporter.ParentCloseTime().IsZero() {
-			closeTime = reporter.ParentCloseTime()
-		}
-		gap := now.Sub(closeTime)
+	if validated.seq != 0 || candidate.Seq() > 10 {
+		gap := now.Sub(timingOf(candidate).parentClose)
 		if gap < 0 {
 			gap = -gap
 		}
@@ -324,14 +339,9 @@ func CanBeCurrent(candidate, validated consensus.Ledger, now time.Time) bool {
 			return false
 		}
 	}
-	if validated != nil {
-		maxSeq := validated.Seq() + 10
-		validatedCloseTime := validated.CloseTime()
-		if reporter, ok := validated.(parentCloseTimeReporter); ok &&
-			!reporter.ParentCloseTime().IsZero() {
-			validatedCloseTime = reporter.ParentCloseTime()
-		}
-		if elapsed := now.Sub(validatedCloseTime); elapsed > 0 {
+	if validated.seq != 0 {
+		maxSeq := validated.seq + 10
+		if elapsed := now.Sub(validated.parentClose); elapsed > 0 {
 			maxSeq += uint32(elapsed / (2 * time.Second))
 		}
 		if candidate.Seq() > maxSeq {

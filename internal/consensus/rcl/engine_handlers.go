@@ -243,13 +243,27 @@ func (e *Engine) ProcessVerifiedValidation(
 func (e *Engine) trackValidationLocked(v *consensus.Validation, trusted bool) valStatus {
 	tracker := e.validationTracker
 	status := tracker.addStatusWithFinality(v, false)
-	// Checking acceptance reads the vote set even if quorum is still short.
-	if status == valStatusCurrent && trusted && v.LedgerSeq != 0 && v.LedgerSeq >= e.validatedSeqLocked() {
-		tracker.mu.Lock()
-		tracker.votesLocked(v.LedgerID)
-		tracker.mu.Unlock()
+	if status == valStatusCurrent && trusted {
+		e.readValidationVotesLocked(v.LedgerID, v.LedgerSeq)
 	}
 	return status
+}
+
+func (e *Engine) readValidationVotesLocked(id consensus.LedgerID, seq uint32) {
+	if seq == 0 {
+		return
+	}
+	tracker := e.validationTracker
+	if !tracker.readHashVotes(id, seq, e.validatedSeqLocked()) || seq == e.buildingLedgerSeq.Load() {
+		return
+	}
+	held, err := e.adaptor.GetLedger(id)
+	if err != nil || held == nil {
+		held, err = e.adaptor.GetLedgerBySeq(seq)
+	}
+	if err == nil && held != nil && held.ID() == id {
+		tracker.ReadLedgerVotes(held, e.validatedVoteTipLocked(), e.adaptor.Now())
+	}
 }
 
 func validationDispositionStatus(status valStatus) consensus.ValidationStatus {

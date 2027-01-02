@@ -583,13 +583,15 @@ func (a *Adaptor) StopLedgerAccept() error {
 }
 
 func (a *Adaptor) onValidatedLedger(seq uint32, hash, parentHash [32]byte) {
-	// Check the quorum that accepted this ledger before applying its Negative UNL.
-	a.refreshRemoteFee(seq, consensus.LedgerID(hash), consensus.LedgerID(parentHash))
 	a.mu.Lock()
+	_, samplesOnAcceptance := a.validationHistorian.(*rcl.ValidationTracker)
 	onValidationConfigChanged := a.onValidationConfigChanged
 	a.mu.Unlock()
 	if onValidationConfigChanged != nil {
 		onValidationConfigChanged()
+	}
+	if !samplesOnAcceptance {
+		a.refreshRemoteFee(seq, consensus.LedgerID(hash), consensus.LedgerID(parentHash))
 	}
 	a.logger.Info("Ledger fully validated",
 		"seq", seq,
@@ -602,6 +604,9 @@ func (a *Adaptor) onValidatedLedger(seq uint32, hash, parentHash [32]byte) {
 // building its ValidationTracker. Until set, GenerateNegativeUNLPseudoTx emits
 // no votes.
 func (a *Adaptor) SetValidationHistorian(h consensus.ValidationHistorian) {
+	if tracker, ok := h.(*rcl.ValidationTracker); ok {
+		tracker.SetFeeSampleCallback(a.setRemoteFee)
+	}
 	a.mu.Lock()
 	a.validationHistorian = h
 	a.mu.Unlock()
@@ -626,6 +631,10 @@ func (a *Adaptor) readCompletedVotes(candidate consensus.Ledger, now time.Time) 
 		return
 	}
 	validated := a.GetValidatedLedger()
+	if tracker, ok := historian.(*rcl.ValidationTracker); ok {
+		tracker.ReadLedgerVotes(candidate, validated, now)
+		return
+	}
 	if validated != nil && candidate.Seq() <= validated.Seq() {
 		return
 	}
@@ -852,6 +861,9 @@ func (a *Adaptor) NetworkValidatedLedgerSeq() uint32 {
 }
 
 func (a *Adaptor) GetLedger(id consensus.LedgerID) (consensus.Ledger, error) {
+	if a.ledgerService == nil {
+		return nil, errLedgerNotFound
+	}
 	// Engine calls this while holding its consensus mutex (including the
 	// preferred-child and wrong-ledger checks). Missing ledgers must go through
 	// asynchronous acquisition/ancestry lookup, never block here on SQLite.
@@ -866,6 +878,9 @@ func (a *Adaptor) GetLedger(id consensus.LedgerID) (consensus.Ledger, error) {
 // history only — never the mutable open ledger — so the catch-up walk can't
 // adopt an unclosed ledger as prevLedger.
 func (a *Adaptor) GetLedgerBySeq(seq uint32) (consensus.Ledger, error) {
+	if a.ledgerService == nil {
+		return nil, errLedgerNotFound
+	}
 	l, err := a.ledgerService.AdoptedLedgerBySequence(seq)
 	if err != nil || l == nil {
 		return nil, errLedgerNotFound
@@ -939,6 +954,10 @@ func (a *Adaptor) BuildLedger(ctx context.Context, parent consensus.Ledger, txSe
 
 	seq, hash := built.Sequence(), built.Hash()
 	if signTime, result := a.recheckFullyValidated(seq, hash); result == validationRecheckAccepted {
+		// This publication can advance the tip before the engine sees the built ledger.
+		if !a.IsStandalone() {
+			a.readCompletedVotes(WrapLedger(built), a.Now())
+		}
 		a.ledgerService.SetValidatedLedgerAt(seq, hash, signTime)
 	}
 	return WrapLedger(built), nil
