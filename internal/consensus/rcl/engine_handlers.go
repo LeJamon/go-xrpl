@@ -486,6 +486,10 @@ func (e *Engine) switchToLedgerLocked(id consensus.LedgerID, l consensus.Ledger)
 
 // The caller has already checked the target's eligibility under e.mu.
 func (e *Engine) switchToLedgerStateLocked(id consensus.LedgerID, l consensus.Ledger) bool {
+	// This switch would wait for a transition that the recovery worker ends under e.mu.
+	if _, recovering := e.preferredRecoveryTarget(); recovering {
+		return false
+	}
 	return e.switchToLedgerStateLockedWithNotification(id, l, false, nil)
 }
 
