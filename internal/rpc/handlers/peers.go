@@ -11,10 +11,7 @@ import (
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 )
 
-// PeersMethod returns peers from ctx.PeerSource (rippled Peers.cpp).
-// Empty list when no source is wired (standalone mode). The "cluster"
-// field mirrors rippled's doPeers (Peers.cpp:59-80) which always emits
-// an object — empty when no [cluster_nodes] are configured.
+// PeersMethod reports a null peers member until the first peer connects.
 type PeersMethod struct{ adminHandler }
 
 func (m *PeersMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
@@ -26,8 +23,8 @@ func (m *PeersMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any
 		peers = ctx.PeerSource.PeersJSON()
 		cluster = ctx.PeerSource.ClusterJSON()
 	}
-	if peers == nil {
-		peers = []map[string]any{}
+	if len(peers) == 0 {
+		peers = nil
 	}
 	if cluster == nil {
 		cluster = map[string]any{}

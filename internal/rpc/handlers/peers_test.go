@@ -20,7 +20,7 @@ func (f *fakePeerSource) PeersJSON() []map[string]any { return f.peers }
 func (f *fakePeerSource) ClusterJSON() map[string]any { return f.cluster }
 func (f *fakePeerSource) PeerCount() int              { return len(f.peers) }
 
-func TestPeersMethod_NilSourceReturnsEmptyList(t *testing.T) {
+func TestPeersMethod_NilSourceReturnsNull(t *testing.T) {
 	m := &handlers.PeersMethod{}
 	ctx := &types.RpcContext{Context: context.Background(), Role: types.RoleAdmin}
 
@@ -29,7 +29,8 @@ func TestPeersMethod_NilSourceReturnsEmptyList(t *testing.T) {
 
 	resp, ok := result.(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, []map[string]any{}, resp["peers"])
+	require.Contains(t, resp, "peers")
+	assert.Nil(t, resp["peers"])
 	assert.Equal(t, map[string]any{}, resp["cluster"],
 		"rippled doPeers (Peers.cpp:59) always emits a cluster object")
 }
