@@ -1536,6 +1536,8 @@ func (e *Engine) shouldCloseLedger() bool {
 	if e.prevLedger == nil {
 		return false
 	}
+	// phaseOpen reads the previous ledger's votes even on a forced close.
+	proposersClosed, proposersValidated := e.closedProposerCounts()
 	openTime := e.now().Sub(e.state.StartTime)
 	now := protocol.RippleSeconds(e.adaptor.Now())
 	previous := protocol.RippleSeconds(e.lastCloseBaseline())
@@ -1545,7 +1547,6 @@ func (e *Engine) shouldCloseLedger() bool {
 		return true
 	}
 
-	proposersClosed, proposersValidated := e.closedProposerCounts()
 	if e.underPeerPressureToClose(proposersClosed, proposersValidated) {
 		slog.Info("shouldClose peer-pressure",
 			"t", "consensus",

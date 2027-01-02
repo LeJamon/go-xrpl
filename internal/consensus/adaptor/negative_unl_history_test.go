@@ -1,6 +1,7 @@
 package adaptor
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"testing"
@@ -9,6 +10,8 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -86,6 +89,117 @@ func TestCompletedLedgerVoteExpiry(t *testing.T) {
 			engine.TimerEntry()
 			require.Len(t, tracker.GetTrustedFullValidations(id, seq), tc.wantVotes)
 			_, result = a.recheckFullyValidated(seq, id)
+			require.Equal(t, validationRecheckBelowQuorum, result)
+		})
+	}
+}
+
+type failedGenericLedgerStore struct {
+	catchupLedgers
+	attempted bool
+}
+
+func (s *failedGenericLedgerStore) StorePreparedLedger(context.Context, *service.PreparedLedger) error {
+	s.attempted = true
+	return context.Canceled
+}
+
+func TestValidationVoteAcquisition(t *testing.T) {
+	generic := func(t *testing.T, f *routerFixture, links []standardReplayTestLink) {
+		t.Helper()
+		l := links[0]
+		trackCatchupPeer(f.router, 7, l.seq)
+		_, started, reference := f.router.RequestLedger(l.hash, 0)
+		require.True(t, started)
+		require.False(t, reference)
+		il := f.router.catchupReplay.registry.Find(l.hash)
+		require.NotNil(t, il)
+		require.Equal(t, inbound.ReasonGeneric, il.Reason())
+		completeIssue1863FullStatePivot(t, f.router, l)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		wantVotes int
+		complete  func(*testing.T, *routerFixture, []standardReplayTestLink)
+	}{
+		{"generic by hash", 1, generic},
+		{"pivot behind advancing target", 1, func(t *testing.T, f *routerFixture, links []standardReplayTestLink) {
+			pivot, target := links[0], links[1]
+			c := f.router.catchupReplay
+			trackCatchupPeer(f.router, 7, target.seq, target.hash)
+			require.True(t, c.recovery.beginFrozenPivotRecovery(pivot.seq, pivot.hash, 7))
+			require.True(t, c.recovery.continueFrozenPivotRecovery(target.seq, target.hash, 7))
+			completeIssue1863FullStatePivot(t, f.router, pivot)
+			require.Equal(t, target.hash, c.replay.targetHash)
+			require.True(t, c.replay.phase.isPivotReady())
+		}},
+		{"network replacement", 1, func(t *testing.T, f *routerFixture, links []standardReplayTestLink) {
+			armStandardReplayPipeline(t, f, links)
+			c, l := f.router.catchupReplay, links[0]
+			require.True(t, c.recovery.reserveReplacement(c.replay.generation, l.seq, l.hash, 7, time.Now()))
+			completeIssue1863FullStatePivot(t, f.router, l)
+			require.Nil(t, c.replay.replacement)
+		}},
+		{"local replacement", 0, func(t *testing.T, f *routerFixture, links []standardReplayTestLink) {
+			armStandardReplayPipeline(t, f, links)
+			c, l := f.router.catchupReplay, links[0]
+			storeRecoveryLedger(t, f.svc, l.ledger)
+			require.True(t, c.recovery.reserveReplacement(c.replay.generation, l.seq, l.hash, 7, time.Now()))
+			require.Nil(t, c.replay.replacement)
+			require.Equal(t, l.hash, c.replay.anchorHash)
+		}},
+		{"stored anchor recheck", 0, func(t *testing.T, f *routerFixture, links []standardReplayTestLink) {
+			l := links[0]
+			storeRecoveryLedger(t, f.svc, l.ledger)
+			require.True(t, f.router.catchupReplay.replay.tryArm(f.svc, l.ledger, l.seq, l.hash, 7))
+		}},
+		{"switch to stored ledger", 1, func(t *testing.T, f *routerFixture, links []standardReplayTestLink) {
+			l := links[0]
+			storeRecoveryLedger(t, f.svc, l.ledger)
+			require.NoError(t, f.adaptor.OnLedgerSwitched(WrapLedger(l.ledger)))
+			require.Equal(t, l.hash, f.svc.GetClosedLedger().Hash())
+		}},
+		{"failed generic store", 0, func(t *testing.T, f *routerFixture, links []standardReplayTestLink) {
+			// A prior copy is still readable when the new publication fails.
+			storeRecoveryLedger(t, f.svc, links[0].ledger)
+			store := &failedGenericLedgerStore{catchupLedgers: f.svc}
+			f.router.catchupReplay.ledgers = store
+			generic(t, f, links)
+			require.True(t, store.attempted)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := consensus.NodeID{2}
+			f := newRouterFixture(t, withReplaySupport(), withoutIdentity(), withUNL(node, consensus.NodeID{3}),
+				withServiceConfig(nonStandaloneServiceConfig))
+			parent := f.svc.GetClosedLedger()
+			f.svc.SetValidatedLedgerAt(parent.Sequence(), parent.Hash(), parent.CloseTime())
+			require.NoError(t, f.svc.SwitchToPreferredLedger(parent))
+			f.adaptor.closeOffsetNs.Store(int64(time.Until(parent.CloseTime())))
+			links := buildStandardReplayTestChain(t, f.router, parent, 2)
+			l := links[0]
+			now := time.Unix(1_750_000_000, 0)
+			cfg := rcl.DefaultConfig()
+			cfg.ManualTick = true
+			cfg.Clock = func() time.Time { return now }
+			engine := rcl.NewEngine(f.adaptor, cfg)
+			require.NoError(t, engine.Start(t.Context()))
+			t.Cleanup(func() { require.NoError(t, engine.Stop()) })
+			tracker := f.adaptor.validationHistorian.(*rcl.ValidationTracker)
+			require.True(t, tracker.Add(&consensus.Validation{
+				NodeID: node, LedgerID: l.hash, LedgerSeq: l.seq,
+				SignTime: f.adaptor.Now(), Full: true,
+			}))
+
+			now = now.Add(time.Minute)
+			tc.complete(t, f, links)
+			require.Equal(t, parent.Sequence(), f.svc.GetValidatedLedgerIndex())
+			f.adaptor.SetOperatingMode(consensus.OpModeDisconnected)
+			now = now.Add(9 * time.Minute)
+			engine.TimerEntry()
+			require.Len(t, tracker.GetTrustedFullValidations(l.hash, l.seq), tc.wantVotes)
+			_, result := f.adaptor.recheckFullyValidated(l.seq, l.hash)
 			require.Equal(t, validationRecheckBelowQuorum, result)
 		})
 	}

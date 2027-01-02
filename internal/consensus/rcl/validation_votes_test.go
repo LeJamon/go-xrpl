@@ -130,6 +130,34 @@ func TestValidationVoteArrivalBelowQuorum(t *testing.T) {
 	}
 }
 
+func TestValidationVoteForcedClose(t *testing.T) {
+	a := newMockAdaptor()
+	node := consensus.NodeID{2}
+	a.trusted[node] = true
+	prev := a.lastLCL
+	a.now = prev.CloseTime().Add(10*time.Minute + time.Second)
+	now := time.Unix(1_750_000_000, 0)
+	cfg := DefaultConfig()
+	cfg.ManualTick = true
+	cfg.Clock = func() time.Time { return now }
+	e := NewEngine(a, cfg)
+	require.NoError(t, e.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, e.Stop()) })
+	require.NoError(t, e.StartRound(consensus.RoundID{Seq: prev.Seq() + 1, ParentHash: prev.ID()}, false))
+	vt := e.validationTracker
+	require.True(t, vt.Add(makeTrustedValidation(node, prev.ID(), prev.Seq(), a.now)))
+
+	// The close is forced by the previous ledger's age. Counting its votes
+	// still refreshes them before the sweep at ten minutes.
+	now = now.Add(time.Minute)
+	e.TimerEntry()
+	require.Equal(t, consensus.PhaseEstablish, e.Phase())
+	a.opMode = consensus.OpModeDisconnected
+	now = now.Add(9 * time.Minute)
+	e.TimerEntry()
+	require.Len(t, vt.GetTrustedFullValidations(prev.ID(), prev.Seq()), 1)
+}
+
 func TestValidationVoteRefresh(t *testing.T) {
 	now := time.Unix(1_750_000_000, 0)
 	vt := NewValidationTracker(1)

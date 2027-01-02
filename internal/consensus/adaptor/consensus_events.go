@@ -554,6 +554,10 @@ func (a *Adaptor) emitLedgerSwitchedWithHistoryFloor(
 				return fmt.Errorf("switch canonical closed ledger at sequence %d: %w", ledger.Seq(), err)
 			}
 		}
+		// LedgerMaster::switchLCL checks acceptance after publication.
+		if !a.IsStandalone() {
+			a.readCompletedVotes(ledger, a.Now())
+		}
 		switched = true
 	}
 	id := ledger.ID()
