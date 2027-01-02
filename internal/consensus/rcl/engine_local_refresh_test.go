@@ -68,7 +68,7 @@ func TestProposalRefreshInterval(t *testing.T) {
 	require.True(t, e.needsProposalLocked(protocol.FromRippleTime(13)))
 
 	e.timing.ProposeInterval = 50 * time.Millisecond
-	require.False(t, e.needsProposalLocked(pos.Timestamp.Add(e.timing.ProposeInterval - time.Nanosecond)))
+	require.False(t, e.needsProposalLocked(pos.Timestamp.Add(e.timing.ProposeInterval-time.Nanosecond)))
 	require.True(t, e.needsProposalLocked(pos.Timestamp.Add(e.timing.ProposeInterval)))
 }
 
