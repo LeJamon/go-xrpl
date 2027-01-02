@@ -65,11 +65,14 @@ func (m *AMMInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 	queryContext.Context = ledgerQueryContext(ctx.Context, resolvedLedger.Value, resolvedLedger.Validated)
 	ctx = &queryContext
 
+	response := make(map[string]any, 4)
+	fillResolvedLedgerFields(response, resolvedLedger.Value, resolvedLedger.Validated)
+
 	// For api_version < 3 the combination check runs before the per-field
 	// checks; for api_version >= 3 it runs after them, so a malformed
 	// asset/account/amm_account takes precedence (rippled AMMInfo.cpp:108-150).
 	if ctx.ApiVersion < types.ApiVersion3 && invalidCombination {
-		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.").WithExtra(response)
 	}
 
 	var requestAsset1, requestAsset2 ammIssue
@@ -77,14 +80,14 @@ func (m *AMMInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 		var parseErr error
 		requestAsset1, parseErr = parseAMMAsset(request.Asset)
 		if parseErr != nil {
-			return nil, rpcerrors.RpcErrorIssueMalformed()
+			return nil, rpcerrors.RpcErrorIssueMalformed().WithExtra(response)
 		}
 	}
 	if hasAsset2 {
 		var parseErr error
 		requestAsset2, parseErr = parseAMMAsset(request.Asset2)
 		if parseErr != nil {
-			return nil, rpcerrors.RpcErrorIssueMalformed()
+			return nil, rpcerrors.RpcErrorIssueMalformed().WithExtra(response)
 		}
 	}
 
@@ -92,14 +95,14 @@ func (m *AMMInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 	if hasAMMAccount {
 		ammAccount, ok := accountIdent(request.AMMAccount)
 		if !ok {
-			return nil, rpcerrors.RpcErrorActMalformed("Account malformed.")
+			return nil, rpcerrors.RpcErrorActMalformed("Account malformed.").WithExtra(response)
 		}
 		// rippled AMMInfo returns actMalformed (not invalidParams or
 		// actNotFound) both when the amm_account does not parse and when it
 		// does not exist in the ledger.
 		_, accountEntry, rpcErr := readAccountRoot(ctx, ledgerIndex, ammAccount)
 		if rpcErr != nil {
-			return nil, rpcErr
+			return nil, rpcErr.WithExtra(response)
 		}
 
 		var decoded ledgerfields.AccountRoot
@@ -107,7 +110,7 @@ func (m *AMMInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 			return nil, rpcInternalError("amm_info: account decoding failed", decodeErr)
 		}
 		if !decoded.HasAMMID() {
-			return nil, rpcerrors.RpcErrorActNotFound("Account not found.")
+			return nil, rpcerrors.RpcErrorActNotFound("Account not found.").WithExtra(response)
 		}
 		var decodeErr error
 		ammKey, decodeErr = decoded.GetAMMID()
@@ -115,7 +118,7 @@ func (m *AMMInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 			return nil, rpcInternalError("amm_info: AMMID decoding failed", decodeErr)
 		}
 		if ammKey == ([32]byte{}) {
-			return nil, rpcerrors.RpcErrorActNotFound("Account not found.")
+			return nil, rpcerrors.RpcErrorActNotFound("Account not found.").WithExtra(response)
 		}
 	}
 
@@ -123,17 +126,17 @@ func (m *AMMInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 	if hasLPAccount {
 		account, ok := accountIdent(request.Account)
 		if !ok {
-			return nil, rpcerrors.RpcErrorActMalformed("Account malformed.")
+			return nil, rpcerrors.RpcErrorActMalformed("Account malformed.").WithExtra(response)
 		}
 		var rpcErr *rpcerrors.RpcError
 		lpAccountID, _, rpcErr = readAccountRoot(ctx, ledgerIndex, account)
 		if rpcErr != nil {
-			return nil, rpcErr
+			return nil, rpcErr.WithExtra(response)
 		}
 	}
 
 	if ctx.ApiVersion >= types.ApiVersion3 && invalidCombination {
-		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.").WithExtra(response)
 	}
 
 	if !hasAMMAccount {
@@ -143,9 +146,9 @@ func (m *AMMInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 	ammEntry, err := ctx.Services.Ledger().GetLedgerEntry(ctx.Context, ammKey, ledgerIndex)
 	if err != nil {
 		if rerr := mapLedgerLookupErr(err); rerr != nil {
-			return nil, rerr
+			return nil, rerr.WithExtra(response)
 		}
-		return nil, rpcerrors.RpcErrorActNotFound("Account not found.")
+		return nil, rpcerrors.RpcErrorActNotFound("Account not found.").WithExtra(response)
 	}
 
 	var decoded ledgerfields.AMM
@@ -256,12 +259,7 @@ func (m *AMMInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 		}
 	}
 
-	// Build final response
-	response := map[string]any{
-		"amm": ammResult,
-	}
-	fillResolvedLedgerFields(response, resolvedLedger.Value, resolvedLedger.Validated)
-
+	response["amm"] = ammResult
 	return response, nil
 }
 
