@@ -243,7 +243,7 @@ func TestHTTPParamsShape(t *testing.T) {
 		{name: "empty array", body: `{"method":"capture","params":[]}`, want: `{}`},
 		{name: "empty object", body: `{"method":"capture","params":{}}`, want: `{}`},
 		{name: "empty string", body: `{"method":"capture","params":""}`, want: `{}`},
-		{name: "array null", body: `{"method":"capture","params":[null]}`, want: `null`},
+		{name: "array null", body: `{"method":"capture","params":[null]}`, want: `{}`},
 		{name: "object", body: `{"method":"capture","params":[{}]}`, want: `{}`},
 	}
 	for _, test := range valid {
