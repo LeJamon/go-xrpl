@@ -29,8 +29,7 @@ const (
 	// acquireTimerInterval is how often OnTimer evaluates progress
 	// (rippled ledgerAcquireTimeout).
 	acquireTimerInterval = 3 * time.Second
-	// ledgerTimeoutRetriesMax bounds consecutive no-progress timer fires before
-	// the acquisition fails cleanly (rippled ledgerTimeoutRetriesMax).
+	// Generic acquisitions count all timeouts. Replay can reset its streak on progress.
 	ledgerTimeoutRetriesMax = 6
 	// ledgerBecomeAggressiveThreshold is the no-progress timeout count past
 	// which the acquisition abandons path-based requests and asks every peer
@@ -653,7 +652,11 @@ func (l *Ledger) OnTimer(now time.Time) TimerAction {
 	l.lastTimer = now
 	l.timeouts++
 	l.consecutiveTimeouts++
-	if l.consecutiveTimeouts > ledgerTimeoutRetriesMax {
+	retries := l.consecutiveTimeouts
+	if l.reason == ReasonGeneric {
+		retries = l.timeouts
+	}
+	if retries > ledgerTimeoutRetriesMax {
 		l.state = StateFailed
 		l.err = fmt.Errorf("inbound ledger %d: acquisition failed after %d consecutive timeouts (%d total; have_state=%t have_tx=%t last_reject=%q)",
 			l.seq, l.consecutiveTimeouts, l.timeouts, l.haveState, l.haveTx, l.lastRejectErr)
@@ -930,16 +933,22 @@ func (l *Ledger) TakeByHashRequest(max int) (state, tx [][32]byte) {
 // outside the acquisition mutex and cancellation propagated to the node store.
 func (l *Ledger) TakeByHashRequestContext(ctx context.Context, max int) (state, tx [][32]byte, err error) {
 	l.mu.Lock()
-	if !l.byHash || l.timeouts <= ledgerBecomeAggressiveThreshold || l.state != StateWantState {
+	if !l.byHash || l.timeouts <= ledgerBecomeAggressiveThreshold || !l.wantNodesLocked() {
 		l.mu.Unlock()
 		return nil, nil, nil
 	}
 	l.byHash = false // consumed; re-armed by the next no-progress OnTimer
 	if !l.haveState {
 		state = missingNodeHashes(l.missingState, max)
+		if l.stateMap == nil && max > 0 {
+			state = [][32]byte{l.header.AccountHash}
+		}
 	}
 	if !l.haveTx {
 		tx = missingNodeHashes(l.missingTx, max)
+		if l.txMap == nil && max > 0 {
+			tx = [][32]byte{l.header.TxHash}
+		}
 	}
 	// A cached frontier is already sufficient to make network progress. Do not
 	// follow it with another durable traversal merely to fill the other tree's
@@ -1990,7 +1999,7 @@ func (l *Ledger) collectMissingPeerRequestsContext(ctx context.Context, peerIDs 
 	firstTransaction := l.nextRequestTx
 	l.nextRequestTx = !l.nextRequestTx
 	statePending := !l.haveState
-	txPending := !l.haveTx
+	txPending := !l.haveTx && (l.haveState || l.stateMap != nil)
 	l.mu.Unlock()
 	requests := make([]MissingRequest, 0, len(peers))
 	var yieldErr error
@@ -2001,6 +2010,9 @@ func (l *Ledger) collectMissingPeerRequestsContext(ctx context.Context, peerIDs 
 	for orderIndex, transaction := range transactionOrder {
 		if len(peers) == 0 {
 			break
+		}
+		if transaction && !txPending {
+			continue
 		}
 		treeQuota := len(peers)
 		if statePending && txPending && orderIndex == 0 {

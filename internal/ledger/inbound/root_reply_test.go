@@ -3,8 +3,10 @@ package inbound
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
+	"github.com/LeJamon/go-xrpl/internal/ledger/inbound/inboundtest"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
@@ -63,6 +65,29 @@ func TestPeerHeaderWithoutTransactionsCompletes(t *testing.T) {
 	require.Equal(t, root, gotRoot)
 }
 
+func TestGenericTimeoutBudgetIncludesStallsBeforeProgress(t *testing.T) {
+	clock := inboundtest.NewFakeClock(time.Unix(1_700_000_000, 0))
+	root, _, _ := buildSourceState(t)
+	hdr, hash := encodeHeader(header.LedgerHeader{LedgerIndex: 602, AccountHash: root})
+	l := NewGeneric(hash, 602, 7, discardLogger(), WithClock(clock))
+	tick := func() TimerAction {
+		clock.Advance(acquireTimerInterval)
+		return l.OnTimer(clock.Now())
+	}
+	require.Equal(t, TimerEscalate, tick())
+	require.NoError(t, l.GotBase([]message.LedgerNode{{NodeData: hdr}}))
+	require.Equal(t, TimerRefresh, tick())
+	for i := 1; i < ledgerTimeoutRetriesMax; i++ {
+		require.Equal(t, TimerEscalate, tick())
+	}
+	state, tx := l.TakeByHashRequest(4)
+	require.Equal(t, [][32]byte{root}, state)
+	require.Empty(t, tx)
+	require.Equal(t, TimerFailed, tick())
+	require.Equal(t, ledgerTimeoutRetriesMax+1, l.Snapshot().Timeouts)
+	require.Equal(t, true, LedgerRequestJSON(l.Snapshot())["failed"])
+}
+
 func TestSeparateTransactionRootWithChildren(t *testing.T) {
 	stateRoot, _, stateWire := buildSourceState(t)
 	txRoot, _, txWire := buildSourceMap(t, shamap.TypeTransaction)
@@ -72,9 +97,16 @@ func TestSeparateTransactionRootWithChildren(t *testing.T) {
 
 	plan, err := l.PlanMissingReplyRequestsContext(t.Context(), []uint64{7, 8})
 	require.NoError(t, err)
+	require.Len(t, plan.Requests, 1)
+	require.False(t, plan.Requests[0].Transaction)
+	require.Equal(t, [][32]byte{stateRoot}, plan.Requests[0].NodeHashes)
+	require.NoError(t, l.GotBase([]message.LedgerNode{{NodeData: hdr}, stateWire[0]}))
+	require.Zero(t, l.Snapshot().OutstandingNodes)
+	plan, err = l.PlanMissingReplyRequestsContext(t.Context(), []uint64{8, 7})
+	require.NoError(t, err)
 	require.Len(t, plan.Requests, 2)
-	require.True(t, plan.Requests[1].Transaction)
-	require.Equal(t, [][32]byte{txRoot}, plan.Requests[1].NodeHashes)
+	require.True(t, plan.Requests[0].Transaction)
+	require.Equal(t, [][32]byte{txRoot}, plan.Requests[0].NodeHashes)
 	txWire[0].ID, txWire[0].NodeID = txWire[0].NodeID, nil
 	reply, err := l.ApplyMissingReplyContext(t.Context(), 8, true, txWire)
 	require.NoError(t, err)
@@ -83,15 +115,14 @@ func TestSeparateTransactionRootWithChildren(t *testing.T) {
 	require.False(t, reply.Complete)
 	snap := l.Snapshot()
 	require.True(t, snap.HaveTransactions)
-	require.Equal(t, 1, snap.OutstandingNodes)
-	require.Equal(t, []any{protocol.Hash256Hex(stateRoot)}, LedgerRequestJSON(snap)["needed_state_hashes"])
+	require.Equal(t, 4, snap.OutstandingNodes)
+	require.ElementsMatch(t, hashList(plan.Requests[1].NodeHashes), LedgerRequestJSON(snap)["needed_state_hashes"])
 	require.NotContains(t, LedgerRequestJSON(snap), "needed_transaction_hashes")
 
-	require.NoError(t, l.GotBase([]message.LedgerNode{{NodeData: hdr}, stateWire[0]}))
-	require.Zero(t, l.Snapshot().OutstandingNodes)
 	reply, err = l.ApplyMissingReplyContext(t.Context(), 7, false, stateWire[1:])
 	require.NoError(t, err)
 	require.True(t, reply.Complete)
+	require.Zero(t, l.Snapshot().OutstandingNodes)
 }
 
 func TestRootReplyRequiresMatchingHeaderAndPersistsOnce(t *testing.T) {
